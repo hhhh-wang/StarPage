@@ -1,0 +1,38 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Go
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# Node
+node_modules/
+.pnpm-store/
+**/node_modules/
+**/.nuxt/
+**/.output/
+**/.vite/
+**/dist/
+*.tsbuildinfo
+**/vite.config.js
+**/vite.config.d.ts
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime data
+/data/
+/tmp/
+*.log
+
+# Archived untrusted draft
+/docs/product/FEATURE_CATALOG.doubao-draft.md

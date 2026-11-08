@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info:
+  title: StarPage API
+  version: 0.1.0
+  description: |
+    StarPage API contract. User APIs, platform admin APIs and
+    organization admin APIs are intentionally separated by route prefix.
+servers:
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Health
+  - name: User
+  - name: Admin
+  - name: Organization
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Process health
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/healthz:
+    get:
+      tags: [User, Health]
+      summary: User API health
+      operationId: getUserAPIHealth
+      responses:
+        "200":
+          description: User API is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/admin/v1/healthz:
+    get:
+      tags: [Admin, Health]
+      summary: Platform admin API health
+      operationId: getAdminAPIHealth
+      responses:
+        "200":
+          description: Admin API is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/org/v1/healthz:
+    get:
+      tags: [Organization, Health]
+      summary: Organization API health
+      operationId: getOrganizationAPIHealth
+      responses:
+        "200":
+          description: Organization API is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    HealthResponse:
+      type: object
+      required: [name, status, environment, version, time]
+      properties:
+        name:
+          type: string
+        status:
+          type: string
+          const: ok
+        environment:
+          type: string
+        version:
+          type: string
+        time:
+          type: string
+          format: date-time

@@ -1,0 +1,10 @@
+{
+  "name": "@starpage/renderer",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node src/worker.mjs",
+    "start": "node src/worker.mjs"
+  }
+}

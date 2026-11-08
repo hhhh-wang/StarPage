@@ -1,0 +1,17 @@
+{
+  "name": "starpage",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "dev:site": "pnpm --filter @starpage/site dev",
+    "dev:studio": "pnpm --filter @starpage/studio dev",
+    "dev:admin": "pnpm --filter @starpage/admin dev",
+    "build:site": "pnpm --filter @starpage/site build",
+    "build:studio": "pnpm --filter @starpage/studio build",
+    "build:admin": "pnpm --filter @starpage/admin build",
+    "build:web": "pnpm run build:site && pnpm run build:studio && pnpm run build:admin",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "clean": "pnpm -r --if-present clean"
+  }
+}

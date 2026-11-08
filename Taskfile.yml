@@ -1,0 +1,36 @@
+version: "3"
+
+tasks:
+  dev:api:
+    desc: Run the Go API
+    cmd: go run ./cmd/api
+
+  dev:worker:
+    desc: Run the Go worker
+    cmd: go run ./cmd/worker
+
+  dev:site:
+    desc: Run the public Nuxt site
+    cmd: pnpm dev:site
+
+  dev:studio:
+    desc: Run the creator studio
+    cmd: pnpm dev:studio
+
+  dev:admin:
+    desc: Run the platform admin
+    cmd: pnpm dev:admin
+
+  test:
+    desc: Run Go tests
+    cmd: go test ./...
+
+  build:go:
+    desc: Build Go binaries
+    cmds:
+      - go build -o bin/api ./cmd/api
+      - go build -o bin/worker ./cmd/worker
+
+  build:web:
+    desc: Build all web apps
+    cmd: pnpm build:web
