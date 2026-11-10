@@ -1,91 +1,2593 @@
 openapi: 3.1.0
 info:
   title: StarPage API
-  version: 0.1.0
+  version: 1.0.0
   description: |
-    StarPage API contract. User APIs, platform admin APIs and
-    organization admin APIs are intentionally separated by route prefix.
+    星页用户端、公开站、平台后台和机构后台契约。
+    成功响应统一为 `{ code: 0, data, message: "ok", requestId }`；
+    错误保留正确 HTTP 状态并返回机器可读 code 与 requestId。
+    限流：认证、公开读取、公开写入、上传、生成和导出分别按 IP 或用户分桶；超限返回 HTTP 429 与 code 1006。
 servers:
   - url: http://localhost:8080
-    description: Local development
+    description: 本地开发
 tags:
-  - name: Health
-  - name: User
-  - name: Admin
-  - name: Organization
+  - { name: Health }
+  - { name: Auth }
+  - { name: Profile }
+  - { name: Works }
+  - { name: Editor }
+  - { name: Video }
+  - { name: Cards }
+  - { name: Jobs }
+  - { name: AI }
+  - { name: Billing }
+  - { name: Media }
+  - { name: Export }
+  - { name: Public }
+  - { name: Community }
+  - { name: CMS }
+  - { name: Education }
+  - { name: Admin }
+  - { name: Organization }
 paths:
-  /healthz:
+  /healthz: { get: { tags: [Health], operationId: getHealth, security: [], responses: { "200": { $ref: "#/components/responses/Health" } } } }
+  /metrics: { get: { tags: [Health], operationId: getMetrics, security: [], description: Prometheus 文本格式运行指标；仅暴露聚合计数，不含用户标识或密钥。, responses: { "200": { description: Prometheus metrics, content: { text/plain: { schema: { type: string } } } } } } }
+  /webhooks/payment:
+    post:
+      tags: [Webhook]
+      operationId: paymentWebhook
+      security: []
+      description: 支付渠道回调。需携带 X-Payment-Signature（HMAC-SHA256 over eventId|orderId|amountCents|status），按 eventId 幂等，金额不符拒绝。
+      parameters: [{ name: X-Payment-Signature, in: header, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentWebhookInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /webhooks/wechat-pay:
+    post:
+      tags: [Webhook]
+      operationId: wechatPayWebhook
+      security: []
+      description: 微信支付 v3 回调。校验平台证书签名与 5 分钟时间窗，AES-256-GCM 解密交易，校验商户/应用/金额/币种后按交易号幂等结算。
+      parameters:
+        - { name: Wechatpay-Timestamp, in: header, required: true, schema: { type: string } }
+        - { name: Wechatpay-Nonce, in: header, required: true, schema: { type: string } }
+        - { name: Wechatpay-Signature, in: header, required: true, schema: { type: string } }
+        - { name: Wechatpay-Serial, in: header, required: true, schema: { type: string } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        "200": { description: 微信支付成功应答, content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [SUCCESS] }, message: { type: string } } } } } }
+        "400": { description: 验签或交易校验失败, content: { application/json: { schema: { type: object, properties: { code: { type: string, enum: [FAIL] }, message: { type: string } } } } } }
+        "401": { description: 签名无效, content: { application/json: { schema: { type: object } } } }
+  /internal/jobs/{jobID}/process:
+    post:
+      tags: [Internal]
+      operationId: processWorkerJob
+      security: []
+      description: 独立 Worker 使用内部令牌触发一个已持久化生成任务。handler 同步完成执行，终态任务幂等返回；不使用用户或管理员 Bearer Token。
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string } }
+        - { name: X-Worker-Token, in: header, required: true, schema: { type: string } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/healthz: { get: { tags: [Health], operationId: getUserAPIHealth, security: [], responses: { "200": { $ref: "#/components/responses/Health" } } } }
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RegisterInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/AuthSession" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LoginInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/AuthSession" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/v1/auth/sms/send:
+    post:
+      tags: [Auth]
+      operationId: sendLoginSMS
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties: { phone: { type: string, pattern: "^1[0-9]{10}$" }, purpose: { type: string, default: login } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "429": { $ref: "#/components/responses/Error" } }
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } }
+      responses: { "200": { $ref: "#/components/responses/AuthSession" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/v1/auth/password/reset:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code, newPassword]
+              properties: { phone: { type: string, pattern: "^1[0-9]{10}$" }, code: { type: string, minLength: 6, maxLength: 6 }, newPassword: { type: string, minLength: 8 } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/v1/auth/logout:
+    post: { tags: [Auth], operationId: logout, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/me:
+    get: { tags: [Profile], operationId: getMe, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } } }
+    patch:
+      tags: [Profile]
+      operationId: patchMe
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProfilePatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/me/checkin: { post: { tags: [Profile], operationId: dailyCheckin, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/notifications: { get: { tags: [Profile], operationId: listNotifications, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/notifications/{notificationID}/read: { post: { tags: [Profile], operationId: readNotification, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/NotificationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/notifications/read-all: { post: { tags: [Profile], operationId: readAllNotifications, security: [{ BearerAuth: [] }], description: 将当前用户全部未读通知标记为已读，返回更新条数。, responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/sessions: { get: { tags: [Profile], operationId: listSessions, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/sessions/{sessionID}:
+    delete: { tags: [Profile], operationId: revokeSession, security: [{ BearerAuth: [] }], parameters: [{ name: sessionID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+  /api/v1/me/sessions/revoke-others:
+    post: { tags: [Profile], operationId: revokeOtherSessions, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/me/agreements: { get: { tags: [Profile], operationId: listAgreements, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/agreements/accept: { post: { tags: [Profile], operationId: acceptAgreements, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/feedback:
+    post:
+      tags: [Profile]
+      operationId: submitFeedback
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [content], properties: { content: { type: string, minLength: 5 }, contact: { type: string }, images: { type: array, items: { type: string, format: uri } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/me/data-export: { post: { tags: [Profile], operationId: exportPersonalData, security: [{ BearerAuth: [] }], responses: { "201": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/me/deletion:
+    get: { tags: [Profile], operationId: getAccountDeletion, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Profile]
+      operationId: requestAccountDeletion
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AccountDeletionInput" } } } }
+      responses: { "202": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Profile], operationId: cancelAccountDeletion, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+  /api/v1/me/guardian-consent:
+    get: { tags: [Profile], operationId: getGuardianConsent, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Profile]
+      operationId: submitGuardianConsent
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GuardianConsentInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Profile], operationId: revokeGuardianConsent, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+  /api/v1/me/guardian-consent/request-code:
+    post:
+      tags: [Profile]
+      operationId: requestGuardianConsentCode
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [guardianPhone], properties: { guardianPhone: { type: string, pattern: "^1[0-9]{10}$" } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "429": { $ref: "#/components/responses/Error" } }
+  /api/v1/works:
     get:
-      tags: [Health]
-      summary: Process health
-      operationId: getHealth
+      tags: [Works]
+      operationId: listWorks
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/Type" }, { $ref: "#/components/parameters/Status" }, { $ref: "#/components/parameters/Query" }, { name: seriesId, in: query, schema: { type: string } }, { name: sort, in: query, schema: { type: string, enum: [updated, created, title], default: updated }, description: 最近编辑、最近创建或标题升序 }, { $ref: "#/components/parameters/Page" }, { $ref: "#/components/parameters/PageSize" }, { name: view, in: query, schema: { type: string, enum: [trash] }, description: 传 trash 时返回作者回收站中的软删除作品 }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Works]
+      operationId: createWork
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateWorkInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}:
+    parameters: [{ $ref: "#/components/parameters/WorkID" }]
+    get: { tags: [Works], operationId: getWork, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+    patch:
+      tags: [Works]
+      operationId: patchWork
+      security: [{ BearerAuth: [] }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/PatchWorkInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    delete: { tags: [Works], operationId: deleteWork, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/duplicate: { post: { tags: [Works], operationId: duplicateWork, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/restore: { post: { tags: [Works], operationId: restoreWork, security: [{ BearerAuth: [] }], description: 从回收站恢复为草稿。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/works/{workID}/purge: { delete: { tags: [Works], operationId: purgeWork, security: [{ BearerAuth: [] }], description: 作者彻底删除回收站作品；未在回收站返回 409。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/videos:
+    post:
+      tags: [Video]
+      operationId: createVideoProject
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/VideoCreateInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/video:
+    get: { tags: [Video], operationId: getVideoProject, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+    patch:
+      tags: [Video]
+      operationId: patchVideoProject
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/VideoProjectPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/video/script/generate: { post: { tags: [Video, Jobs], operationId: generateVideoScript, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/video/storyboard/generate: { post: { tags: [Video, Jobs], operationId: generateVideoStoryboard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/video/shots/{shotID}/generate: { post: { tags: [Video, Jobs], operationId: generateVideoShot, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: shotID, in: path, required: true, schema: { type: string } }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/video/cover/generate: { post: { tags: [Video, Jobs], operationId: generateVideoCover, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/video/export-ticket: { post: { tags: [Video, Export], operationId: createVideoExportTicket, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/cards:
+    post:
+      tags: [Cards]
+      operationId: createCardSet
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardSetInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/cards/{workID}:
+    get: { tags: [Cards], operationId: getCardSet, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+    patch:
+      tags: [Cards]
+      operationId: patchCardSet
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardSetPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/cards/{workID}/export: { get: { tags: [Cards, Export], operationId: exportCardSet, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/cards/{workID}/cards:
+    post: { tags: [Cards], operationId: addCard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/cards/{workID}/cards/{cardID}:
+    patch:
+      tags: [Cards]
+      operationId: patchCard
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    delete: { tags: [Cards], operationId: deleteCard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/cards/{workID}/cards/{cardID}/generate: { post: { tags: [Cards, Jobs], operationId: generateCardArt, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/book:
+    parameters: [{ $ref: "#/components/parameters/WorkID" }]
+    get: { tags: [Works], operationId: getBook, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    patch:
+      tags: [Works]
+      operationId: patchBook
+      security: [{ BearerAuth: [] }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/BookPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/works/{workID}/characters:
+    post:
+      tags: [Works]
+      operationId: addCharacter
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/works/{workID}/characters/{characterID}:
+    delete: { tags: [Works], operationId: deleteCharacter, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/CharacterID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/story/generate:
+    post:
+      tags: [Works, Jobs]
+      operationId: generateStory
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [prompt], properties: { prompt: { type: string }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean } } } } } }
+      responses: { "202": { $ref: "#/components/responses/Ok" }, "402": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/storyboard/generate: { post: { tags: [Works, Jobs], operationId: generateStoryboard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/characters/generate: { post: { tags: [Works, Jobs], operationId: generateCharacter, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/pages/generation-estimate:
+    get:
+      tags: [Works, Jobs]
+      operationId: estimateBatchPageGeneration
+      security: [{ BearerAuth: [] }]
+      description: 一键生成全部页面前的服务端成本预估。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/pages/generate-all:
+    post:
+      tags: [Works, Jobs]
+      operationId: generateAllPages
+      security: [{ BearerAuth: [] }]
+      description: 为每页创建一个场景生图任务并逐页预扣积分；余额不足时整体拒绝。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "202": { $ref: "#/components/responses/Ok" }, "402": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/pages/generation-cancel:
+    post:
+      tags: [Works, Jobs]
+      operationId: cancelWorkGenerationBatch
+      security: [{ BearerAuth: [] }]
+      description: 取消该作品所有排队或运行中的页面场景生成任务，并逐项释放冻结积分；已结束任务计入 skipped。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/pages/{pageID}/generate: { post: { tags: [Works, Jobs], operationId: generatePageArt, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/pages/{pageID}/tts:
+    post:
+      tags: [Works, Jobs]
+      operationId: generateNarration
+      security: [{ BearerAuth: [] }]
+      description: 创建异步旁白合成任务；完成后页面 audioUrl 指向可播放、可下载的服务端音频资产，并记录音色与状态。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }]
+      responses: { "202": { $ref: "#/components/responses/Ok" } }
+  /api/v1/works/{workID}/editor:
+    parameters: [{ $ref: "#/components/parameters/WorkID" }]
+    get: { tags: [Editor], operationId: getEditorDocument, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    put:
+      tags: [Editor]
+      operationId: saveEditorDocument
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/BookDocument" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/versions:
+    parameters: [{ $ref: "#/components/parameters/WorkID" }]
+    get: { tags: [Editor], operationId: listVersions, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Editor], operationId: createVersion, security: [{ BearerAuth: [] }], responses: { "201": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/versions/{versionID}:
+    get: { tags: [Editor], operationId: getVersion, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/VersionID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/versions/{versionID}/diff:
+    get:
+      tags: [Editor]
+      operationId: diffVersion
+      security: [{ BearerAuth: [] }]
+      description: 对比指定历史版本与当前草稿，返回作品信息变更、页面新增/删除/修改摘要；最多展示 60 项。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/VersionID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/versions/{versionID}/restore: { post: { tags: [Editor], operationId: restoreVersion, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/VersionID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/pages:
+    post:
+      tags: [Editor]
+      operationId: addPage
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/AddPageInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/works/{workID}/pages/{pageID}:
+    delete: { tags: [Editor], operationId: deletePage, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/publish: { post: { tags: [Editor], operationId: publishWork, security: [{ BearerAuth: [] }], description: 生成不可变发布快照并进入人工审核；配置供应商审核时先检查标题、标签与正文，阻断结果直接拒绝发布。 , parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/works/{workID}/unpublish: { post: { tags: [Editor], operationId: unpublishWork, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/notary:
+    get: { tags: [Export], operationId: getWorkNotary, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Export], operationId: createWorkNotary, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } } }
+  /api/v1/works/{workID}/notary/certificate: { get: { tags: [Export], operationId: downloadWorkNotaryCertificate, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/series/{seriesID}:
+    patch:
+      tags: [Works]
+      operationId: patchSeries
+      security: [{ BearerAuth: [] }]
+      description: 修改系列名称、简介、标签或发布状态；发布要求系列内至少一本作品。
+      parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SeriesPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/v1/series/{seriesID}/reorder:
+    post:
+      tags: [Works]
+      operationId: reorderSeries
+      security: [{ BearerAuth: [] }]
+      description: 保存系列内作品顺序，公共系列页按此顺序展示。
+      parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [workIds], properties: { workIds: { type: array, minItems: 1, items: { type: string } } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/series:
+    get: { tags: [Works], operationId: listSeries, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Works]
+      operationId: createSeries
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], properties: { title: { type: string }, description: { type: string }, tags: { type: array, items: { type: string } } } } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/characters:
+    get: { tags: [Works], operationId: listCharacters, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Works]
+      operationId: createCharacter
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/characters/{characterID}:
+    patch:
+      tags: [Works]
+      operationId: updateCharacter
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/CharacterID" }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    delete: { tags: [Works], operationId: deleteCharacterLibrary, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/CharacterID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+  /api/v1/characters/{characterID}/generate: { post: { tags: [Works, Jobs], operationId: generateCharacterLibrary, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/CharacterID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/characters/{characterID}/versions:
+    get:
+      tags: [Works, User]
+      operationId: listCharacterVersions
+      security: [{ BearerAuth: [] }]
+      description: 返回角色最近 20 个历史版本，按最新版本优先；只允许角色所有者访问。
+      parameters: [{ $ref: "#/components/parameters/CharacterID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/characters/{characterID}/versions/{versionID}/restore:
+    post:
+      tags: [Works, User]
+      operationId: restoreCharacterVersion
+      security: [{ BearerAuth: [] }]
+      description: 恢复历史角色设定；恢复操作追加新版本，不覆盖当前历史。
+      parameters: [{ $ref: "#/components/parameters/CharacterID" }, { name: versionID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/characters/{characterID}/duplicate:
+    post:
+      tags: [Works, User]
+      operationId: duplicateCharacter
+      security: [{ BearerAuth: [] }]
+      description: 复制角色当前设定为新角色，原角色与版本历史不受影响。
+      parameters: [{ $ref: "#/components/parameters/CharacterID" }]
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/jobs:
+    get:
+      tags: [Jobs]
+      operationId: listJobs
+      security: [{ BearerAuth: [] }]
+      description: 按状态、能力和工具筛选当前用户的生成历史；tool 匹配任务提交时绑定的 AI 工具。
+      parameters: [{ $ref: "#/components/parameters/Status" }, { name: capability, in: query, schema: { type: string } }, { name: tool, in: query, schema: { type: string } }, { $ref: "#/components/parameters/Page" }, { $ref: "#/components/parameters/PageSize" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/jobs/estimate:
+    post:
+      tags: [Jobs]
+      operationId: estimateJob
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/JobEstimateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/jobs/{jobID}:
+    get: { tags: [Jobs], operationId: getJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    delete:
+      tags: [Jobs]
+      operationId: deleteJobHistory
+      security: [{ BearerAuth: [] }]
+      description: 删除已结束任务的历史记录；执行中的任务返回 409。
+      parameters: [{ $ref: "#/components/parameters/JobID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/jobs/{jobID}/events:
+    get:
+      tags: [Jobs]
+      operationId: streamJobEvents
+      parameters: [{ $ref: "#/components/parameters/JobID" }, { name: token, in: query, schema: { type: string } }]
+      responses: { "200": { description: SSE, content: { text/event-stream: { schema: { type: string } } } } }
+  /api/v1/jobs/{jobID}/cancel: { post: { tags: [Jobs], operationId: cancelJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/jobs/{jobID}/retry: { post: { tags: [Jobs], operationId: retryJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/tools: { get: { tags: [AI], operationId: listTools, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/tools/{toolKey}:
+    get: { tags: [AI], operationId: getTool, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/ToolKey" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/tools/{toolKey}/runs:
+    post:
+      tags: [AI, Jobs]
+      operationId: runTool
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ToolKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ToolRunInput" } } } }
+      responses: { "202": { $ref: "#/components/responses/Ok" }, "402": { $ref: "#/components/responses/Error" } }
+  /api/v1/presets:
+    get: { tags: [AI], operationId: listPresets, security: [{ BearerAuth: [] }], description: 返回官方模板、当前用户预设与最近使用顺序。 }
+    post:
+      tags: [AI]
+      operationId: createPreset
+      security: [{ BearerAuth: [] }]
+      description: 创建用户提示词预设，可绑定具体工具；官方模板由服务端维护。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, prompt], properties: { name: { type: string, maxLength: 40 }, prompt: { type: string, maxLength: 2000 }, toolKey: { type: string } } } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/v1/presets/{presetID}/use:
+    post:
+      tags: [AI]
+      operationId: markPresetUsed
+      security: [{ BearerAuth: [] }]
+      description: 记录预设最近使用时间；官方模板共享，用户只能标记自己的私有预设。
+      parameters: [{ name: presetID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/catalog/voices: { get: { tags: [AI], operationId: listVoices, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/catalog/music: { get: { tags: [AI], operationId: listMusic, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/catalog/styles: { get: { tags: [AI], operationId: listStyles, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/catalog/character-motion:
+    get:
+      tags: [AI, Works]
+      operationId: listCharacterMotionCatalog
+      security: [{ BearerAuth: [] }]
+      description: 返回角色动作与表情预设，用于跨页面保持姿态与情绪表达一致。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/catalog/card-themes: { get: { tags: [AI], operationId: listCardThemes, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing: { get: { tags: [Billing], operationId: getBillingOverview, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/account: { get: { tags: [Billing], operationId: getPointAccount, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/free-quota:
+    get: { tags: [Billing], operationId: getFreeQuota, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/billing/free-quota/claim:
+    post: { tags: [Billing], operationId: claimDailyPoints, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+  /api/v1/billing/ledger: { get: { tags: [Billing], operationId: listPointLedger, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/plans: { get: { tags: [Billing], operationId: listPlans, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/pricing: { get: { tags: [Billing], operationId: listPricing, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/subscription: { get: { tags: [Billing], operationId: getSubscription, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/orders:
+    get: { tags: [Billing], operationId: listOrders, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Billing]
+      operationId: createOrder
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateOrderInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/billing/orders/{orderID}:
+    get:
+      tags: [Billing]
+      operationId: getBillingOrder
+      security: [{ BearerAuth: [] }]
+      description: 查询当前用户订单状态，用于微信扫码支付完成后的轮询确认。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/billing/orders/{orderID}/pay: { post: { tags: [Billing], operationId: payOrder, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/OrderID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/billing/orders/{orderID}/wechat-native:
+    post:
+      tags: [Billing]
+      operationId: createWeChatNativePayment
+      security: [{ BearerAuth: [] }]
+      description: 通过微信支付 v3 Native 下单，返回 code_url 与服务端生成的二维码 data URL；回调验签成功后自动结算权益。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/billing/orders/{orderID}/refund-request:
+    post:
+      tags: [Billing]
+      operationId: requestRefund
+      security: [{ BearerAuth: [] }]
+      description: 用户对已支付订单提交退款申请，订单进入 refund_requested，等待财务审批。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 5, maxLength: 300 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/billing/invoices:
+    get: { tags: [Billing], operationId: listInvoices, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Billing]
+      operationId: createInvoice
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateInvoiceInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/billing/invites: { get: { tags: [Billing], operationId: getInvites, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/activity-signups: { get: { tags: [CMS, User], operationId: listMyActivitySignups, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/assignments:
+    get:
+      tags: [Education, User]
+      operationId: listMyAssignments
+      security: [{ BearerAuth: [] }]
+      description: 仅返回当前机构学生所在班级的作业，并附带本人最近一次提交；普通账号返回空列表。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/me/assignments/{assignmentID}/submissions:
+    post:
+      tags: [Education, User]
+      operationId: submitAssignment
+      security: [{ BearerAuth: [] }]
+      description: 仅机构学生可提交本班作业；作品必须是本人未删除作品。重复提交更新同一条记录并重新进入点评队列。
+      parameters: [{ $ref: "#/components/parameters/AssignmentID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StudentSubmissionInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/me/course-progress/{courseID}:
+    get:
+      tags: [Education, User]
+      operationId: getCourseLearningProgress
+      security: [{ BearerAuth: [] }]
+      description: 返回当前用户在某门公开课程中的课时完成进度；进度按账号隔离。
+      parameters: [{ $ref: "#/components/parameters/CourseID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/me/course-progress/{courseID}/lessons/{lessonID}/complete:
+    post:
+      tags: [Education, User]
+      operationId: completeCourseLesson
+      security: [{ BearerAuth: [] }]
+      description: 标记课时完成，重复调用幂等。
+      parameters: [{ $ref: "#/components/parameters/CourseID" }, { name: lessonID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/me/reading-progress/{publicationID}:
+    get:
+      tags: [Community, User]
+      operationId: getReadingProgress
+      security: [{ BearerAuth: [] }]
+      description: 返回当前账号对一本已发布作品的跨设备阅读页码；首次阅读返回 404。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+    put:
+      tags: [Community, User]
+      operationId: saveReadingProgress
+      security: [{ BearerAuth: [] }]
+      description: 保存当前阅读页码；pageId 必须属于该已发布快照。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReadingProgressInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Education, User]
+      operationId: uncompleteCourseLesson
+      security: [{ BearerAuth: [] }]
+      description: 取消课时完成标记。
+      parameters: [{ $ref: "#/components/parameters/CourseID" }, { name: lessonID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/print/products: { get: { tags: [Export], operationId: listPrintProducts, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/me/addresses:
+    get: { tags: [Profile], operationId: listShippingAddresses, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Profile]
+      operationId: createShippingAddress
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ShippingAddressInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/me/addresses/{addressID}:
+    patch:
+      tags: [Profile]
+      operationId: updateShippingAddress
+      security: [{ BearerAuth: [] }]
+      parameters: [{ name: addressID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ShippingAddressInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    delete: { tags: [Profile], operationId: deleteShippingAddress, security: [{ BearerAuth: [] }], parameters: [{ name: addressID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/works/{workID}/print/quote:
+    post:
+      tags: [Export]
+      operationId: quotePhysicalBook
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PrintQuoteInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/v1/print/orders:
+    get: { tags: [Export], operationId: listPrintOrders, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Export]
+      operationId: createPrintOrder
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PrintOrderInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/print/orders/{printOrderID}:
+    get: { tags: [Export], operationId: getPrintOrder, security: [{ BearerAuth: [] }], parameters: [{ name: printOrderID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    delete: { tags: [Export], operationId: cancelPrintOrder, security: [{ BearerAuth: [] }], parameters: [{ name: printOrderID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/v1/community/favorites:
+    get:
+      tags: [Community]
+      operationId: listFavorites
+      security: [{ BearerAuth: [] }]
+      description: 返回当前用户收藏且仍处于发布状态的公开作品，包含 book/video/card 类型。
       responses:
         "200":
-          description: Service is healthy
+          description: 收藏的公开作品
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
-  /api/v1/healthz:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/FavoritePublication" } }
+  /api/v1/community/publications/{publicationID}/like: { post: { tags: [Community], operationId: toggleLike, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/community/publications/{publicationID}/favorite: { post: { tags: [Community], operationId: toggleFavorite, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/community/publications/{publicationID}/comments:
+    post:
+      tags: [Community]
+      operationId: addComment
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [content], properties: { content: { type: string, minLength: 2, maxLength: 300 } } } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/community/reports:
+    post:
+      tags: [Community]
+      operationId: submitReport
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReportInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/media/assets:
     get:
-      tags: [User, Health]
-      summary: User API health
-      operationId: getUserAPIHealth
+      tags: [Media]
+      operationId: listAssets
+      security: [{ BearerAuth: [] }]
       responses:
         "200":
-          description: User API is healthy
+          description: 当前账号的素材
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
-  /api/admin/v1/healthz:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/Asset" } }
+  /api/v1/media/favorites:
     get:
-      tags: [Admin, Health]
-      summary: Platform admin API health
-      operationId: getAdminAPIHealth
+      tags: [Media]
+      operationId: listFavoriteAssets
+      security: [{ BearerAuth: [] }]
+      description: 返回当前用户收藏且仍归属本人的图片/视频素材。
       responses:
         "200":
-          description: Admin API is healthy
+          description: 收藏的图片与视频素材
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
-  /api/org/v1/healthz:
-    get:
-      tags: [Organization, Health]
-      summary: Organization API health
-      operationId: getOrganizationAPIHealth
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/Asset" } }
+  /api/v1/media/uploads:
+    post:
+      tags: [Media]
+      operationId: uploadAsset
+      security: [{ BearerAuth: [] }]
+      description: 上传单文件并进入内容审核；配置供应商审核时回填图片/音频/视频风险与原因，阻断素材在落盘前拒绝。
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary } } } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/v1/media/direct-uploads:
+    post:
+      tags: [Media]
+      operationId: createDirectUploadTicket
+      security: [{ BearerAuth: [] }]
+      description: 对象存储直传签名；返回短期单次上传 URL、签名头与完成凭证。未配置对象存储代理时返回 400。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, contentType, size]
+              properties:
+                filename: { type: string, maxLength: 255 }
+                contentType: { type: string }
+                size: { type: integer, minimum: 1, maximum: 104857600 }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/v1/media/direct-uploads/complete:
+    post:
+      tags: [Media]
+      operationId: completeDirectUpload
+      security: [{ BearerAuth: [] }]
+      description: 核验单次上传凭证，从对象存储读取文件、执行类型/大小/归属/内容审核，并生成可读取的素材记录。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticketId, signature, size]
+              properties:
+                ticketId: { type: string }
+                signature: { type: string }
+                size: { type: integer, minimum: 1 }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/media/upload-tickets: { post: { tags: [Media], operationId: createUploadTicket, security: [{ BearerAuth: [] }], description: 签发 10 分钟有效、单次使用、绑定账号的上传凭证；limits 与允许类型包含在签名载荷内。, responses: { "201": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/media/uploads/ticket:
+    post:
+      tags: [Media]
+      operationId: uploadWithTicket
+      security: [{ BearerAuth: [] }]
+      description: 使用 X-Upload-Ticket 与 X-Upload-Signature 兑换一次性上传凭证；凭证只能使用一次，且账号必须与签发者一致。
+      parameters:
+        - { name: X-Upload-Ticket, in: header, required: true, schema: { type: string } }
+        - { name: X-Upload-Signature, in: header, required: true, schema: { type: string } }
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary } } } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/media/assets/{assetID}/favorite:
+    post:
+      tags: [Media]
+      operationId: toggleAssetFavorite
+      security: [{ BearerAuth: [] }]
+      description: 收藏或取消收藏本人图片/视频素材；音频与普通文件不可收藏。
+      parameters: [{ $ref: "#/components/parameters/AssetID" }]
       responses:
         "200":
-          description: Organization API is healthy
+          description: 收藏状态
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HealthResponse"
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/FavoriteToggle" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/media/assets/{assetID}: { delete: { tags: [Media], operationId: deleteAsset, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/AssetID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/exports:
+    get: { tags: [Export], operationId: listExports, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Export, Jobs]
+      operationId: createExport
+      security: [{ BearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ExportInput" } } } }
+      responses: { "202": { $ref: "#/components/responses/Ok" } }
+  /api/v1/artifacts/{artifactID}/download:
+    get:
+      tags: [Export]
+      operationId: downloadArtifact
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ArtifactID" }]
+      responses: { "200": { description: 导出文件, content: { application/octet-stream: { schema: { type: string, format: binary } } } }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/public/v1/home: { get: { tags: [Public], operationId: getPublicHome, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/public/config:
+    get:
+      tags: [Public]
+      operationId: getPublicConfig
+      security: []
+      description: 公开运行配置；features.directUploads/wechatPay 指示对象存储直传与微信扫码支付是否可用，site 返回安全站点、支付方式与分享配置，不包含任何密钥。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/public/v1/config/plans: { get: { tags: [Public], operationId: listPublicPlans, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/config/pricing: { get: { tags: [Public], operationId: listPublicPricing, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/community/publications:
+    get:
+      tags: [Public, Community]
+      operationId: listPublicPublications
+      security: [{}, { BearerAuth: [] }]
+      description: 公开广场。携带用户令牌且 sort=recommended 时，按收藏/点赞/阅读形成的标签偏好、互动与时效综合排序，并排除本人作品和已收藏作品；匿名或无偏好时回退到热门排序。
+      parameters:
+        - { $ref: "#/components/parameters/Type" }
+        - { $ref: "#/components/parameters/Query" }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/PageSize" }
+        - { name: sort, in: query, required: false, schema: { type: string, enum: [recommended, latest, hot, views], default: latest } }
+        - { name: topic, in: query, required: false, schema: { type: string } }
+        - { name: seriesId, in: query, required: false, schema: { type: string } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/public/v1/community/publications/{publicationID}:
+    get:
+      tags: [Public, Community]
+      operationId: getPublicPublication
+      security: []
+      description: 公开阅读详情。作者属于有效机构时返回 authorOrganization（仅机构名与品牌色），停用机构不暴露。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/public/v1/community/publications/{publicationID}/view: { post: { tags: [Public, Community], operationId: recordPublicationView, security: [], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/community/publications/{publicationID}/comments: { get: { tags: [Public, Community], operationId: listPublicComments, security: [], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/community/series/{seriesID}: { get: { tags: [Public, Community], operationId: getPublicSeries, security: [], parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/articles: { get: { tags: [Public, CMS], operationId: listArticles, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/articles/{slug}: { get: { tags: [Public, CMS], operationId: getArticle, security: [], parameters: [{ name: slug, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/activities: { get: { tags: [Public, CMS], operationId: listActivities, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/activities/{activityID}: { get: { tags: [Public, CMS], operationId: getActivity, security: [], parameters: [{ $ref: "#/components/parameters/ActivityID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/activities/{activityID}/competition:
+    get:
+      tags: [Public, CMS]
+      operationId: getActivityCompetition
+      security: [{}, { BearerAuth: [] }]
+      description: 返回赛事评审规则、当前用户提交状态和公开排行榜；排行榜仅含已通过且有评分的作品。
+      parameters: [{ $ref: "#/components/parameters/ActivityID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/public/v1/cms/activities/{activityID}/submissions:
+    post:
+      tags: [Public, CMS]
+      operationId: submitActivityWork
+      security: [{ BearerAuth: [] }]
+      description: 提交本人已发布作品参赛；每个用户在每个赛事仅保留一份可更新投稿，新作品会重置评审记录。
+      parameters: [{ $ref: "#/components/parameters/ActivityID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ActivitySubmissionInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/public/v1/cms/activities/{activityID}/signup:
+    post:
+      tags: [Public, CMS]
+      operationId: signupActivity
+      security: [{ BearerAuth: [] }]
+      description: 登录用户报名活动；重复提交幂等返回原记录，名额占满后自动进入候补。
+      parameters: [{ $ref: "#/components/parameters/ActivityID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ActivitySignupInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/public/v1/cms/faqs: { get: { tags: [Public, CMS], operationId: listFAQs, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/notices: { get: { tags: [Public, CMS], operationId: listNotices, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/topics: { get: { tags: [Public, CMS], operationId: listPublicTopics, security: [], description: 启用的人工专题，按运营排序。 , responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/cms/topics/{topicID}: { get: { tags: [Public, CMS], operationId: getPublicTopic, security: [], parameters: [{ name: topicID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } } }
+  /api/public/v1/edu/courses: { get: { tags: [Public, Education], operationId: listCourses, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/edu/courses/{courseID}: { get: { tags: [Public, Education], operationId: getCourse, security: [], parameters: [{ $ref: "#/components/parameters/CourseID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/edu/consultations:
+    post:
+      tags: [Public, Education]
+      operationId: createConsultation
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConsultationInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/public/v1/kids/home: { get: { tags: [Public], operationId: getKidsHome, security: [], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/public/v1/notary/{certificateNo}: { get: { tags: [Public], operationId: verifyNotaryCertificate, security: [], parameters: [{ name: certificateNo, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } } }
+  /api/public/v1/artworks/{filename}: { get: { tags: [Public, Media], operationId: getGeneratedArtwork, security: [], parameters: [{ name: filename, in: path, required: true, schema: { type: string } }], responses: { "200": { description: SVG, content: { image/svg+xml: { schema: { type: string } } } } } } }
+  /api/public/v1/assets/{assetID}/content: { get: { tags: [Public, Media], operationId: getAssetContent, security: [], parameters: [{ $ref: "#/components/parameters/AssetID" }], responses: { "200": { description: 素材, content: { application/octet-stream: { schema: { type: string, format: binary } } } } } } }
+  /api/public/v1/assets/{assetID}/thumb: { get: { tags: [Public, Media], operationId: getAssetThumbnail, security: [], parameters: [{ $ref: "#/components/parameters/AssetID" }], description: 最长边 512px 的 JPEG 缩略图；非图片素材或未生成缩略图时返回 404。, responses: { "200": { description: JPEG 缩略图, content: { image/jpeg: { schema: { type: string, format: binary } } } }, "404": { $ref: "#/components/responses/Error" } } } }
+  /api/admin/v1/auth/login:
+    post:
+      tags: [Admin]
+      operationId: adminLogin
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminLoginInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/auth/refresh:
+    post:
+      tags: [Admin]
+      operationId: adminRefresh
+      security: []
+      description: 管理员刷新令牌轮换；旧刷新令牌立即失效。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/auth/me: { get: { tags: [Admin], operationId: getAdminMe, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/admin/v1/dashboard: { get: { tags: [Admin], operationId: getAdminDashboard, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/admin/v1/analytics:
+    get:
+      tags: [Admin]
+      operationId: adminAnalytics
+      security: [{ AdminBearerAuth: [] }]
+      description: 运营分析报表：7 日注册留存、注册→创建→生成→发布→付费转化漏斗、按能力任务积分/模型上游成本/平均耗时，以及已支付收入、预计上游成本和毛利率。需要 billing.read 权限。
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/users:
+    get: { tags: [Admin], operationId: adminListUsers, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/users/batch/status:
+    post:
+      tags: [Admin]
+      operationId: adminBatchUpdateUserStatus
+      security: [{ AdminBearerAuth: [] }]
+      description: 批量停用或恢复最多 100 个用户；逐账号校验并审计，返回部分失败明细。需要 users.write 权限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userIds, status, reason]
+              properties:
+                userIds: { type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: { type: string } }
+                status: { type: string, enum: [active, disabled] }
+                reason: { type: string, minLength: 1, maxLength: 200 }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/users/{userID}:
+    get: { tags: [Admin], operationId: adminGetUser, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/UserID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/users/{userID}/status:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateUserStatus
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/UserID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status, reason], properties: { status: { type: string, enum: [active, disabled] }, reason: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/users/{userID}/rate-limit:
+    post:
+      tags: [Admin]
+      operationId: adminRateLimitUser
+      security: [{ AdminBearerAuth: [] }]
+      description: 临时限制用户的生成、上传与导出等消耗型操作；账号仍可阅读。到期自动恢复。
+      parameters: [{ $ref: "#/components/parameters/UserID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [minutes, reason], properties: { minutes: { type: integer, minimum: 1, maximum: 43200 }, reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/users/{userID}/rate-limit/clear:
+    post:
+      tags: [Admin]
+      operationId: adminClearUserRateLimit
+      security: [{ AdminBearerAuth: [] }]
+      description: 解除用户临时限流并记录原因。
+      parameters: [{ $ref: "#/components/parameters/UserID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/users/{userID}/sessions:
+    get: { tags: [Admin], operationId: adminListUserSessions, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/UserID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/users/{userID}/sessions/revoke:
+    post: { tags: [Admin], operationId: adminRevokeUserSessions, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/UserID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/admins:
+    get: { tags: [Admin], operationId: adminListAccounts, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin]
+      operationId: adminCreateAccount
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/admins/{adminID}:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateAccount
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: adminID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/users/{userID}/points:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminAdjustPoints
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/UserID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [amount, reason], properties: { amount: { type: integer }, reason: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/works:
+    get: { tags: [Admin], operationId: adminListWorks, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/works/{workID}:
+    get: { tags: [Admin], operationId: adminGetWork, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    patch:
+      tags: [Admin]
+      operationId: adminPatchWork
+      security: [{ AdminBearerAuth: [] }]
+      description: 平台策展元数据（标签、风格、适龄、所属系列），不修改作者标题与文档内容。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/series:
+    get: { tags: [Admin], operationId: adminListSeries, security: [{ AdminBearerAuth: [] }], description: 返回系列及其已发布/草稿作品数量。, responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/series/{seriesID}:
+    patch:
+      tags: [Admin]
+      operationId: adminPatchSeries
+      security: [{ AdminBearerAuth: [] }]
+      description: 审核、推荐、改名或下架系列。
+      parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminSeriesPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/works/{workID}/takedown:
+    post:
+      tags: [Admin]
+      operationId: adminTakeDownWork
+      security: [{ AdminBearerAuth: [] }]
+      description: 下架已发布作品，停止公开阅读快照并通知作者；不修改创作草稿。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/works/trash:
+    get: { tags: [Admin], operationId: adminListDeletedWorks, security: [{ AdminBearerAuth: [] }], description: 回收站中的软删除作品。, responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/works/{workID}/trash/restore:
+    post: { tags: [Admin], operationId: adminRestoreDeletedWork, security: [{ AdminBearerAuth: [] }], description: 从回收站恢复为草稿；发布快照保持归档，需作者重新发布。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+  /api/admin/v1/works/{workID}/trash:
+    delete: { tags: [Admin], operationId: adminPurgeWork, security: [{ AdminBearerAuth: [] }], description: 彻底删除回收站作品及其文档、发布快照、审核记录；不可撤销。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+  /api/admin/v1/works/{workID}/restore:
+    post:
+      tags: [Admin]
+      operationId: adminRestoreWork
+      security: [{ AdminBearerAuth: [] }]
+      description: 恢复被下架作品；要求仍存在未公开的发布快照，否则需作者重新发布。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { required: false, content: { application/json: { schema: { type: object, properties: { note: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/works/batch/takedown:
+    post:
+      tags: [Admin]
+      operationId: adminBatchTakeDownWorks
+      security: [{ AdminBearerAuth: [] }]
+      description: 批量下架已发布作品。逐项复用单作品领域规则，返回成功/失败明细，并写入一条批量审计记录。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkBatchRequest" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/works/batch/restore:
+    post:
+      tags: [Admin]
+      operationId: adminBatchRestoreWorks
+      security: [{ AdminBearerAuth: [] }]
+      description: 批量恢复被下架作品。仅恢复仍存在未公开快照的作品，返回成功/失败明细并写入批量审计记录。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkBatchRequest" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/reviews:
+    get: { tags: [Admin], operationId: adminListReviews, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/moderation:
+    get: { tags: [Admin], operationId: adminListModeration, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/Status" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/moderation/{moderationID}/approve:
+    post:
+      tags: [Admin]
+      operationId: adminApproveModeration
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: moderationID, in: path, required: true, schema: { type: string } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { note: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/moderation/{moderationID}/reject:
+    post:
+      tags: [Admin]
+      operationId: adminRejectModeration
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: moderationID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/reviews/{reviewID}/approve:
+    post: { tags: [Admin], operationId: adminApproveReview, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/ReviewID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/reviews/{reviewID}/reject:
+    post:
+      tags: [Admin]
+      operationId: adminRejectReview
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ReviewID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/reports:
+    get: { tags: [Admin], operationId: adminListReports, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/reports/{reportID}/resolve:
+    post:
+      tags: [Admin]
+      operationId: adminResolveReport
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: reportID, in: path, required: true, schema: { type: string } }]
+      description: 举报处置。processing 仅标记受理；resolve/reject 终结工单；take_down 同时归档发布快照并通知作者。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action, resolution], properties: { action: { type: string, enum: [processing, resolve, take_down, reject] }, resolution: { type: string } } } } } }
+  /api/admin/v1/reports/batch:
+    post:
+      tags: [Admin]
+      operationId: adminBatchResolveReports
+      security: [{ AdminBearerAuth: [] }]
+      description: 批量处置最多 100 条举报，逐条复用单条状态机并返回成功/失败明细；每条通知举报人，并追加一条批量审计。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reportIds, action], properties: { reportIds: { type: array, minItems: 1, maxItems: 100, items: { type: string } }, action: { type: string, enum: [processing, resolve, take_down, reject] }, resolution: { type: string, maxLength: 500 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/orders:
+    get: { tags: [Admin, Billing], operationId: adminListOrders, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/orders/{orderID}/refund:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminRefundOrder
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/orders/{orderID}/refund-review:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminReviewRefund
+      security: [{ AdminBearerAuth: [] }]
+      description: 用户退款申请采用两级审批：首次 approve 仅进入 refund_finance_approved 并记录初审人，必须由另一名有权管理员再次 approve 才执行退款结算；reject 可在一级或二级驳回并恢复为 paid。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action], properties: { action: { type: string, enum: [approve, reject] }, note: { type: string, maxLength: 300 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/orders/{orderID}/close:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminCloseOrder
+      security: [{ AdminBearerAuth: [] }]
+      description: 关闭待支付订单；已支付订单必须走退款流程，原因写入审计日志。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/orders/{orderID}/reconcile:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminReconcileOrder
+      security: [{ AdminBearerAuth: [] }]
+      description: 对渠道已收款但回调丢失的订单补单；渠道交易号必填且全局唯一，统一走支付结算路径并发放权益。
+      parameters: [{ $ref: "#/components/parameters/OrderID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason, channelTradeNo], properties: { reason: { type: string, maxLength: 200 }, channelTradeNo: { type: string, maxLength: 128 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/print/orders:
+    get: { tags: [Admin, Export], operationId: adminListPrintOrders, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/print/orders/{printOrderID}/production:
+    post: { tags: [Admin, Export], operationId: adminStartPrintProduction, security: [{ AdminBearerAuth: [] }], parameters: [{ name: printOrderID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/print/orders/{printOrderID}/ship:
+    post:
+      tags: [Admin, Export]
+      operationId: adminShipPrintOrder
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: printOrderID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [trackingCompany, trackingNo], properties: { trackingCompany: { type: string }, trackingNo: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/print/orders/{printOrderID}/complete:
+    post: { tags: [Admin, Export], operationId: adminCompletePrintOrder, security: [{ AdminBearerAuth: [] }], parameters: [{ name: printOrderID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/invoices:
+    get: { tags: [Admin, Billing], operationId: adminListInvoices, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/invoices/{invoiceID}/issue:
+    post: { tags: [Admin, Billing], operationId: adminIssueInvoice, security: [{ AdminBearerAuth: [] }], parameters: [{ name: invoiceID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/invoices/{invoiceID}/void:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminVoidInvoice
+      security: [{ AdminBearerAuth: [] }]
+      description: 作废发票并记录原因；作废后不可再交付，同一订单可重新申请。
+      parameters: [{ name: invoiceID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/invoices/{invoiceID}/deliver:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminDeliverInvoice
+      security: [{ AdminBearerAuth: [] }]
+      description: 记录发票已通过邮件或快递交付；快递方式必须提供运单号。
+      parameters: [{ name: invoiceID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [deliveryType], properties: { deliveryType: { type: string, enum: [email, express] }, trackingNo: { type: string, maxLength: 128 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/plans:
+    get: { tags: [Admin, Billing], operationId: adminListPlans, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/plans/{planID}:
+    patch: { tags: [Admin, Billing], operationId: adminUpdatePlan, security: [{ AdminBearerAuth: [] }], parameters: [{ name: planID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/pricing:
+    get: { tags: [Admin, Billing], operationId: adminListPricing, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/pricing/{capability}:
+    patch:
+      tags: [Admin, Billing]
+      operationId: adminUpdatePricing
+      security: [{ AdminBearerAuth: [] }]
+      description: 修改能力基础价格、模型维度和分辨率维度价格，并追加不可变版本记录；说明会进入版本历史与审计。
+      parameters: [{ name: capability, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [points, memberPoints], properties: { points: { type: integer, minimum: 0 }, memberPoints: { type: integer, minimum: 0 }, note: { type: string, maxLength: 120 }, modelPrices: { type: object, additionalProperties: { $ref: "#/components/schemas/PricingVariant" } }, resolutionPrices: { type: object, additionalProperties: { $ref: "#/components/schemas/PricingVariant" } } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/coupons:
+    get:
+      tags: [Admin, Billing]
+      operationId: adminListCoupons
+      security: [{ AdminBearerAuth: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, Billing]
+      operationId: adminCreateCoupon
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CouponInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/coupons/{couponID}:
+    patch:
+      tags: [Admin, Billing]
+      operationId: adminUpdateCoupon
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: couponID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CouponInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/channels:
+    get:
+      tags: [Admin, Billing]
+      operationId: adminListChannels
+      security: [{ AdminBearerAuth: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, Billing]
+      operationId: adminCreateChannel
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ChannelInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/channels/{channelID}:
+    patch:
+      tags: [Admin, Billing]
+      operationId: adminUpdateChannel
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: channelID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ChannelInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/pricing/versions:
+    get:
+      tags: [Admin, Billing]
+      operationId: adminListPricingVersions
+      security: [{ AdminBearerAuth: [] }]
+      description: 按能力查询价格版本历史，最新在前；可用于审计与恢复旧价格。
+      parameters: [{ name: capability, in: query, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/ai/providers:
+    get: { tags: [Admin, AI], operationId: adminListProviders, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/ai/providers/{providerID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateProvider
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新供应商健康状态、优先级、容量，并可手动关闭自动熔断；设为 healthy 会同时清零熔断失败次数。
+      parameters: [{ name: providerID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProviderUpdateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/models:
+    get: { tags: [Admin, AI], operationId: adminListModels, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/ai/models/{modelID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateModel
+      security: [{ AdminBearerAuth: [] }]
+      description: 调整模型名称、供应商映射、能力、权重、单次上游成本或启停；停用前必须已有其他启用模型覆盖相同能力。
+      parameters: [{ name: modelID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModelUpdateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/catalog:
+    get:
+      tags: [Admin, AI]
+      operationId: adminCreativeCatalog
+      security: [{ AdminBearerAuth: [] }]
+      description: 音色、背景音乐与风格提示词目录，含版权、会员专属、启用状态与风格版本。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/ai/catalog/voices/{voiceID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateVoice
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新音色名称、描述、版权凭证地址、供应商音色映射、会员专属与启用状态；停用后不再出现在用户端目录。
+      parameters: [{ name: voiceID, in: path, required: true, schema: { type: string } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string, maxLength: 40 }, description: { type: string, maxLength: 200 }, copyrightFileUrl: { type: string, maxLength: 300 }, providerVoiceId: { type: string, maxLength: 80 }, premium: { type: boolean }, enabled: { type: boolean } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/catalog/music/{musicID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateMusic
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新曲目版权状态、版权凭证地址、供应商曲目映射、会员专属与启用状态。
+      parameters: [{ name: musicID, in: path, required: true, schema: { type: string } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { title: { type: string, maxLength: 60 }, mood: { type: string, maxLength: 40 }, copyright: { type: string, maxLength: 80 }, copyrightFileUrl: { type: string, maxLength: 300 }, providerTrackId: { type: string, maxLength: 80 }, premium: { type: boolean }, enabled: { type: boolean } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/catalog/styles/{styleID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateStyle
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新风格名称、提示词、标签与启用状态；提示词变更会递增版本并重新生成预览。
+      parameters: [{ name: styleID, in: path, required: true, schema: { type: string } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string, maxLength: 40 }, prompt: { type: string, maxLength: 500 }, tags: { type: array, items: { type: string } }, enabled: { type: boolean } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/presets:
+    get:
+      tags: [Admin, AI]
+      operationId: adminListOfficialPresets
+      security: [{ AdminBearerAuth: [] }]
+      description: 列出所有官方提示词模板，模板对全部用户可见。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, AI]
+      operationId: adminCreateOfficialPreset
+      security: [{ AdminBearerAuth: [] }]
+      description: 创建官方提示词模板；toolKey 留空表示适用于所有 AI 工具。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OfficialPresetInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/ai/presets/{presetID}:
+    patch:
+      tags: [Admin, AI]
+      operationId: adminUpdateOfficialPreset
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: presetID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OfficialPresetInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Admin, AI]
+      operationId: adminDeleteOfficialPreset
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: presetID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/jobs:
+    get: { tags: [Admin, Jobs], operationId: adminListJobs, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/jobs/{jobID}/retry:
+    post: { tags: [Admin, Jobs], operationId: adminRetryJob, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/jobs/{jobID}/cancel:
+    post: { tags: [Admin, Jobs], operationId: adminCancelJob, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/cms/articles:
+    get: { tags: [Admin, CMS], operationId: adminListArticles, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateArticle
+      security: [{ AdminBearerAuth: [] }]
+      description: 文章正文支持富文本 HTML；运营角色保存 draft/review，审核员通过独立审核后发布。scheduledAt 为未来时间时进入定时队列。
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/cms/articles/{articleID}:
+    patch: { tags: [Admin, CMS], operationId: adminUpdateArticle, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/ArticleID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } } }
+  /api/admin/v1/cms/articles/{articleID}/review:
+    post:
+      tags: [Admin, CMS]
+      operationId: adminReviewArticle
+      security: [{ AdminBearerAuth: [] }]
+      description: 审核待审核文章；通过后立即发布或进入定时发布，驳回需填写原因。需要 cms.review 权限。
+      parameters: [{ $ref: "#/components/parameters/ArticleID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArticleReviewInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/activities:
+    get: { tags: [Admin, CMS], operationId: adminListActivities, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Admin, CMS], operationId: adminCreateActivity, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/activities/{activityID}:
+    patch: { tags: [Admin, CMS], operationId: adminUpdateActivity, security: [{ AdminBearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/ActivityID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/activity-signups:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminListActivitySignups
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ActivityID" }, { $ref: "#/components/parameters/Status" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/activities/{activityID}/signups/export:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminExportActivitySignups
+      security: [{ AdminBearerAuth: [] }]
+      description: 导出活动报名名单 CSV（UTF-8 BOM，便于 Excel 打开中文）。
+      parameters: [{ $ref: "#/components/parameters/ActivityID" }]
+      responses: { "200": { description: CSV 文件, content: { text/csv: { schema: { type: string } } } }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/activity-signups/{signupID}/review:
+    post:
+      tags: [Admin, CMS]
+      operationId: adminReviewActivitySignup
+      security: [{ AdminBearerAuth: [] }]
+      description: 审核报名；通过时校验名额，候补与驳回释放名额。
+      parameters: [{ name: signupID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ActivitySignupReviewInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/activity-submissions:
+    get:
+      tags: [Admin, Education]
+      operationId: adminListActivitySubmissions
+      security: [{ AdminBearerAuth: [] }]
+      parameters:
+        - { name: activityId, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [all, pending, approved, rejected] } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/activity-submissions/{submissionID}/review:
+    post:
+      tags: [Admin, Education]
+      operationId: adminReviewActivitySubmission
+      security: [{ AdminBearerAuth: [] }]
+      description: 审核参赛作品；通过后且至少有一位评委评分时才进入公开排行榜。
+      parameters: [{ name: submissionID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ActivitySubmissionReviewInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/activity-submissions/{submissionID}/score:
+    post:
+      tags: [Admin, Education]
+      operationId: adminScoreActivitySubmission
+      security: [{ AdminBearerAuth: [] }]
+      description: 当前管理员独立评分；再次评分覆盖本人分数，平均分与评委数实时重算。
+      parameters: [{ name: submissionID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ActivityScoreInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/banners:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminListBanners
+      security: [{ AdminBearerAuth: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateBanner
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/BannerInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/topics:
+    get: { tags: [Admin, CMS], operationId: adminListTopics, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateTopic
+      security: [{ AdminBearerAuth: [] }]
+      description: 创建人工专题并指定作品顺序；作品必须存在且未删除。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TopicInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/topics/{topicID}:
+    patch:
+      tags: [Admin, CMS]
+      operationId: adminUpdateTopic
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: topicID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TopicInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Admin, CMS], operationId: adminDeleteTopic, security: [{ AdminBearerAuth: [] }], parameters: [{ name: topicID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+  /api/admin/v1/banners/{bannerID}:
+    patch:
+      tags: [Admin, CMS]
+      operationId: adminUpdateBanner
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: bannerID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/BannerInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/notices:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminListNotices
+      security: [{ AdminBearerAuth: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateNotice
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NoticeInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/notices/{noticeID}:
+    patch:
+      tags: [Admin, CMS]
+      operationId: adminUpdateNotice
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: noticeID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NoticeInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/faqs:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminListFAQs
+      security: [{ AdminBearerAuth: [] }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateFAQ
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FAQInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/faqs/{faqID}:
+    patch:
+      tags: [Admin, CMS]
+      operationId: adminUpdateFAQ
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: faqID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FAQInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/invites:
+    get:
+      tags: [Admin, Billing]
+      operationId: adminListInvites
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/Status" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/invites/{inviteID}/review:
+    post:
+      tags: [Admin, Billing]
+      operationId: adminReviewInvite
+      security: [{ AdminBearerAuth: [] }]
+      description: 可疑邀请人工核验；approve 补发双方积分并记账，freeze 冻结记录。
+      parameters: [{ name: inviteID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/InviteReviewInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/feedback:
+  /api/admin/v1/notifications/broadcasts:
+    get: { tags: [Admin], operationId: adminListBroadcasts, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/notifications/broadcasts/{broadcastID}/cancel:
+    post:
+      tags: [Admin]
+      operationId: adminCancelBroadcast
+      security: [{ AdminBearerAuth: [] }]
+      description: 取消尚未到点的定时通知并记录原因与审计。
+      parameters: [{ name: broadcastID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/notifications/templates:
+    get: { tags: [Admin], operationId: adminListNotificationTemplates, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin]
+      operationId: adminCreateNotificationTemplate
+      security: [{ AdminBearerAuth: [] }]
+      description: 创建可复用的站内通知模板；模板只保存文案与站内链接，不会自动发送。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NotificationTemplateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/notifications/templates/{templateID}:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateNotificationTemplate
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新通知模板并写入前后值与审计。
+      parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NotificationTemplateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Admin], operationId: adminDeleteNotificationTemplate, security: [{ AdminBearerAuth: [] }], parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
+  /api/admin/v1/notifications/broadcast:
+    post:
+      tags: [Admin]
+      operationId: adminBroadcastNotification
+      security: [{ AdminBearerAuth: [] }]
+      description: 向全部/活跃/会员/指定用户发送站内信；可选短信、邮件、微信模板消息，未配置通道会拒绝，外部投递进入有界后台队列，站内链接校验与审计留痕。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/NotificationBroadcastInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/feedback:
+    get: { tags: [Admin], operationId: adminListFeedback, security: [{ AdminBearerAuth: [] }], parameters: [{ name: status, in: query, required: false, schema: { type: string, enum: [pending, processing, resolved, rejected] } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/feedback/archive.zip:
+    get:
+      tags: [Admin]
+      operationId: adminArchiveFeedback
+      security: [{ AdminBearerAuth: [] }]
+      description: 将反馈说明、索引 CSV 与提交人本人素材打包为 ZIP；归档动作写入审计。
+      parameters: [{ name: status, in: query, required: false, schema: { type: string, enum: [all, pending, processing, resolved, rejected], default: all } }]
+      responses:
+        "200": { description: ZIP 归档, content: { application/zip: { schema: { type: string, format: binary } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/feedback/{feedbackID}/reply:
+    post: { tags: [Admin], operationId: adminReplyFeedback, security: [{ AdminBearerAuth: [] }], parameters: [{ name: feedbackID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/feedback/{feedbackID}/status:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateFeedbackStatus
+      security: [{ AdminBearerAuth: [] }]
+      description: 反馈工单状态流转（pending/processing/resolved/rejected），并通知提交人。
+      parameters: [{ name: feedbackID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [pending, processing, resolved, rejected] } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/audit:
+    get: { tags: [Admin], operationId: adminListAudit, security: [{ AdminBearerAuth: [] }], description: 审计日志包含操作者、IP、requestId、资源与 before/after 变更快照。, responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/system/flags:
+    get:
+      tags: [Admin]
+      operationId: adminListFlags
+      security: [{ AdminBearerAuth: [] }]
+      description: 返回功能开关及全局、会员、指定租户、指定环境四类作用域策略。
+      responses:
+        "200":
+          description: 功能开关列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/FeatureFlag" } }
+  /api/admin/v1/system/flags/{flagKey}:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateFlag
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: flagKey, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/FeatureFlagUpdateInput" } } } }
+      responses:
+        "200":
+          description: 更新后的功能开关
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/FeatureFlag" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/system/settings:
+    get: { tags: [Admin], operationId: adminGetSettings, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateSettings
+      security: [{ AdminBearerAuth: [] }]
+      description: 站点名称、客服信息、上传上限、注册与维护门禁、开放支付方式、分享渠道和分享文案；不包含支付密钥或数据库地址。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SiteSettings" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/export:
+    get: { tags: [Admin], operationId: adminExport, security: [{ AdminBearerAuth: [] }], description: 全量 JSON 快照；手机号已脱敏并写入审计日志。, responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/export.csv:
+    get:
+      tags: [Admin]
+      operationId: adminExportCSV
+      security: [{ AdminBearerAuth: [] }]
+      description: 导出白名单表的 CSV（UTF-8 BOM）；手机号脱敏，操作写入审计日志。
+      parameters: [{ name: table, in: query, required: false, schema: { type: string, enum: [users, orders, ledger, audits], default: users } }]
+      responses: { "200": { description: CSV 文件, content: { text/csv: { schema: { type: string } } } }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/export-jobs:
+    get:
+      tags: [Admin]
+      operationId: adminListExportJobs
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: status, in: query, required: false, schema: { type: string, enum: [queued, running, succeeded, failed] } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin]
+      operationId: adminCreateExportJob
+      security: [{ AdminBearerAuth: [] }]
+      description: 创建后台异步 CSV 导出任务，立即返回任务 ID；产物保留 24 小时；配置归档端点后完成后会自动上传对象存储并返回 archiveUrl。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [table], properties: { table: { type: string, enum: [users, orders, ledger, audits, works, feedback] } } } } } }
+      responses: { "202": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/export-jobs/{jobID}:
+    get:
+      tags: [Admin]
+      operationId: adminGetExportJob
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: jobID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/export-jobs/{jobID}/download:
+    get:
+      tags: [Admin]
+      operationId: adminDownloadExportJob
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ name: jobID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: 异步导出的 CSV 产物, content: { text/csv: { schema: { type: string } } } }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/organizations:
+    get: { tags: [Admin, Organization], operationId: adminListOrganizations, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin, Organization]
+      operationId: adminCreateOrganization
+      security: [{ AdminBearerAuth: [] }]
+      description: 开通机构、绑定套餐并创建机构所有者账号；机构编码与管理账号必须唯一。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminOrganizationInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/organizations/bulk:
+    post:
+      tags: [Admin, Organization]
+      operationId: adminBulkCreateOrganizations
+      security: [{ AdminBearerAuth: [] }]
+      description: 批量开通机构并逐行返回失败明细；不会覆盖已有机构或管理员账号。
+      requestBody: { required: true, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AdminOrganizationInput" } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/organizations/{organizationID}:
+    patch:
+      tags: [Admin, Organization]
+      operationId: adminUpdateOrganization
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新机构套餐、有效期、积分额度、存储额度和启停状态；额度不得低于已使用积分。
+      parameters: [{ name: organizationID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminOrganizationPatch" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/consultations:
+    get: { tags: [Admin, Education], operationId: adminListConsultations, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/courses:
+    get:
+      tags: [Admin, Education]
+      operationId: adminListCourses
+      security: [{ AdminBearerAuth: [] }]
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [all, draft, published, archived] } }
+        - { name: schoolId, in: query, required: false, schema: { type: string } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Admin, Education]
+      operationId: adminCreateCourse
+      security: [{ AdminBearerAuth: [] }]
+      description: 创建公共课程或学校课程并编排课时；写入平台审计。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminCourseInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/courses/{courseID}:
+    patch:
+      tags: [Admin, Education]
+      operationId: adminUpdateCourse
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新课程内容、课时、封面、教师信息、推荐位和上下架状态。
+      parameters: [{ name: courseID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminCourseInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Admin, Education]
+      operationId: adminDeleteCourse
+      security: [{ AdminBearerAuth: [] }]
+      description: 删除未被班级或作业引用的课程；有引用时返回冲突并要求改为归档。
+      parameters: [{ name: courseID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/course-schools:
+    get: { tags: [Admin, Education], operationId: adminCourseSchools, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/admin/v1/tags:
+    get: { tags: [Admin, CMS], operationId: adminListTags, security: [{ AdminBearerAuth: [] }], description: 返回标签分类、颜色、启停、排序与实时引用作品数。, responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Admin, CMS]
+      operationId: adminCreateTag
+      security: [{ AdminBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminTagInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/tags/{tagID}:
+    patch:
+      tags: [Admin, CMS]
+      operationId: adminUpdateTag
+      security: [{ AdminBearerAuth: [] }]
+      description: 更新标签；重命名会同步传播到作品与系列标签。
+      parameters: [{ name: tagID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminTagInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Admin, CMS]
+      operationId: adminDeleteTag
+      security: [{ AdminBearerAuth: [] }]
+      description: 删除未被作品引用的标签；有引用时要求停用或先改写标签。
+      parameters: [{ name: tagID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/tags/{tagID}/suggested-works:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminTagSuggestedWorks
+      security: [{ AdminBearerAuth: [] }]
+      description: 按标签筛选已发布、未删除作品，并按互动量与更新时间排序，用于专题自动推荐。
+      parameters: [{ name: tagID, in: path, required: true, schema: { type: string } }, { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 30, default: 8 } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/learning-analytics:
+    get:
+      tags: [Admin, Education]
+      operationId: adminLearningAnalytics
+      security: [{ AdminBearerAuth: [] }]
+      description: 按机构汇总学生/教师、7日/30日活跃、作品、课程、作业提交与点评、成员课程完成率。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/learning-analytics/export:
+    get:
+      tags: [Admin, Education]
+      operationId: adminLearningExport
+      security: [{ AdminBearerAuth: [] }]
+      description: 导出与平台学情汇总同口径的 UTF-8 CSV，并写入审计。
+      responses: { "200": { description: CSV 文件, content: { text/csv: { schema: { type: string } } } }, "403": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/auth/login:
+    post:
+      tags: [Organization]
+      operationId: orgLogin
+      security: []
+      description: 机构管理员使用机构账号；任课教师使用机构编码 + 注册手机号。教师令牌会被限制到负责班级，学生应使用用户登录进入 Studio 学习空间。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [organizationCode, username, password], properties: { organizationCode: { type: string }, username: { type: string }, password: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/auth/refresh:
+    post:
+      tags: [Organization]
+      operationId: orgRefresh
+      security: []
+      description: 机构刷新令牌轮换；租户 ID 只从令牌读取，旧刷新令牌立即失效。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/auth/me:
+    get: { tags: [Organization], operationId: getOrgMe, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/dashboard:
+    get: { tags: [Organization], operationId: getOrgDashboard, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/members:
+    get: { tags: [Organization], operationId: listOrgMembers, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Organization]
+      operationId: createOrgMember
+      security: [{ OrgBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgMemberInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/members/import:
+    post:
+      tags: [Organization]
+      operationId: importOrgMembers
+      security: [{ OrgBearerAuth: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/OrgMemberInput" } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/admin/v1/points/reconciliation:
+    get: { tags: [Admin, Billing], operationId: adminPointsReconciliation, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/members/{memberID}/status:
+    patch:
+      tags: [Organization]
+      operationId: updateOrgMemberStatus
+      security: [{ OrgBearerAuth: [] }]
+      parameters: [{ name: memberID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/members/{memberID}/guardian:
+    patch:
+      tags: [Organization]
+      operationId: updateOrgMemberGuardian
+      security: [{ OrgBearerAuth: [] }]
+      description: 维护学生成员的家长/监护人姓名、手机号与关系；仅当前租户管理员可操作。
+      parameters: [{ name: memberID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgGuardianInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/classes:
+    get: { tags: [Organization, Education], operationId: listOrgClasses, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Organization, Education], operationId: createOrgClass, security: [{ OrgBearerAuth: [] }], responses: { "201": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/courses:
+    get: { tags: [Organization, Education], operationId: listOrgCourses, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post:
+      tags: [Organization, Education]
+      operationId: createOrgCourse
+      security: [{ OrgBearerAuth: [] }]
+      description: 创建校本课程与课时大纲；课程只属于当前机构，不会自动发布到公共站。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/courses/{courseID}:
+    patch:
+      tags: [Organization, Education]
+      operationId: updateOrgCourse
+      security: [{ OrgBearerAuth: [] }]
+      description: 更新本机构课程、状态与课时大纲；跨租户课程返回 404。
+      parameters: [{ name: courseID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/templates:
+    get:
+      tags: [Organization, Education]
+      operationId: listOrgTemplates
+      security: [{ OrgBearerAuth: [] }]
+      description: 返回当前学校租户的教案、活动、学习单与评价量表模板。
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [all, draft, published, archived] } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Organization, Education]
+      operationId: createOrgTemplate
+      security: [{ OrgBearerAuth: [] }]
+      description: 机构管理员创建教学内容模板；教师可读取和复用，但不能写入。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/templates/{templateID}:
+    patch:
+      tags: [Organization, Education]
+      operationId: updateOrgTemplate
+      security: [{ OrgBearerAuth: [] }]
+      description: 更新本机构教学内容模板；跨租户模板返回 404。
+      parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/templates/{templateID}/use:
+    post:
+      tags: [Organization, Education]
+      operationId: useOrgTemplate
+      security: [{ OrgBearerAuth: [] }]
+      description: 标记已发布模板被使用一次并累加使用次数；教师与管理员均可操作。
+      parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/assignments:
+    get: { tags: [Organization, Education], operationId: listOrgAssignments, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Organization, Education], operationId: createOrgAssignment, security: [{ OrgBearerAuth: [] }], responses: { "201": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/assignments/{assignmentID}/submissions:
+    get:
+      tags: [Organization, Education]
+      operationId: listOrgAssignmentSubmissions
+      security: [{ OrgBearerAuth: [] }]
+      description: 查看本机构某份作业的提交名单；跨租户或不存在作业返回 404。
+      parameters: [{ $ref: "#/components/parameters/AssignmentID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/submissions/{submissionID}/review:
+    post:
+      tags: [Organization, Education]
+      operationId: reviewOrgAssignmentSubmission
+      security: [{ OrgBearerAuth: [] }]
+      description: 机构管理员或教师给作业提交打分并点评，保存后通知学生；同一提交可重新点评。
+      parameters: [{ $ref: "#/components/parameters/SubmissionID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewSubmissionInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/assets:
+    get:
+      tags: [Organization, Media]
+      operationId: listOrgAssets
+      security: [{ OrgBearerAuth: [] }]
+      description: 当前机构有效成员上传的教学素材，只返回本租户可见且未被驳回的素材；存储路径按 organization_id 隔离。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/works:
+    get: { tags: [Organization], operationId: listOrgWorks, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/works/featured:
+    get:
+      tags: [Organization]
+      operationId: listOrgFeaturedWorks
+      security: [{ OrgBearerAuth: [] }]
+      description: 当前机构人工推荐的校内作品，按展示顺序返回；只包含本机构有效成员作品。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/works/{workID}/feature:
+    post:
+      tags: [Organization]
+      operationId: featureOrgWork
+      security: [{ OrgBearerAuth: [] }]
+      description: 推荐本机构成员作品并记录推荐语/排序；不改变作品公开审核状态。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { note: { type: string, maxLength: 200 }, sort: { type: integer, minimum: 1 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Organization]
+      operationId: unfeatureOrgWork
+      security: [{ OrgBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/exhibitions:
+    get:
+      tags: [Organization, Education]
+      operationId: listOrgExhibitions
+      security: [{ OrgBearerAuth: [] }]
+      description: 按当前机构租户返回跨班展映，按展示顺序与开始时间排序；跨租户数据不可见。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+    post:
+      tags: [Organization, Education]
+      operationId: createOrgExhibition
+      security: [{ OrgBearerAuth: [] }]
+      description: 机构管理员创建跨班展映；作品必须属于当前机构有效成员且未删除，单场最多 50 部。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/exhibitions/{exhibitionID}:
+    patch:
+      tags: [Organization, Education]
+      operationId: updateOrgExhibition
+      security: [{ OrgBearerAuth: [] }]
+      description: 更新本机构展映、作品范围、起止日期与状态；跨租户展映返回 404。
+      parameters: [{ name: exhibitionID, in: path, required: true, schema: { type: string } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Organization, Education]
+      operationId: deleteOrgExhibition
+      security: [{ OrgBearerAuth: [] }]
+      description: 删除展映编排；只删除展映引用，不删除参展作品。
+      parameters: [{ name: exhibitionID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/quota:
+    get:
+      tags: [Organization, Billing]
+      operationId: getOrgQuota
+      security: [{ OrgBearerAuth: [] }]
+      description: 管理员返回学校年度配额；教师返回个人可发放余额和负责班级学生。
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/quota/allocate:
+    post:
+      tags: [Organization, Billing]
+      operationId: allocateOrgPoints
+      security: [{ OrgBearerAuth: [] }]
+      description: 从机构年度积分池向当前机构成员分配积分；同锁扣减配额、入账成员并写账本与机构审计，超额或跨租户拒绝。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [userId, points, reason], properties: { userId: { type: string }, points: { type: integer, minimum: 1 }, reason: { type: string, maxLength: 200 } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/settings:
+    patch:
+      tags: [Organization]
+      operationId: updateOrgSettings
+      security: [{ OrgBearerAuth: [] }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/OrgSettingsInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" } }
+  /api/org/v1/audit:
+    get: { tags: [Organization], operationId: listOrgAudit, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+  /api/org/v1/learning/export:
+    get:
+      tags: [Organization]
+      operationId: exportOrgLearning
+      security: [{ OrgBearerAuth: [] }]
+      description: 导出当前机构成员学情 CSV（角色、状态、班级数、作品数、已发布、作业提交/点评、积分余额、最近登录）；不包含其他租户成员。
+      responses: { "200": { description: CSV, content: { text/csv: { schema: { type: string } } } }, "403": { $ref: "#/components/responses/Error" } }
 components:
   securitySchemes:
-    BearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-    AdminBearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+    BearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    AdminBearerAuth: { type: http, scheme: bearer, bearerFormat: JWT, description: 平台管理员独立令牌 }
+    OrgBearerAuth: { type: http, scheme: bearer, bearerFormat: JWT, description: 机构独立令牌，organization_id 只从令牌读取 }
+  parameters:
+    WorkID: { name: workID, in: path, required: true, schema: { type: string } }
+    PageID: { name: pageID, in: path, required: true, schema: { type: string } }
+    CharacterID: { name: characterID, in: path, required: true, schema: { type: string } }
+    VersionID: { name: versionID, in: path, required: true, schema: { type: string } }
+    JobID: { name: jobID, in: path, required: true, schema: { type: string } }
+    ToolKey: { name: toolKey, in: path, required: true, schema: { type: string } }
+    PublicationID: { name: publicationID, in: path, required: true, schema: { type: string } }
+    AssetID: { name: assetID, in: path, required: true, schema: { type: string } }
+    ArtifactID: { name: artifactID, in: path, required: true, schema: { type: string } }
+    OrderID: { name: orderID, in: path, required: true, schema: { type: string } }
+    NotificationID: { name: notificationID, in: path, required: true, schema: { type: string } }
+    UserID: { name: userID, in: path, required: true, schema: { type: string } }
+    ReviewID: { name: reviewID, in: path, required: true, schema: { type: string } }
+    ActivityID: { name: activityID, in: path, required: true, schema: { type: string } }
+    AssignmentID: { name: assignmentID, in: path, required: true, schema: { type: string } }
+    SubmissionID: { name: submissionID, in: path, required: true, schema: { type: string } }
+    CourseID: { name: courseID, in: path, required: true, schema: { type: string } }
+    ArticleID: { name: articleID, in: path, required: true, schema: { type: string } }
+    Type: { name: type, in: query, schema: { type: string } }
+    Status: { name: status, in: query, schema: { type: string } }
+    Query: { name: q, in: query, schema: { type: string } }
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+    PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  responses:
+    Ok:
+      description: 成功
+      content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } }
+    Error:
+      description: 业务错误
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
+    AuthSession:
+      description: 认证成功
+      content:
+        application/json:
+          schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AuthSession" } } }] }
+    Health:
+      description: 进程健康
+      content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } }
   schemas:
-    HealthResponse:
+    Envelope:
+      type: object
+      required: [code, data, message, requestId]
+      properties: { code: { type: integer, const: 0 }, data: {}, message: { type: string, const: ok }, requestId: { type: string } }
+    ErrorEnvelope:
+      type: object
+      required: [code, data, message, requestId]
+      properties: { code: { type: integer }, data: { type: "null" }, message: { type: string }, requestId: { type: string } }
+    Health:
       type: object
       required: [name, status, environment, version, time]
+      properties: { name: { type: string }, status: { const: ok }, environment: { type: string }, version: { type: string }, time: { type: string, format: date-time } }
+    RegisterInput:
+      type: object
+      required: [phone, password, nickname, agreeTerms, agreePrivacy]
+      properties: { phone: { type: string, pattern: "^1[0-9]{10}$" }, password: { type: string, minLength: 8 }, nickname: { type: string, maxLength: 24 }, inviteCode: { type: string }, channelCode: { type: string, description: 可选分销渠道码 }, agreeTerms: { const: true }, agreePrivacy: { const: true } }
+    LoginInput:
+      type: object
+      required: [account]
+      properties: { type: { type: string, enum: [password, sms] }, account: { type: string }, password: { type: string }, code: { type: string } }
+    AuthSession:
+      type: object
+      required: [accessToken, refreshToken, expiresAt, user, account]
+      properties: { accessToken: { type: string }, refreshToken: { type: string }, expiresAt: { type: string, format: date-time }, user: { $ref: "#/components/schemas/User" }, account: { $ref: "#/components/schemas/PointAccount" } }
+    User:
+      type: object
+      required: [id, phone, nickname, role, status, createdAt]
+      properties: { id: { type: string }, phone: { type: string }, email: { type: string }, nickname: { type: string }, avatarUrl: { type: string }, bio: { type: string }, role: { type: string }, status: { type: string }, kidMode: { type: boolean }, minor: { type: boolean }, inviteCode: { type: string }, organizationId: { type: string }, channelId: { type: string }, exportWatermark: { type: string, maxLength: 30 }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+    Asset:
+      type: object
+      required: [id, ownerId, name, url, mimeType, size, kind, status, favorited, createdAt]
       properties:
-        name:
-          type: string
-        status:
-          type: string
-          const: ok
-        environment:
-          type: string
-        version:
-          type: string
-        time:
-          type: string
-          format: date-time
+        id: { type: string }
+        ownerId: { type: string }
+        ownerName: { type: string }
+        organizationId: { type: string }
+        name: { type: string }
+        url: { type: string, format: uri }
+        thumbUrl: { type: string, format: uri }
+        mimeType: { type: string }
+        size: { type: integer, minimum: 0 }
+        kind: { type: string, enum: [image, audio, video, file] }
+        width: { type: integer, minimum: 0 }
+        height: { type: integer, minimum: 0 }
+        hash: { type: string }
+        status: { type: string, enum: [pending, ready, rejected, deleted] }
+        favorited: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    FavoritePublication:
+      type: object
+      required: [id, workId, type, title, authorName, coverUrl, ratio, pageCount, publishedAt, favorited]
+      properties:
+        id: { type: string }
+        workId: { type: string }
+        type: { type: string, enum: [book, video, card] }
+        title: { type: string }
+        summary: { type: string }
+        authorId: { type: string }
+        authorName: { type: string }
+        coverUrl: { type: string }
+        ratio: { type: string }
+        tags: { type: array, items: { type: string } }
+        style: { type: string }
+        pageCount: { type: integer }
+        likeCount: { type: integer }
+        favoriteCount: { type: integer }
+        viewCount: { type: integer }
+        liked: { type: boolean }
+        favorited: { type: boolean }
+        publishedAt: { type: string, format: date-time }
+    FavoriteToggle:
+      type: object
+      required: [active, count]
+      properties:
+        active: { type: boolean }
+        count: { type: integer, minimum: 0 }
+    ProfilePatch:
+      type: object
+      properties: { nickname: { type: string, maxLength: 24 }, avatarUrl: { type: string }, bio: { type: string, maxLength: 160 }, email: { type: string, format: email }, kidMode: { type: boolean }, preferredContentLanguage: { type: string }, exportWatermark: { type: string, maxLength: 30 } }
+    AccountDeletionInput:
+      type: object
+      required: [password]
+      properties: { password: { type: string }, reason: { type: string, maxLength: 200 } }
+    AccountDeletionRequest:
+      type: object
+      required: [id, userId, status, requestedAt, scheduledAt]
+      properties: { id: { type: string }, userId: { type: string }, status: { type: string, enum: [pending, canceled, completed] }, reason: { type: string }, requestedAt: { type: string, format: date-time }, scheduledAt: { type: string, format: date-time }, canceledAt: { type: string, format: date-time }, completedAt: { type: string, format: date-time } }
+    GuardianConsentInput:
+      type: object
+      required: [guardianName, guardianPhone, relationship, code, scopes]
+      properties: { guardianName: { type: string, maxLength: 30 }, guardianPhone: { type: string, pattern: "^1[0-9]{10}$" }, relationship: { type: string, enum: [parent, guardian, teacher, school] }, code: { type: string, minLength: 6, maxLength: 6 }, scopes: { type: array, minItems: 1, items: { type: string, enum: [data_processing, publish, voice_clone] } }, policyVersion: { type: string } }
+    GuardianConsent:
+      type: object
+      required: [id, minorUserId, guardianName, guardianPhone, relationship, scopes, policyVersion, status, verifiedAt, expiresAt, createdAt]
+      properties: { id: { type: string }, minorUserId: { type: string }, guardianName: { type: string }, guardianPhone: { type: string }, relationship: { type: string }, scopes: { type: array, items: { type: string } }, policyVersion: { type: string }, status: { type: string, enum: [active, revoked, expired] }, verifiedAt: { type: string, format: date-time }, expiresAt: { type: string, format: date-time }, createdAt: { type: string, format: date-time }, revokedAt: { type: string, format: date-time } }
+    CreateWorkInput:
+      type: object
+      required: [type, title]
+      properties: { type: { type: string, enum: [book, video, image, card, audio] }, title: { type: string }, subtitle: { type: string }, theme: { type: string }, genre: { type: string }, ageRange: { type: string }, language: { type: string }, ratio: { type: string, enum: ["1:1", "16:9", "9:16", "4:3", "3:4"] }, style: { type: string }, tags: { type: array, items: { type: string } }, seriesId: { type: string } }
+    PatchWorkInput:
+      type: object
+      properties: { title: { type: string }, subtitle: { type: string }, coverUrl: { type: string }, tags: { type: array, items: { type: string } }, seriesId: { type: string }, style: { type: string }, ageRange: { type: string } }
+    BookPatch:
+      type: object
+      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, ageRange: { type: string }, language: { type: string }, perspective: { type: string }, wordTarget: { type: integer }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean }, story: { type: string }, synopsis: { type: string }, moral: { type: string }, characters: { type: array, items: { $ref: "#/components/schemas/Character" } }, shots: { type: array, items: { type: object } } }
+    VideoCreateInput:
+      type: object
+      required: [theme, agreementAccepted]
+      properties: { title: { type: string }, theme: { type: string }, genre: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, agreementAccepted: { const: true }, agreementVersion: { type: string } }
+    VideoShot:
+      type: object
+      required: [id, title, narration, duration, transition, subtitle, status]
+      properties: { id: { type: string }, index: { type: integer }, title: { type: string }, narration: { type: string }, visual: { type: string }, prompt: { type: string }, imageUrl: { type: string }, clipUrl: { type: string }, duration: { type: number, minimum: 1, maximum: 30 }, transition: { type: string, enum: [fade, slide, zoom, none] }, transitionDuration: { type: number, minimum: 0.2, maximum: 1.5, description: 单镜转场总时长；none 时忽略 }, subtitle: { type: string }, status: { type: string } }
+    VideoProject:
+      type: object
+      required: [workId, ownerId, step, theme, ratio, shots, createdAt, updatedAt]
+      properties: { workId: { type: string }, ownerId: { type: string }, step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string }, subtitleFontSize: { type: integer }, subtitlePosition: { type: string }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementVersion: { type: string }, agreementAcceptedAt: { type: string, format: date-time }, shots: { type: array, items: { $ref: "#/components/schemas/VideoShot" } }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+    VideoProjectPatch:
+      type: object
+      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string, enum: [candy, minimal, storybook] }, subtitleFontSize: { type: integer, minimum: 28, maximum: 64 }, subtitlePosition: { type: string, enum: [top, middle, bottom] }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementAccepted: { type: boolean }, agreementVersion: { type: string }, shots: { type: array, items: { $ref: "#/components/schemas/VideoShot" } } }
+    VideoExportTicket:
+      type: object
+      required: [allowed, format, width, height, watermark, expiresAt, project, shots]
+      properties: { allowed: { type: boolean }, format: { type: string }, width: { type: integer }, height: { type: integer }, watermark: { type: boolean }, remaining: { type: integer }, expiresAt: { type: string, format: date-time }, project: { $ref: "#/components/schemas/VideoProject" }, shots: { type: array, items: { type: object, properties: { id: { type: string }, imageUrl: { type: string }, narration: { type: string }, subtitle: { type: string }, duration: { type: number }, transition: { type: string }, transitionDuration: { type: number } } } } }
+    CardSetInput:
+      type: object
+      required: [themeId]
+      properties: { themeId: { type: string }, name: { type: string, maxLength: 40 }, description: { type: string }, cardCount: { type: integer, minimum: 6, maximum: 16 }, mode: { type: string, enum: [preset, custom] } }
+    CardSetPatch:
+      type: object
+      properties: { name: { type: string, maxLength: 40 }, description: { type: string }, step: { type: integer, minimum: 1, maximum: 3 } }
+    Card:
+      type: object
+      required: [id, setId, index, type, name, rarity, status]
+      properties: { id: { type: string }, setId: { type: string }, index: { type: integer }, type: { type: string, enum: [role, item, scene] }, name: { type: string }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer }, attack: { type: integer }, health: { type: integer }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, imageUrl: { type: string }, backColor: { type: string }, backText: { type: string }, status: { type: string } }
+    CardPatch:
+      type: object
+      properties: { type: { type: string, enum: [role, item, scene] }, name: { type: string, maxLength: 20 }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer, minimum: 0, maximum: 12 }, attack: { type: integer, minimum: 0, maximum: 30 }, health: { type: integer, minimum: 0, maximum: 40 }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, backColor: { type: string }, backText: { type: string } }
+    NotaryRecord:
+      type: object
+      required: [id, certificateNo, workId, publicationId, ownerId, title, contentHash, hashAlgorithm, signature, signatureMethod, issuer, status, issuedAt, verificationUrl]
+      properties: { id: { type: string }, certificateNo: { type: string }, workId: { type: string }, publicationId: { type: string }, ownerId: { type: string }, ownerName: { type: string }, title: { type: string }, kind: { type: string }, contentHash: { type: string }, hashAlgorithm: { type: string }, signature: { type: string }, signatureMethod: { type: string }, issuer: { type: string }, status: { type: string }, issuedAt: { type: string, format: date-time }, verificationUrl: { type: string, format: uri } }
+    NotaryVerification:
+      type: object
+      required: [valid, contentHashMatches, signatureValid, message, certificate]
+      properties: { valid: { type: boolean }, contentHashMatches: { type: boolean }, signatureValid: { type: boolean }, message: { type: string }, certificate: { $ref: "#/components/schemas/NotaryRecord" } }
+    ShippingAddressInput:
+      type: object
+      required: [recipient, phone, province, city, district, detail]
+      properties: { recipient: { type: string, maxLength: 30 }, phone: { type: string, pattern: "^1[0-9]{10}$" }, province: { type: string }, city: { type: string }, district: { type: string }, detail: { type: string, maxLength: 160 }, postalCode: { type: string }, isDefault: { type: boolean } }
+    PrintQuoteInput:
+      type: object
+      required: [productId]
+      properties: { productId: { type: string }, copies: { type: integer, minimum: 1, maximum: 10 } }
+    PrintOrderInput:
+      type: object
+      required: [workId, productId, addressId]
+      properties: { workId: { type: string }, productId: { type: string }, addressId: { type: string }, copies: { type: integer, minimum: 1, maximum: 10 } }
+    PrintProduct:
+      type: object
+      required: [id, name, binding, size, paper, cover, basePriceCents, perPageCents, minPages, maxPages, productionDays, enabled]
+      properties: { id: { type: string }, name: { type: string }, description: { type: string }, binding: { type: string }, size: { type: string }, paper: { type: string }, cover: { type: string }, basePriceCents: { type: integer }, perPageCents: { type: integer }, minPages: { type: integer }, maxPages: { type: integer }, productionDays: { type: integer }, enabled: { type: boolean } }
+    PrintQuote:
+      type: object
+      required: [workId, productId, pageCount, copies, totalCents, currency, estimatedShipAt, product]
+      properties: { workId: { type: string }, productId: { type: string }, title: { type: string }, pageCount: { type: integer }, copies: { type: integer }, unitPriceCents: { type: integer }, subtotalCents: { type: integer }, shippingCents: { type: integer }, totalCents: { type: integer }, currency: { type: string }, estimatedShipAt: { type: string, format: date-time }, product: { $ref: "#/components/schemas/PrintProduct" } }
+    PrintOrder:
+      type: object
+      required: [id, billingOrderId, userId, workId, publicationId, productId, productName, title, copies, pageCount, amountCents, status, createdAt]
+      properties: { id: { type: string }, billingOrderId: { type: string }, userId: { type: string }, workId: { type: string }, publicationId: { type: string }, productId: { type: string }, productName: { type: string }, title: { type: string }, coverUrl: { type: string }, addressId: { type: string }, recipient: { type: string }, phone: { type: string }, addressText: { type: string }, copies: { type: integer }, pageCount: { type: integer }, amountCents: { type: integer }, status: { type: string }, trackingCompany: { type: string }, trackingNo: { type: string }, paidAt: { type: string, format: date-time }, productionAt: { type: string, format: date-time }, shippedAt: { type: string, format: date-time }, completedAt: { type: string, format: date-time }, createdAt: { type: string, format: date-time } }
+    CharacterInput:
+      type: object
+      required: [name]
+      properties: { name: { type: string }, category: { type: string }, role: { type: string }, age: { type: string }, gender: { type: string }, appearance: { type: string }, style: { type: string }, prompt: { type: string }, refImageUrl: { type: string }, actions: { type: array, maxItems: 4, items: { type: string } }, expressions: { type: array, maxItems: 4, items: { type: string } } }
+    CharacterVersion:
+      type: object
+      required: [id, characterId, version, label, snapshot, createdAt]
+      properties: { id: { type: string }, characterId: { type: string }, version: { type: integer, minimum: 1 }, label: { type: string }, snapshot: { type: object }, createdAt: { type: string, format: date-time } }
+    Character:
+      allOf: [{ $ref: "#/components/schemas/CharacterInput" }, { type: object, properties: { id: { type: string }, imageUrl: { type: string }, status: { type: string }, createdAt: { type: string, format: date-time } } }]
+    BookDocument:
+      type: object
+      required: [schemaVersion, workId, revision, meta, pages]
+      properties: { schemaVersion: { const: 1 }, workId: { type: string }, revision: { type: integer }, meta: { type: object, additionalProperties: true }, pages: { type: array, minItems: 1, maxItems: 200, items: { type: object, additionalProperties: true } }, updatedAt: { type: string, format: date-time } }
+    AddPageInput:
+      type: object
+      properties: { kind: { type: string, enum: [cover, page, back-cover] }, afterId: { type: string }, ratio: { type: string }, copyId: { type: string } }
+    ToolRunInput:
+      type: object
+      properties: { workId: { type: string }, prompt: { type: string }, provider: { type: string }, model: { type: string }, parameters: { type: object, additionalProperties: true } }
+    JobEstimateInput:
+      type: object
+      properties: { workId: { type: string }, capability: { type: string }, tool: { type: string }, prompt: { type: string }, provider: { type: string }, model: { type: string }, parameters: { type: object, additionalProperties: true } }
+    PointAccount:
+      type: object
+      properties: { userId: { type: string }, balance: { type: integer }, held: { type: integer }, lifetimeEarned: { type: integer }, lifetimeSpent: { type: integer }, expiringSoon: { type: integer }, lots: { type: array, items: { type: object, properties: { id: { type: string }, amount: { type: integer }, remaining: { type: integer }, expiresAt: { type: string, format: date-time }, source: { type: string }, createdAt: { type: string, format: date-time } } } }, updatedAt: { type: string, format: date-time } }
+    ActivitySignupInput:
+      type: object
+      required: [name, phone]
+      properties: { name: { type: string, maxLength: 30 }, school: { type: string, maxLength: 80 }, contact: { type: string, maxLength: 80 }, phone: { type: string, pattern: "^1[3-9][0-9]{9}$" }, note: { type: string, maxLength: 300 } }
+    ActivitySignup:
+      type: object
+      required: [id, activityId, name, contact, phone, status, createdAt, updatedAt]
+      properties: { id: { type: string }, activityId: { type: string }, userId: { type: string }, name: { type: string }, school: { type: string }, contact: { type: string }, phone: { type: string }, status: { type: string, enum: [pending, approved, rejected, waitlisted] }, note: { type: string }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+    ActivitySignupReviewInput:
+      type: object
+      required: [status]
+      properties: { status: { type: string, enum: [approved, rejected, waitlisted] }, note: { type: string, maxLength: 300 } }
+    ActivitySubmissionInput:
+      type: object
+      properties:
+        workId: { type: string, description: 推荐使用；服务端会选择该作品最新已发布快照 }
+        publicationId: { type: string, description: 可选，必须属于当前用户且已发布 }
+        note: { type: string, maxLength: 300 }
+    ActivitySubmissionReviewInput:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [pending, approved, rejected] }
+        note: { type: string, maxLength: 300 }
+    ActivityScoreInput:
+      type: object
+      required: [score]
+      properties:
+        score: { type: integer, minimum: 0, maximum: 100 }
+        comment: { type: string, maxLength: 500 }
+    ActivitySubmission:
+      type: object
+      required: [id, activityId, userId, userName, publicationId, workId, title, coverUrl, status, averageScore, judgeCount, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        activityId: { type: string }
+        userId: { type: string }
+        userName: { type: string }
+        publicationId: { type: string }
+        workId: { type: string }
+        title: { type: string }
+        coverUrl: { type: string }
+        status: { type: string, enum: [pending, approved, rejected] }
+        note: { type: string }
+        averageScore: { type: number, minimum: 0, maximum: 100 }
+        judgeCount: { type: integer, minimum: 0 }
+        scores:
+          type: array
+          items:
+            type: object
+            properties: { judgeId: { type: string }, judgeName: { type: string }, score: { type: integer }, comment: { type: string }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ActivityLeaderboardEntry:
+      type: object
+      required: [rank, submissionId, publicationId, userName, title, coverUrl, averageScore, judgeCount]
+      properties: { rank: { type: integer }, submissionId: { type: string }, publicationId: { type: string }, userName: { type: string }, title: { type: string }, coverUrl: { type: string }, averageScore: { type: number }, judgeCount: { type: integer } }
+    ArticleReviewInput:
+      type: object
+      required: [action]
+      properties: { action: { type: string, enum: [approve, reject] }, note: { type: string, maxLength: 300 } }
+    InviteReviewInput:
+      type: object
+      required: [action]
+      properties: { action: { type: string, enum: [approve, freeze] }, reason: { type: string, maxLength: 200 } }
+    SeriesPatch:
+      type: object
+      properties: { title: { type: string, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, items: { type: string } }, coverUrl: { type: string }, status: { type: string, enum: [draft, published] } }
+    OrgCourseInput:
+      type: object
+      required: [title]
+      properties: { title: { type: string, maxLength: 80 }, summary: { type: string, maxLength: 400 }, grade: { type: string, maxLength: 40 }, category: { type: string, maxLength: 40 }, level: { type: string, maxLength: 40 }, status: { type: string, enum: [draft, published, archived] }, coverUrl: { type: string }, lessons: { type: array, items: { type: object, properties: { id: { type: string }, title: { type: string, maxLength: 80 }, summary: { type: string, maxLength: 300 }, durationMinutes: { type: integer, minimum: 0 }, content: { type: string, maxLength: 2000 }, videoUrl: { type: string } } } } }
+    AdminCourseInput:
+      type: object
+      required: [title]
+      properties:
+        schoolId: { type: string, description: 为空表示公共课程，否则必须是现有机构 ID }
+        title: { type: string, maxLength: 80 }
+        summary: { type: string, maxLength: 400 }
+        coverUrl: { type: string }
+        grade: { type: string, maxLength: 40 }
+        category: { type: string, maxLength: 40 }
+        level: { type: string, maxLength: 40 }
+        status: { type: string, enum: [draft, published, archived] }
+        featured: { type: boolean }
+        teacherName: { type: string, maxLength: 30 }
+        teacherTitle: { type: string, maxLength: 40 }
+        lessons: { type: array, items: { type: object, properties: { id: { type: string }, title: { type: string, maxLength: 80 }, summary: { type: string, maxLength: 300 }, durationMinutes: { type: integer, minimum: 0 }, content: { type: string, maxLength: 2000 }, videoUrl: { type: string } } } }
+    AdminTagInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 20 }
+        category: { type: string, maxLength: 20, default: 主题 }
+        color: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }
+        enabled: { type: boolean }
+        sort: { type: integer, minimum: 0 }
+    AdminTag:
+      type: object
+      required: [id, name, category, color, enabled, sort, usageCount, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        category: { type: string }
+        color: { type: string }
+        enabled: { type: boolean }
+        sort: { type: integer }
+        usageCount: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OrgTemplateInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 80 }
+        type: { type: string, enum: [lesson-plan, activity, worksheet, rubric] }
+        grade: { type: string, maxLength: 40 }
+        subject: { type: string, maxLength: 40 }
+        summary: { type: string, maxLength: 400 }
+        content: { type: string, maxLength: 8000 }
+        tags: { type: array, maxItems: 10, items: { type: string, maxLength: 20 } }
+        status: { type: string, enum: [draft, published, archived] }
+    OrgTemplate:
+      type: object
+      required: [id, organizationId, title, type, tags, status, usageCount, createdBy, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        organizationId: { type: string }
+        title: { type: string }
+        type: { type: string, enum: [lesson-plan, activity, worksheet, rubric] }
+        grade: { type: string }
+        subject: { type: string }
+        summary: { type: string }
+        content: { type: string }
+        tags: { type: array, items: { type: string } }
+        status: { type: string, enum: [draft, published, archived] }
+        usageCount: { type: integer, minimum: 0 }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OrgExhibitionInput:
+      type: object
+      required: [title, workIds, startAt, endAt]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 500 }
+        coverUrl: { type: string }
+        workIds: { type: array, minItems: 1, maxItems: 50, uniqueItems: true, items: { type: string } }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        status: { type: string, enum: [draft, published, archived], default: draft }
+        sort: { type: integer, minimum: 0 }
+    OrgExhibition:
+      type: object
+      required: [id, organizationId, title, description, coverUrl, workIds, startAt, endAt, status, sort, createdBy, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        organizationId: { type: string }
+        title: { type: string }
+        description: { type: string }
+        coverUrl: { type: string }
+        workIds: { type: array, items: { type: string } }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        status: { type: string, enum: [draft, published, archived] }
+        sort: { type: integer }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OrgAsset:
+      type: object
+      required: [id, ownerId, name, url, mimeType, size, kind, status, createdAt]
+      properties: { id: { type: string }, ownerId: { type: string }, ownerName: { type: string }, organizationId: { type: string }, name: { type: string }, url: { type: string }, thumbUrl: { type: string }, mimeType: { type: string }, size: { type: integer }, kind: { type: string }, width: { type: integer }, height: { type: integer }, status: { type: string }, createdAt: { type: string, format: date-time } }
+    CourseLearningProgress:
+      type: object
+      required: [courseId, completedLessonIds, totalLessons, completedLessons, progressPercent, updatedAt]
+      properties: { courseId: { type: string }, completedLessonIds: { type: array, items: { type: string } }, totalLessons: { type: integer }, completedLessons: { type: integer }, progressPercent: { type: number, minimum: 0, maximum: 100 }, updatedAt: { type: string, format: date-time } }
+    ReadingProgressInput:
+      type: object
+      required: [pageId, pageIndex]
+      properties: { pageId: { type: string }, pageIndex: { type: integer, minimum: 0 } }
+    StudentAssignment:
+      type: object
+      required: [id, organizationId, classId, courseId, title, description, dueAt, status, submittedCount, totalCount, createdAt]
+      properties: { id: { type: string }, organizationId: { type: string }, classId: { type: string }, courseId: { type: string }, title: { type: string }, description: { type: string }, dueAt: { type: string, format: date-time }, status: { type: string }, submittedCount: { type: integer }, totalCount: { type: integer }, createdAt: { type: string, format: date-time } }
+    AssignmentSubmission:
+      type: object
+      required: [id, assignmentId, organizationId, classId, studentId, studentName, content, status, submittedAt]
+      properties: { id: { type: string }, assignmentId: { type: string }, organizationId: { type: string }, classId: { type: string }, studentId: { type: string }, studentName: { type: string }, workId: { type: string }, content: { type: string }, status: { type: string, enum: [submitted, reviewed] }, score: { type: integer, minimum: 0, maximum: 100 }, feedback: { type: string }, submittedAt: { type: string, format: date-time }, reviewedAt: { type: string, format: date-time }, reviewedBy: { type: string } }
+    StudentAssignmentView:
+      type: object
+      required: [assignment]
+      properties: { assignment: { $ref: "#/components/schemas/StudentAssignment" }, submission: { $ref: "#/components/schemas/AssignmentSubmission" } }
+    StudentSubmissionInput:
+      type: object
+      description: content 与 workId 至少填写一项。
+      properties: { workId: { type: string }, content: { type: string, maxLength: 2000 } }
+    ReviewSubmissionInput:
+      type: object
+      required: [score, feedback]
+      properties: { score: { type: integer, minimum: 0, maximum: 100 }, feedback: { type: string, minLength: 1, maxLength: 1000 } }
+    TopicInput:
+      type: object
+      required: [title, workIds]
+      properties: { title: { type: string, maxLength: 60 }, description: { type: string, maxLength: 300 }, coverUrl: { type: string }, workIds: { type: array, minItems: 1, items: { type: string } }, sort: { type: integer, minimum: 0 }, enabled: { type: boolean } }
+    BannerInput:
+      type: object
+      required: [title, placement]
+      properties: { id: { type: string }, title: { type: string, maxLength: 60 }, subtitle: { type: string, maxLength: 120 }, imageUrl: { type: string }, link: { type: string, description: 仅允许站内路径 }, placement: { type: string, enum: [home-hero, home-secondary] }, sort: { type: integer }, enabled: { type: boolean } }
+    NoticeInput:
+      type: object
+      required: [title, body]
+      properties: { id: { type: string }, title: { type: string, maxLength: 60 }, body: { type: string, maxLength: 600 }, level: { type: string, enum: [info, warning, success] }, link: { type: string } }
+    FAQInput:
+      type: object
+      required: [category, question, answer]
+      properties: { id: { type: string }, category: { type: string, maxLength: 20 }, question: { type: string, maxLength: 120 }, answer: { type: string, maxLength: 1200 }, sort: { type: integer } }
+    Subscription:
+      type: object
+      required: [id, userId, planId, planName, status, startsAt, expiresAt, autoRenew]
+      properties: { id: { type: string }, userId: { type: string }, planId: { type: string }, planName: { type: string }, status: { type: string }, startsAt: { type: string, format: date-time }, expiresAt: { type: string, format: date-time }, autoRenew: { type: boolean }, pendingPlanId: { type: string }, pendingPlanName: { type: string }, pendingStartsAt: { type: string, format: date-time } }
+    SiteSettings:
+      type: object
+      required: [siteName, agreementVersion, uploadMaxMb]
+      properties:
+        siteName: { type: string, maxLength: 40 }
+        supportEmail: { type: string }
+        supportPhone: { type: string, maxLength: 30 }
+        icpNumber: { type: string, maxLength: 60 }
+        agreementVersion: { type: string, maxLength: 20 }
+        uploadMaxMb: { type: integer, minimum: 1, maximum: 100 }
+        pointsValidityDays: { type: integer, minimum: 0, maximum: 3650, description: 0 表示不过期 }
+        allowRegistration: { type: boolean }
+        maintenanceMode: { type: boolean }
+        maintenanceNotice: { type: string, maxLength: 200 }
+        paymentMethods: { type: array, minItems: 1, uniqueItems: true, items: { type: string, enum: [wechat, alipay] }, description: 关闭的方式会拒绝新订单 }
+        paymentNotice: { type: string, maxLength: 200 }
+        shareEnabled: { type: boolean }
+        shareChannels: { type: array, uniqueItems: true, items: { type: string, enum: [native, wechat, weibo, link] } }
+        shareMessageTemplate: { type: string, maxLength: 200, description: "支持 {{title}} 与 {{author}} 占位符" }
+    FeatureFlag:
+      type: object
+      required: [key, name, description, enabled, scope, rollout, updatedAt, updatedBy]
+      properties:
+        key: { type: string }
+        name: { type: string }
+        description: { type: string }
+        enabled: { type: boolean }
+        scope: { type: string, enum: [global, members, tenants, environment] }
+        rollout: { type: integer, minimum: 0, maximum: 100 }
+        tenantIds: { type: array, items: { type: string }, description: 指定租户作用域下的机构 ID 白名单 }
+        environments: { type: array, items: { type: string }, description: 指定环境作用域下的 APP_ENV 白名单 }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    FeatureFlagUpdateInput:
+      type: object
+      required: [enabled, scope, rollout]
+      properties:
+        enabled: { type: boolean }
+        scope: { type: string, enum: [global, members, tenants, environment] }
+        rollout: { type: integer, minimum: 0, maximum: 100, description: 开启且填 0 时按全量开放处理 }
+        tenantIds: { type: array, items: { type: string }, description: 作用域为 tenants 时至少一项，必须是已存在机构 }
+        environments: { type: array, items: { type: string }, description: 作用域为 environment 时至少一项，与 APP_ENV 匹配；支持标准环境名或当前部署环境 }
+    AdminOrganizationInput:
+      type: object
+      required: [name, code, adminUsername, adminPassword]
+      properties:
+        name: { type: string, maxLength: 80 }
+        code: { type: string, minLength: 2, maxLength: 20, description: 大写字母、数字、下划线与短横线 }
+        contact: { type: string, maxLength: 30 }
+        phone: { type: string }
+        quotaPoints: { type: integer, minimum: 0 }
+        storageQuotaMb: { type: integer, minimum: 1, maximum: 1048576, default: 10240 }
+        planId: { type: string, description: 默认 education；必须引用已启用套餐 }
+        status: { type: string, enum: [active, disabled], default: active }
+        adminUsername: { type: string, minLength: 3, maxLength: 32 }
+        adminPassword: { type: string, minLength: 8 }
+    AdminOrganizationPatch:
+      type: object
+      properties:
+        quotaPoints: { type: integer, minimum: 0 }
+        storageQuotaMb: { type: integer, minimum: 1, maximum: 1048576 }
+        planId: { type: string, description: 空字符串表示解绑套餐 }
+        status: { type: string, enum: [active, disabled] }
+    PaymentWebhookInput:
+      type: object
+      required: [eventId, orderId, amountCents, status]
+      properties: { eventId: { type: string }, orderId: { type: string }, channelTradeNo: { type: string }, amountCents: { type: integer, minimum: 0 }, status: { type: string, enum: [paid, refunded] }, paidAt: { type: string, format: date-time } }
+    AdminWorkPatch:
+      type: object
+      properties: { tags: { type: array, items: { type: string } }, style: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, seriesId: { type: string } }
+    AdminWorkBatchRequest:
+      type: object
+      required: [workIds]
+      properties:
+        workIds: { type: array, minItems: 1, maxItems: 50, items: { type: string } }
+        reason: { type: string, maxLength: 200, description: 批量下架必填，会通知作者并写入审计 }
+        note: { type: string, maxLength: 200, description: 批量恢复可选备注 }
+    AdminWorkBatchResult:
+      type: object
+      properties:
+        requested: { type: integer }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        errors: { type: array, items: { type: string } }
+    AdminSeriesPatch:
+      type: object
+      properties: { title: { type: string, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, items: { type: string } }, status: { type: string, enum: [draft, published, archived] }, featured: { type: boolean }, sort: { type: integer, minimum: 0, maximum: 9999, description: 后台跨系列运营排序，越小越前 } }
+    NotificationBroadcastInput:
+      type: object
+      required: [title, body]
+      properties: { title: { type: string, maxLength: 60 }, body: { type: string, maxLength: 500 }, link: { type: string, description: 仅站内路径 }, audience: { type: string, enum: [all, active, members, selected], default: all }, userIds: { type: array, items: { type: string } }, kind: { type: string }, templateId: { type: string, description: 使用模板时标题/内容/链接可省略 }, scheduledAt: { type: string, format: date-time, description: RFC3339；未来时间进入定时队列，重启后补发 }, channels: { type: array, uniqueItems: true, items: { type: string, enum: [inapp, sms, email, wechat] }, default: [inapp], description: 站内信自动补齐；其余通道要求服务端已配置供应商 } }
+    NotificationTemplateInput:
+      type: object
+      required: [name, title, body]
+      properties: { name: { type: string, maxLength: 40 }, title: { type: string, maxLength: 60 }, body: { type: string, maxLength: 500 }, link: { type: string, description: 仅站内路径 }, kind: { type: string } }
+    ModelUpdateInput:
+      type: object
+      properties: { name: { type: string, maxLength: 40 }, providerId: { type: string }, capabilities: { type: array, items: { type: string } }, weight: { type: integer, minimum: 0, maximum: 1000 }, upstreamCostMicros: { type: integer, minimum: 0, maximum: 100000000, description: 单次任务上游成本，单位百万分之一元 }, enabled: { type: boolean } }
+    ProviderUpdateInput:
+      type: object
+      properties: { status: { type: string, enum: [healthy, degraded, down, disabled] }, priority: { type: integer, minimum: 1 }, capacity: { type: integer, minimum: 1 }, resetCircuit: { type: boolean, description: 将自动熔断状态重置为 closed 并清零连续失败次数 } }
+    OfficialPresetInput:
+      type: object
+      required: [name, prompt]
+      properties: { name: { type: string, maxLength: 40 }, prompt: { type: string, maxLength: 2000 }, description: { type: string, maxLength: 120 }, toolKey: { type: string, description: 留空表示适用于全部工具 } }
+    CreateOrderInput:
+      type: object
+      required: [kind, productId]
+      properties: { kind: { type: string, enum: [plan, points] }, productId: { type: string }, paymentMethod: { type: string }, couponCode: { type: string, maxLength: 24 } }
+    CouponInput:
+      type: object
+      required: [code, name, kind, value]
+      properties: { code: { type: string, minLength: 3, maxLength: 24, pattern: "^[A-Za-z0-9-]+$" }, name: { type: string, maxLength: 40 }, kind: { type: string, enum: [fixed, percent] }, value: { type: integer, minimum: 1 }, minAmountCents: { type: integer, minimum: 0 }, maxDiscountCents: { type: integer, minimum: 0 }, startsAt: { type: string, format: date-time }, endsAt: { type: string, format: date-time }, totalQuota: { type: integer, minimum: 0 }, perUserLimit: { type: integer, minimum: 1, maximum: 20 }, enabled: { type: boolean } }
+    PricingVariant:
+      type: object
+      required: [points, memberPoints]
+      properties: { points: { type: integer, minimum: 0 }, memberPoints: { type: integer, minimum: 0 } }
+    ChannelInput:
+      type: object
+      required: [code, name]
+      properties: { code: { type: string, minLength: 2, maxLength: 24, pattern: "^[A-Za-z0-9-]+$" }, name: { type: string, maxLength: 40 }, contact: { type: string, maxLength: 80 }, commissionPercent: { type: integer, minimum: 0, maximum: 50 }, enabled: { type: boolean } }
+    CreateInvoiceInput:
+      type: object
+      required: [orderId, title, taxNumber]
+      properties: { orderId: { type: string }, title: { type: string }, taxNumber: { type: string }, email: { type: string, format: email } }
+    ReportInput:
+      type: object
+      required: [publicationId, reason]
+      properties: { publicationId: { type: string }, reason: { type: string }, detail: { type: string }, evidence: { type: array, maxItems: 3, description: 当前账号上传的素材 URL, items: { type: string } } }
+    ExportInput:
+      type: object
+      required: [workId, format]
+      properties: { workId: { type: string }, format: { type: string, enum: [pdf, png, ppt, saddle, capcut] }, resolution: { type: string }, watermark: { type: boolean }, bleed: { type: boolean }, includeAudio: { type: boolean } }
+    AdminLoginInput:
+      type: object
+      required: [username, password, twoFactorCode]
+      properties: { username: { type: string }, password: { type: string }, twoFactorCode: { type: string, minLength: 6, maxLength: 6 } }
+    AdminAccountInput:
+      type: object
+      required: [username, displayName, password, role]
+      properties: { username: { type: string, minLength: 3, maxLength: 32 }, displayName: { type: string, maxLength: 30 }, password: { type: string, minLength: 8 }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string }, twoFactor: { type: boolean } }
+    AdminAccountPatch:
+      type: object
+      properties: { displayName: { type: string, maxLength: 30 }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string }, status: { type: string, enum: [active, disabled] }, password: { type: string, minLength: 8 } }
+    OrgMemberInput:
+      type: object
+      required: [role, name, phone]
+      properties: { role: { type: string, enum: [teacher, student] }, name: { type: string }, phone: { type: string }, password: { type: string }, classIds: { type: array, items: { type: string } }, title: { type: string }, guardianName: { type: string, maxLength: 30 }, guardianPhone: { type: string, pattern: "^1[0-9]{10}$" }, guardianRelation: { type: string, maxLength: 20 } }
+    OrgGuardianInput:
+      type: object
+      required: [guardianName, guardianPhone]
+      properties: { guardianName: { type: string, maxLength: 30 }, guardianPhone: { type: string, pattern: "^1[0-9]{10}$" }, guardianRelation: { type: string, maxLength: 20 } }
+    OrgSettingsInput:
+      type: object
+      properties: { name: { type: string, maxLength: 80 }, contact: { type: string, maxLength: 40 }, phone: { type: string, maxLength: 30 }, brandColor: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }, minorPolicy: { type: object, properties: { allowSelfPublish: { type: boolean }, allowVoiceClone: { type: boolean }, allowUpload: { type: boolean }, dailyGenerationLimit: { type: integer, minimum: 0, maximum: 100 } } } }
+    ConsultationInput:
+      type: object
+      required: [school, contact, phone]
+      properties: { school: { type: string }, contact: { type: string }, phone: { type: string }, needs: { type: string } }

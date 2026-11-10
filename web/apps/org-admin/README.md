@@ -1,10 +1,12 @@
-# Organization Admin
+# 机构后台
 
-学校/机构后台预留入口。
+学校/机构后台的独立 Web 应用，使用自己的登录态存储与租户令牌。
 
 - 前端路径：`web/apps/org-admin`
+- 本地端口：`5182`
 - API 前缀：`/api/org/v1`
-- 后端模块：`internal/orgadmin`
-- 计划页面：机构概览、教师、学生、班级、课程、作品、配额、学情、设置、审计
+- 后端模块：`internal/app`（机构用例），领域模型位于 `internal/identity`、`internal/education`
+- 页面：机构概览、教师与学生、课程与班级、校内作品、积分与配额、设置与审计
+- 演示账号：学校编码 `XHXX`，账号 `orgadmin`，密码 `Org@2026`
 
-当前不创建可运行应用，避免在租户模型和权限设计确定前固化错误结构。
+机构查询必须由服务端从令牌读取 `organization_id`，禁止信任 URL 中的租户参数。

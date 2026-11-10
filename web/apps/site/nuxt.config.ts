@@ -1,9 +1,18 @@
 export default defineNuxtConfig({
   compatibilityDate: "2026-11-08",
   devtools: { enabled: true },
-  css: ["~/assets/css/main.css"],
+  css: [
+    "~/assets/css/main.css",
+    "~/assets/css/home.css",
+    "~/assets/css/pages.css",
+    "~/assets/css/reader.css",
+  ],
   runtimeConfig: {
-    apiBase: "http://localhost:8080",
+    public: {
+      apiBase: process.env.NUXT_PUBLIC_API_BASE || "http://localhost:8080",
+      siteBase: process.env.NUXT_PUBLIC_SITE_BASE || "http://localhost:3000",
+      studioBase: process.env.NUXT_PUBLIC_STUDIO_BASE || "http://localhost:5180",
+    },
   },
   app: {
     head: {

@@ -6,8 +6,12 @@ tasks:
     cmd: go run ./cmd/api
 
   dev:worker:
-    desc: Run the Go worker
+    desc: Run the persistent PostgreSQL worker
     cmd: go run ./cmd/worker
+
+  dev:renderer:
+    desc: Run the independent Chromium renderer
+    cmd: go run ./cmd/renderer
 
   dev:site:
     desc: Run the public Nuxt site
@@ -21,6 +25,10 @@ tasks:
     desc: Run the platform admin
     cmd: pnpm dev:admin
 
+  dev:org:
+    desc: Run the organization admin
+    cmd: pnpm dev:org
+
   test:
     desc: Run Go tests
     cmd: go test ./...
@@ -30,6 +38,8 @@ tasks:
     cmds:
       - go build -o bin/api ./cmd/api
       - go build -o bin/worker ./cmd/worker
+      - go build -o bin/renderer ./cmd/renderer
+      - go build -o bin/backup ./cmd/backup
 
   build:web:
     desc: Build all web apps

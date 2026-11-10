@@ -3,6 +3,7 @@
 - [功能清单](product/FEATURE_CATALOG.md)
 - [代码地图](architecture/CODE_MAP.md)
 - [项目结构](architecture/PROJECT_STRUCTURE.md)
+- [工程实现状态](architecture/IMPLEMENTATION_STATUS.md)
 - [协作与开发约束](../AGENTS.md)
 
 ## 使用顺序

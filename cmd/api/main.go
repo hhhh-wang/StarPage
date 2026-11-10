@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hhhh-wang/starpage/internal/app"
 	"github.com/hhhh-wang/starpage/internal/platform/config"
 	"github.com/hhhh-wang/starpage/internal/platform/httpserver"
 	"github.com/hhhh-wang/starpage/internal/platform/version"
@@ -20,8 +21,21 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid production configuration", "error", err)
+		os.Exit(1)
+	}
 
-	handler := httpserver.NewRouter(cfg, logger)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	service, err := app.Open(ctx, cfg, logger)
+	if err != nil {
+		logger.Error("application state startup failed", "error", err)
+		os.Exit(1)
+	}
+	defer service.Close()
+	handler := httpserver.NewRouterWithService(cfg, logger, service)
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           handler,
@@ -30,9 +44,6 @@ func main() {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		logger.Info("api started",
