@@ -145,7 +145,7 @@ starpage/
 
 作品与审核入口为 `admin/src/views/WorksView.vue`、`ReviewsView.vue`，共享私有样式 `views/content/operations.css` 与 `components/ContentPreview.vue` 的结构化页面预览。后台新增 `/api/admin/v1/publications/{publicationID}`，按 `works.preview` 读取准确快照；作品详情在 `works.read` 下返回资料，额外内容按预览权限裁剪。举报读写分别使用 `reports.read` / `reports.write`，不再借用发布审核写权限。
 
-`internal/content/curation.go` 准备独立分类副本并验证标签/风格/适龄；`app.AdminPatchWork` 检查同作者系列和可选版本后提交。`app/admin_publications.go` 提供快照选择、审核目标验证、待审队列取消/替代及整作品下架辅助；作者重新发布、撤回、删除同步维护待审记录。批准只操作当前有效 pending 快照，恢复只选曾经公开且被撤回的快照，举报下架停止所有公开与待审版本。新字段为查询模型，不新增表；分类与状态仍在聚合快照持久化，后续领域仓储工作见重构记录。
+`internal/content/curation.go` 准备独立分类副本并验证标签/风格/适龄；`app.AdminPatchWork` 检查同作者系列和可选版本后提交，分类仍经兼容事务协调。`app/admin_publications.go` 保留内存快照选择和相邻发布辅助；数据库发布/审核及后台公开状态处置使用下述直接社区命令。批准只操作当前有效pending快照，恢复只选曾公开且撤回的原快照；举报下架停止公开和待审版本及原机器任务。
 
 AI 配置 `admin/src/views/AiView.vue` 按供应商/模型、创作目录、模板和主题独立加载，页面私有样式在 `views/ai/operations.css`，所有写入都有显式确认、错误恢复和只读限制。`ai/configuration.go` 提供完整模型 patch 校验；`app.UpdateModel` 在提交前检查原能力覆盖并刷新供应商模型列表。供应商配置只在 `resetCircuit=true` 时清除熔断，人工修改不更新运行观测时间。音乐读取字段 `copyrightStatus` 与写入字段 `copyright` 在页面正确映射。
 
@@ -194,6 +194,12 @@ Studio 首批页面优化集中在 `src/App.vue`、`src/views/HomeView.vue`、`W
 `publication_moderation.go` 同事务建立零创作积分的审核任务及持久队列，开始/结束按Worker租约和 `ai.Execution` 防止重放或迟到覆盖。`app/publication_commands.go` 在步骤提交之间释放写入口，外部请求经 `ai.ModerationProvider → ModerationGateway`；HTTP只返回原任务，不等待供应商。审核失败/撤回保持原状态，自动审核未成功不可批准，真实尝试起止写入 `job_attempts`。原请求只读路由为用户与后台的 `/works/{workID}/publication-commands/{requestKey}`。
 
 Studio `lib/publication.ts` 和 `components/PublicationRecovery.vue` 共用于作品列表与编辑器，保留原请求/版本、未知结果、刷新查询和同请求显式恢复；成功后读取作品实际状态，不覆盖画布。`admin/ReviewsView.vue` 提交准确快照及管理员请求，显示机器状态、按实际状态禁批、查询原结果与当前队列；两端sessionStorage只包含主体隔离的标识/版本。专用数据库、应用、HTTP和前端证据在 `publication_commands*_test.go`、`publication-tests.cjs`、审核台状态回归及当前构建浏览器。
+
+后台下架/恢复、举报及批量路径为 `httpserver → app/moderation_commands.go → community.ModerationCommands → database/moderation_commands.go`。领域 `community/moderation_commands.go` 规范原目标、条件版本、恢复快照和举报状态机；`moderation_work.go` 核对当前作者/监护/机构/素材/机器对象，`moderation_reports.go` 更新原举报和关联公开状态，`moderation_effects.go` 同事务保留通知及逐项/批量审计。保存点仅隔离逐项业务失败，数据库错误整体回滚；多举报的JSONB状态合并及审计追加保留全部决定。
+
+`000069` 和 `moderation_receipts.go` 保存管理员隔离的原结果、摘要和清理索引，强制RLS/不可改写/严格初次回填及降级检查；查询 `/api/admin/v1/moderation-commands/{requestKey}` 只返回原操作/目标/结果和时间。`work_removal.go`、`privacy.go` 清理相关原回执，注销一并清理编辑器/发布原正文。`publication_review_state.go` 共用真实机器任务绑定，`publication_moderation.go` 取消运行尝试并保留迟到拒绝；内存路径在 `app/moderation_commands_memory.go` 复用领域规则和原请求结果。
+
+Admin `lib/moderation.ts` 共用于 `WorksView.vue` / `ReviewsView.vue`，仅保存管理员隔离的原标识、目标、版本/快照和动作。刷新只查询，空回执继续锁定并允许填写原说明后显式同请求重试；成功后的读取失败保留原标识，账号/会话世代变化隔离迟到结果。证据在社区领域、数据库 `moderation_*_test.go`、应用/HTTP `moderation_commands_postgres_test.go`、管理端状态与当前构建浏览器回归。
 
 作者作品、系列和创作设定读取由 `content.Repository → database/content.go` 提供，事务中的文档/设定/角色/分镜/系列详情保持同一快照。写入由 `content/work.go` / `book.go` 准备独立副本，经兼容提交的 `database/content_projection.go` 同步规范表，`000043` 补系列顺序、动作/表情及独立角色/历史的字段和作者 RLS。`app/series.go` 的 `GetSeries` 对应完整作者系列 GET，Studio 系列资料和排序一次 PATCH，向导用原更新时间和新增角色的 `bookUpdatedAt` 衔接。
 

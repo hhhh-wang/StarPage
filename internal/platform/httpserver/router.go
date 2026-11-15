@@ -439,6 +439,10 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/reports/{reportID}/resolve", s.adminResolveReport)
 			r.Post("/reports/batch", s.adminBatchResolveReports)
 		})
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin(""))
+			r.Get("/moderation-commands/{requestKey}", s.adminModerationCommand)
+		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("billing.read"))

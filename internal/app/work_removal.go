@@ -1,6 +1,8 @@
 package app
 
 import (
+	"slices"
+
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
@@ -48,16 +50,7 @@ func (s *Service) removeWorkLocked(workID string) {
 	delete(s.books, workID)
 	delete(s.documents, workID)
 	delete(s.revisions, workID)
-	for key, command := range s.editorCommands {
-		if command.WorkID == workID {
-			delete(s.editorCommands, key)
-		}
-	}
-	for key, command := range s.publicationCommands {
-		if command.WorkID == workID {
-			delete(s.publicationCommands, key)
-		}
-	}
+	s.clearWorkCommandsLocked(workID)
 	delete(s.videos, workID)
 	delete(s.cardSets, workID)
 	for publicationID, publication := range s.publications {
@@ -94,4 +87,30 @@ func (s *Service) removeWorkLocked(workID string) {
 		s.refreshSeriesCountLocked(seriesID)
 	}
 	s.markDirtyLocked()
+}
+
+func (s *Service) clearWorkCommandsLocked(workID string) {
+	for key, command := range s.editorCommands {
+		if command.WorkID == workID {
+			delete(s.editorCommands, key)
+		}
+	}
+	for key, command := range s.publicationCommands {
+		if command.WorkID == workID {
+			delete(s.publicationCommands, key)
+		}
+	}
+	for key, command := range s.moderationCommands {
+		if slices.Contains(command.WorkIDs, workID) {
+			delete(s.moderationCommands, key)
+		}
+	}
+}
+
+func (s *Service) clearSubjectModerationCommandsLocked(userID string) {
+	for key, command := range s.moderationCommands {
+		if slices.Contains(command.SubjectIDs, userID) {
+			delete(s.moderationCommands, key)
+		}
+	}
 }

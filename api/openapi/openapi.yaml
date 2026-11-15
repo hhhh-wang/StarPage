@@ -1400,10 +1400,10 @@ paths:
       tags: [Admin]
       operationId: adminTakeDownWork
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 reviews.write。下架有公开快照的作品，停止全部公开及待审快照，取消未完成审核并通知作者；不修改创作页面。原因去除首尾空白后为 1–200 字。503/code 1504 后先查询核对。
+      description: 需要当前 reviews.write 和有效登记会话。直接读取当前SQL作品和快照，下架全部公开及待审版本，取消机器任务/运行尝试；作品、通知、审计和原回执同事务提交，不改创作页面。reason为1–200字；可带准确快照和原修改版本。同管理员原requestKey返回原结果，跨操作/对象/参数复用拒绝；503/code 1504 后查询原操作。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/WorkModerationRequest" }, { required: [reason] }] } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminModeratedWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/works/trash:
     get: { tags: [Admin], operationId: adminListDeletedWorks, security: [{ AdminBearerAuth: [] }], description: 需要当前 works.read。管理员和登记会话在只读事务核对，仅返回关系表中已软删除的作品元信息，原稿须由详情的独立预览权限读取；按当前作者名称/标题/ID筛选。响应禁止缓存，读取失败为 503/code 1507。, parameters: [{name: q, in: query, schema: {type: string}}], responses: { "200": { description: 当前回收站作品元信息, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AdminWorkMetadata" } } } }] } } } }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/works/{workID}/trash/restore:
@@ -1415,26 +1415,26 @@ paths:
       tags: [Admin]
       operationId: adminRestoreWork
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 reviews.write。只恢复草稿中曾审核通过且状态为 unpublished 的快照，按创建时间及 ID 稳定选择最新一个。未经审核的撤回、举报下架、已驳回和待审内容不能通过此接口公开；恢复前复查素材。note 去除空白后 1–200 字。503/code 1504 后先查询核对。
+      description: 需要当前 reviews.write 和有效登记会话。直接事务只恢复没有待审/公开版本的草稿中曾公开且状态为unpublished的最新快照，按创建时间及ID稳定选择。重新校验当前作者、监护/机构策略、素材和原机器审核；被举报移除或未通过审核的快照不能恢复。note为1–200字，可指定快照和原修改版本；原requestKey保留原结果，通知/审计/回执一起提交，503/code 1504 后查询原操作。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/WorkModerationRequest" }, { required: [note] }] } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminModeratedWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/works/batch/takedown:
     post:
       tags: [Admin]
       operationId: adminBatchTakeDownWorks
       security: [{ AdminBearerAuth: [] }]
-      description: 批量下架已发布作品。逐项复用单作品领域规则，返回成功/失败明细，并写入一条批量审计记录。
+      description: 需要当前reviews.write，最多50个原目标，重复ID按首次顺序去重。逐项复用下架规则，业务失败保留明细，成功项/通知/逐项和批量审计/原requestKey回执在一个事务提交；数据库错误整体回滚，不伪装成逐项失败。原请求重放原批量结果，不重新处置成功项。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkBatchRequest" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/AdminModerationBatch" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/works/batch/restore:
     post:
       tags: [Admin]
       operationId: adminBatchRestoreWorks
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 reviews.write。最多 50 个，逐项复用单条恢复规则，note 必填；只恢复曾审核通过的撤回快照，返回全部失败明细。不是整批事务；503/code 1504 后需逐项查询核对。
+      description: 需要当前reviews.write，最多50个，note必填，逐项复用当前作者/授权/素材/机器审核的恢复规则。业务失败保留明细，成功项/通知/审计/原requestKey结果同事务提交；数据库错误整体回滚。503/code 1504 后只查询原批量结果和当前状态，原请求重放不再次公开。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkBatchRequest" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/AdminModerationBatch" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/card-themes:
     get:
       tags: [Admin, Cards]
@@ -1528,17 +1528,25 @@ paths:
       operationId: adminResolveReport
       security: [{ AdminBearerAuth: [] }]
       parameters: [{ name: reportID, in: path, required: true, schema: { type: string } }]
-      description: 需要 reports.write。processing 受理；resolve/reject 终结；take_down 校验关联快照后停止该作品全部公开与待审版本，取消待审队列并通知作者。非法动作拒绝而不默认解决。说明为 1–200 字；503/code 1504 后查询核对。
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action, resolution], properties: { action: { type: string, enum: [processing, resolve, take_down, reject] }, resolution: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      description: 需要当前reports.write和有效登记会话。直接事务读取当前举报；processing受理，resolve/reject终结，take_down核对关联作品/快照后停止全部公开与待审版本及机器任务。保留原证据，说明1–200字，可携带原举报修改版本和准确快照；通知/逐项审计/原requestKey回执一起提交。同请求重放原结果，503/code1504后查询原操作。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReportResolutionRequest" } } } }
+      responses: { "200": { $ref: "#/components/responses/ResolvedCommunityReport" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/reports/batch:
     post:
       tags: [Admin]
       operationId: adminBatchResolveReports
       security: [{ AdminBearerAuth: [] }]
-      description: 批量处置最多 100 条举报，逐条复用单条状态机并返回成功/失败明细；每条通知举报人，并追加一条批量审计。
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reportIds, action, resolution], properties: { reportIds: { type: array, minItems: 1, maxItems: 100, items: { type: string } }, action: { type: string, enum: [processing, resolve, take_down, reject] }, resolution: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      description: 需要当前reports.write，最多100条原举报，重复ID按首次顺序去重，省略action按resolve。逐条业务失败保留明细，成功项/通知/逐项和批量审计/原requestKey回执同事务提交，数据库失败全部回滚。同作品多条举报保留各自决定，原请求重放原结果而不重复下架。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReportResolutionBatchRequest" } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminModerationBatch" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/moderation-commands/{requestKey}:
+    get:
+      tags: [Admin]
+      operationId: adminModerationCommand
+      security: [{ AdminBearerAuth: [] }]
+      description: 同一只读事务核对当前管理员/登记会话及原操作所需reviews.write或reports.write，仅查询本人原下架/恢复/举报/批量结果。未找到返回null，不自动重放；禁止缓存，读取失败503/code1507。返回原操作、原目标顺序、结果和时间，不返回摘要/主体清理索引；合法作品彻底删除或相关用户注销清理原回执。
+      parameters: [{ name: requestKey, in: path, required: true, schema: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" } }]
+      responses: { "200": { $ref: "#/components/responses/ContentModerationCommand" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/orders:
     get: { tags: [Admin, Billing], operationId: adminListOrders, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
   /api/admin/v1/orders/{orderID}/refund:
@@ -2615,6 +2623,18 @@ components:
     PublicationCommand:
       description: 原发布或审核请求结果，未找到时为null
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/PublicationCommandResult" }, { type: "null" }] } } }] } } }
+    ContentModerationCommand:
+      description: 本人原内容处置结果，未找到时为null
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/ContentModerationCommandResult" }, { type: "null" }] } } }] } } }
+    AdminModeratedWork:
+      description: 原内容处置提交时的作品元信息，后续状态须另行查询
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminWorkMetadata" } } }] } } }
+    AdminModerationBatch:
+      description: 原批量处置的成功数量及完整失败明细
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminWorkBatchResult" } } }] } } }
+    ResolvedCommunityReport:
+      description: 原举报处置提交时的记录及证据
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CommunityReport" } } }] } } }
     EditorCommandResult:
       description: 原编辑命令的已提交结果，未找到时为null
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/EditorCommandResult" }, { type: "null" }] } } }] } } }
@@ -3732,6 +3752,30 @@ components:
       additionalProperties: false
       required: [requestKey, workId, operation, status, updatedAt]
       properties: { requestKey: { type: string }, workId: { type: string }, operation: { type: string, enum: [publish, unpublish, approve, reject] }, status: { type: string }, updatedAt: { type: string, format: date-time }, publication: { $ref: "#/components/schemas/PublicationSnapshot" }, review: { $ref: "#/components/schemas/PublicationReview" }, message: { type: string }, taskId: { type: string } }
+    WorkModerationRequest:
+      type: object
+      additionalProperties: false
+      properties: { reason: { type: string, minLength: 1, maxLength: 200 }, note: { type: string, minLength: 1, maxLength: 200 }, requestKey: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" }, publicationId: { type: string, maxLength: 200 }, expectedUpdatedAt: { type: string, format: date-time } }
+    ReportResolutionRequest:
+      type: object
+      additionalProperties: false
+      required: [action, resolution]
+      properties: { action: { type: string, enum: [processing, resolve, take_down, reject] }, resolution: { type: string, minLength: 1, maxLength: 200 }, requestKey: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" }, publicationId: { type: string, maxLength: 200 }, expectedUpdatedAt: { type: string, format: date-time } }
+    ReportResolutionBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [reportIds, resolution]
+      properties: { reportIds: { type: array, minItems: 1, maxItems: 100, items: { type: string, minLength: 1, maxLength: 200 } }, action: { type: string, enum: [processing, resolve, take_down, reject], default: resolve }, resolution: { type: string, minLength: 1, maxLength: 200 }, requestKey: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" } }
+    CommunityReport:
+      type: object
+      additionalProperties: false
+      required: [id, reporterId, reporterName, publicationId, publicationTitle, workId, reason, detail, status, createdAt, updatedAt]
+      properties: { id: { type: string }, reporterId: { type: string }, reporterName: { type: string }, publicationId: { type: string }, publicationTitle: { type: string }, workId: { type: string }, reason: { type: string }, detail: { type: string }, evidence: { type: array, items: { type: string } }, status: { type: string, enum: [pending, processing, resolved, rejected] }, resolution: { type: string }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time }, resolvedAt: { type: string, format: date-time } }
+    ContentModerationCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, operation, targetIds, updatedAt]
+      properties: { requestKey: { type: string }, operation: { type: string, enum: [takedown, restore, batch_takedown, batch_restore, report, batch_report] }, targetIds: { type: array, minItems: 1, maxItems: 100, items: { type: string } }, workId: { type: string }, reportId: { type: string }, work: { $ref: "#/components/schemas/AdminWorkMetadata" }, report: { $ref: "#/components/schemas/CommunityReport" }, batch: { $ref: "#/components/schemas/AdminWorkBatchResult" }, updatedAt: { type: string, format: date-time } }
     AdminWorkBatchRequest:
       type: object
       required: [workIds]
@@ -3739,8 +3783,11 @@ components:
         workIds: { type: array, minItems: 1, maxItems: 50, items: { type: string } }
         reason: { type: string, maxLength: 200, description: 批量下架必填，会通知作者并写入审计 }
         note: { type: string, minLength: 1, maxLength: 200, description: 批量恢复必填备注 }
+        requestKey: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" }
     AdminWorkBatchResult:
       type: object
+      additionalProperties: false
+      required: [requested, succeeded, failed, errors]
       properties:
         requested: { type: integer }
         succeeded: { type: integer }

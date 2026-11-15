@@ -250,6 +250,7 @@ func (s *Service) processDueDeletions() {
 		for workID, work := range s.works {
 			if work.OwnerID == userID {
 				ownedWorks[workID] = true
+				s.clearWorkCommandsLocked(workID)
 				delete(s.works, workID)
 				delete(s.books, workID)
 				delete(s.documents, workID)
@@ -303,6 +304,7 @@ func (s *Service) processDueDeletions() {
 				report.Detail = ""
 			}
 		}
+		s.clearSubjectModerationCommandsLocked(userID)
 		for _, feedback := range s.feedbacks {
 			if feedback.UserID == userID {
 				feedback.UserName = "已注销用户"

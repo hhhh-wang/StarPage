@@ -63,8 +63,11 @@ func writePublicationModerationJob(ctx context.Context, tx pgx.Tx, job ai.Job, e
 	return err
 }
 
-func cancelPublicationModerationJob(ctx context.Context, tx pgx.Tx, jobID string, now time.Time) (*ai.Job, error) {
-	job, err := scanGenerationJob(tx.QueryRow(ctx, `SELECT `+generationJobColumns+` FROM generation_jobs WHERE id=$1 AND capability='moderation' FOR UPDATE`, jobID))
+func cancelPublicationModerationJob(ctx context.Context, tx pgx.Tx, review admin.ReviewItem, now time.Time) (*ai.Job, error) {
+	jobID := review.MachineTaskID
+	job, err := scanGenerationJob(tx.QueryRow(ctx, `SELECT `+generationJobColumns+` FROM generation_jobs WHERE id=$1 AND capability='moderation' AND work_id=$2 AND business_work_id=$2 AND cost_points=0
+ AND input->>'systemKind'='publication_moderation' AND input->'parameters'->>'publicationId'=$3
+ AND input->'parameters'->>'reviewId'=$4 FOR UPDATE`, jobID, review.WorkID, review.PublicationID, review.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -80,6 +83,9 @@ func cancelPublicationModerationJob(ctx context.Context, tx pgx.Tx, jobID string
 	}
 	job.Status, job.Stage, job.Error, job.Progress, job.CompletedAt = ai.JobCanceled, "发布已撤回或被替代", "发布已撤回或被替代", 100, &now
 	if err := writePublicationModerationJob(ctx, tx, job, execution); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE job_attempts SET status='canceled',error='发布已撤回或被替代',completed_at=$2 WHERE job_id=$1 AND status='running'`, jobID, now); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE async_worker_tasks SET status='canceled',updated_at=clock_timestamp() WHERE id=$1 AND status='queued'`, jobID); err != nil {

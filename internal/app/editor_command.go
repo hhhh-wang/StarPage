@@ -24,6 +24,10 @@ func (s *Service) SaveDocumentContext(ctx context.Context, actor identity.Actor,
 }
 
 func runEditorDomainCommand[T any](s *Service, ctx context.Context, execute func() (*T, error)) (*T, error) {
+	return runDomainCommand(s, ctx, "编辑操作失败，本地版本未推进，请稍后重试", execute)
+}
+
+func runDomainCommand[T any](s *Service, ctx context.Context, failureMessage string, execute func() (*T, error)) (*T, error) {
 	if s.currentStateMutation(ctx) == nil {
 		release, err := s.acquireStateMutation(ctx)
 		if err != nil {
@@ -71,7 +75,7 @@ func runEditorDomainCommand[T any](s *Service, ctx context.Context, execute func
 		case errors.As(err, &transaction) && transaction.Code == "40001":
 			return nil, apperr.Conflict("文档或当前权限在提交时发生变化，请查询后重试")
 		default:
-			return nil, apperr.ServiceUnavailable("编辑操作失败，本地版本未推进，请稍后重试")
+			return nil, apperr.ServiceUnavailable(failureMessage)
 		}
 	}
 	if err := s.refreshCommittedState(ctx); err != nil {

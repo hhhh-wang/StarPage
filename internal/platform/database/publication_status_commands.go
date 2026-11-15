@@ -208,14 +208,8 @@ func (s *StateStore) ReviewPublicationCommand(ctx context.Context, actor identit
 		now = timestamp.Next(work.UpdatedAt, now)
 		patches := []compatibilityPatch{}
 		if approve {
-			if review.MachineStatus != "" && review.MachineStatus != "succeeded" {
-				return nil, apperr.Conflict("该快照的自动内容审核尚未成功完成，暂不能批准")
-			}
-			if review.MachineTaskID != "" {
-				var succeeded bool
-				if err := tx.QueryRow(ctx, `SELECT status='succeeded' FROM generation_jobs WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, review.MachineTaskID).Scan(&succeeded); err != nil || !succeeded {
-					return nil, apperr.Conflict("该快照的自动内容审核任务未成功，请重新核对")
-				}
+			if err := requireSuccessfulPublicationModeration(ctx, tx, *review, *publication); err != nil {
+				return nil, err
 			}
 			if _, err := publicationRights(ctx, tx, user, now); err != nil {
 				return nil, err
@@ -236,7 +230,7 @@ func (s *StateStore) ReviewPublicationCommand(ctx context.Context, actor identit
 		} else {
 			review.Status, publication.Status = "rejected", content.StatusRejected
 			if review.MachineTaskID != "" {
-				job, err := cancelPublicationModerationJob(ctx, tx, review.MachineTaskID, now)
+				job, err := cancelPublicationModerationJob(ctx, tx, *review, now)
 				if err != nil {
 					return nil, err
 				}

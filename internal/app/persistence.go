@@ -100,6 +100,7 @@ type persistedState struct {
 	EditorCommands      map[string]editor.StoredCommand               `json:"editorCommands,omitempty"`
 	Publications        map[string]*editor.Publication                `json:"publications"`
 	PublicationCommands map[string]community.StoredPublicationCommand `json:"publicationCommands,omitempty"`
+	ModerationCommands  map[string]community.StoredModerationCommand  `json:"moderationCommands,omitempty"`
 	Videos              map[string]*video.Project                     `json:"videos"`
 	VideoExports        map[string][]time.Time                        `json:"videoExports"`
 	CardThemes          map[string]*cards.Theme                       `json:"cardThemes"`
@@ -628,6 +629,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		EditorCommands:        s.editorCommands,
 		Publications:          s.publications,
 		PublicationCommands:   s.publicationCommands,
+		ModerationCommands:    s.moderationCommands,
 		Videos:                s.videos,
 		VideoExports:          s.videoExports,
 		CardThemes:            s.cardThemes,
@@ -756,6 +758,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	}
 	s.publications = ensureMap(state.Publications)
 	s.publicationCommands = ensureMap(state.PublicationCommands)
+	s.moderationCommands = ensureMap(state.ModerationCommands)
 	s.videos = ensureMap(state.Videos)
 	s.videoExports = ensureMap(state.VideoExports)
 	s.cardThemes = ensureMap(state.CardThemes)

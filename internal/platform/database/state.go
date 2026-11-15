@@ -302,6 +302,11 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 			return err
 		}
 	}
+	if versions.ModerationCommand >= 0 {
+		if err := syncModerationCommandProjection(ctx, tx, payload, previousPayload, versions.ModerationCommand == 0); err != nil {
+			return err
+		}
+	}
 	if err := syncEditorRemovals(ctx, tx, previousPayload, payload, versions.EditorCommand >= 0, versions.PublicationCommand >= 0); err != nil {
 		return err
 	}

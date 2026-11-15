@@ -10,6 +10,24 @@
 - 现有功能清单要求保持可用，页面数据来自真实 API。
 - 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
 
+## 第四十三组：后台公开状态、举报处置与原结果恢复
+
+- 单作品下架/恢复、单举报受理/解决/驳回/核实下架及批量处置接入社区直接命令，HTTP共用可取消请求入口。当前SQL管理员/登记会话、作品/快照及举报同事务核对；恢复重查作者、监护/机构策略、素材及原机器任务绑定，原正文/字体和创作草稿保留。
+- 举报下架停止所有公开/待审版本及原机器任务，运行尝试记录取消，迟到结果不再公开。原自动审核绑定作者、作品、快照、审核记录和内部能力，其他成功任务不能替代；任务读取故障保留真实存储错误。
+- 批量最多50个作品/100条举报，原顺序去重，保存点只隔离逐项业务失败。成功项、通知、逐项/批量审计、原结果及兼容JSONB补丁整体提交；数据库错误整体回滚，同作品多举报保留各自决定。原请求在后续变更后仍返回原结果，不能复用到其他操作/参数。
+- `000069` 的原回执、私有摘要/清理索引和强制RLS同步兼容状态，初次额外SQL证据或有损降级拒绝。普通兼容写不能改写/移除；合法作品彻底删除或相关用户注销清理回执，注销同时补齐编辑器和发布原正文回执清理。
+- Admin作品及举报保存管理员隔离的原标识、目标、动作、版本/快照，说明和证据保留在页面内存。刷新只查询原结果和当前状态；空回执继续锁定，填写原说明后可显式同请求重试；成功后的读取失败仍保留原标识。账号/会话世代变化清理当前页面并隔离迟到响应。
+
+文件：`community/moderation_commands.go`；`app/moderation_commands{,_memory}.go` 及原入口、提交协调和注销/清理接线，`database/moderation_{commands,work,reports,effects,receipts}.go`、机器任务绑定/尝试取消辅助、HTTP处理器/路由、迁移`000069`；Admin `lib/moderation.ts`、作品/审核页面和状态/浏览器回归；同步功能清单、代码地图、重构、数据库及OpenAPI/校验。
+
+验证通过：独立PostgreSQL16的 `go test ./... -p=2 -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/ai ./internal/community ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestModeration|^TestPostgresModeration|^TestPostgresHTTPModeration|^TestPublication|^TestPreparePublication|^TestPostgresPublication|^TestPostgresHTTPPublication' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共347项（54/129/100/64）；12个当前构建浏览器入口80个用例最终通过，0取消/0跳过。OpenAPI唯一键/1721个本地引用、`docker compose config --quiet`、gofmt及 `git diff --check` 通过。
+
+真实数据库/HTTP覆盖下架/恢复、原结果、100条批量、各写入步骤失败回滚、当前角色/监护/素材、机器对象错配、COMMIT回复丢失、跨实例读取及注销清理。迁移专项按正式 `InitializeEditorProjection` 启动入口证明额外SQL证据拒绝回填，升降级保留原结果。首次专项错误地用原始快照Load判断回填，已按实际入口修正后通过；原始Load职责保持不变。
+
+浏览器验收覆盖原下架刷新、空回执继续锁定、同标识/版本/快照显式重试、原举报批量刷新及准确原结果，1440/1024/768/390四档布局无整页溢出。截图 `admin-work-original-mobile.png` 和 `admin-report-original-mobile.png` 已核对提示、主要操作和批量结果可读。全量并发启动时4个入口在业务交互前触发8秒加载超时，保持原超时与业务断言，串行复验对应入口全部通过；网络夹具不替代真实数据库事务与权限证据。
+
+所有数据库回归仅使用随机隔离schema与临时目录，既有业务schema未升级，未启动开发服务器或发送真实消息。其他直接领域命令、身份/TOTP、正式视频音轨/产物、发票/归档外部副作用及真实供应商费用/完整尝试历史继续迁移，全目标保持进行中。
+
 ## 第四十二组：发布、撤回、审核与持久自动审核
 
 - 星页、视频和卡牌发布从当前SQL来源冻结不可变快照，原作者正文、字体、顺序和版本保留。用户/会话、监护授权、机构策略及素材审核状态同事务核对，未成年人自动审核另检查数据处理授权。新待审版本保留旧公开版本直到批准，撤回/替代关闭旧待审记录，迟到审批不重新公开。

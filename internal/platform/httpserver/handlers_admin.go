@@ -10,6 +10,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/app"
 	"github.com/hhhh-wang/starpage/internal/billing"
 	"github.com/hhhh-wang/starpage/internal/cms"
+	"github.com/hhhh-wang/starpage/internal/community"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
@@ -195,14 +196,12 @@ func (s *server) adminTakeDownWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[struct {
-		Reason string `json:"reason"`
-	}](w, r)
+	input, err := decodeJSON[community.WorkModerationInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.AdminTakeDownWork(actorFrom(r), workID, input.Reason)
+	work, appErr := s.service.AdminTakeDownWorkContext(r.Context(), actorFrom(r), workID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -216,14 +215,12 @@ func (s *server) adminRestoreWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[struct {
-		Note string `json:"note"`
-	}](w, r)
+	input, err := decodeJSON[community.WorkModerationInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.AdminRestoreWork(actorFrom(r), workID, input.Note)
+	work, appErr := s.service.AdminRestoreWorkContext(r.Context(), actorFrom(r), workID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -237,7 +234,7 @@ func (s *server) adminBatchTakeDownWorks(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.AdminBatchTakeDownWorks(actorFrom(r), input)
+	result, appErr := s.service.AdminBatchTakeDownWorksContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -251,7 +248,7 @@ func (s *server) adminBatchRestoreWorks(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.AdminBatchRestoreWorks(actorFrom(r), input)
+	result, appErr := s.service.AdminBatchRestoreWorksContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -459,7 +456,7 @@ func (s *server) adminResolveReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	report, appErr := s.service.ResolveReport(actorFrom(r), reportID, input)
+	report, appErr := s.service.ResolveReportContext(r.Context(), actorFrom(r), reportID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -640,7 +637,7 @@ func (s *server) adminBatchResolveReports(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.BatchResolveReports(actorFrom(r), input)
+	result, appErr := s.service.BatchResolveReportsContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

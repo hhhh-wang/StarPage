@@ -7,12 +7,17 @@ import (
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/admin"
+	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/jackc/pgx/v5"
 )
 
 func authorizePublicationAdmin(ctx context.Context, tx pgx.Tx, actor identity.Actor) (identity.Actor, error) {
+	return authorizeContentAdmin(ctx, tx, actor, "reviews.write")
+}
+
+func authorizeContentAdmin(ctx context.Context, tx pgx.Tx, actor identity.Actor, permission string) (identity.Actor, error) {
 	if actor.AdminID == "" || actor.UserID != "" || actor.OrganizationID != "" {
 		return actor, apperr.Forbidden("平台管理员身份无效")
 	}
@@ -27,7 +32,7 @@ func authorizePublicationAdmin(ctx context.Context, tx pgx.Tx, actor identity.Ac
 	if err != nil {
 		return actor, err
 	}
-	if account.Status != identity.StatusActive || !identity.HasAdminPermission(account.Role, "reviews.write") {
+	if account.Status != identity.StatusActive || permission != "" && !identity.HasAdminPermission(account.Role, permission) {
 		return actor, apperr.Forbidden("当前管理员无此内容操作权限")
 	}
 	if actor.TokenID != "" {
@@ -61,6 +66,29 @@ func readPublicationReview(ctx context.Context, tx pgx.Tx, id string) (*admin.Re
 	return &value, err
 }
 
+func requireSuccessfulPublicationModeration(ctx context.Context, tx pgx.Tx, review admin.ReviewItem, publication editor.Publication) error {
+	if review.WorkID != publication.WorkID || review.PublicationID != publication.ID || review.MachineStatus != "" && review.MachineStatus != "succeeded" {
+		return apperr.Conflict("该快照的自动内容审核尚未成功完成或对象不一致")
+	}
+	if review.MachineTaskID == "" {
+		if review.MachineStatus != "" {
+			return apperr.Conflict("该快照的自动审核缺少原任务，请重新发布")
+		}
+		return nil
+	}
+	var passed bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(status='succeeded' AND capability='moderation' AND work_id=$2 AND owner_id=$5
+ AND input->>'systemKind'='publication_moderation' AND input->'parameters'->>'publicationId'=$3
+ AND input->'parameters'->>'reviewId'=$4,false) FROM generation_jobs WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, review.MachineTaskID, publication.WorkID, publication.ID, review.ID, publication.AuthorID).Scan(&passed); errors.Is(err, pgx.ErrNoRows) {
+		return apperr.Conflict("该快照的原自动审核任务不存在，请重新发布")
+	} else if err != nil {
+		return err
+	} else if !passed {
+		return apperr.Conflict("该快照的原自动审核任务未成功或对象不一致，请重新核对")
+	}
+	return nil
+}
+
 func writePublicationReview(ctx context.Context, tx pgx.Tx, value admin.ReviewItem) error {
 	fields := map[string]any{"id": value.ID, "publication_id": value.PublicationID, "work_id": value.WorkID, "title": value.Title, "cover_url": value.CoverURL, "author_name": value.AuthorName, "status": value.Status, "risk": value.Risk, "reason": value.Reason, "submitted_at": value.SubmittedAt, "reviewed_at": value.ReviewedAt, "reviewer_name": value.ReviewerName, "machine_status": value.MachineStatus, "machine_task_id": value.MachineTaskID}
 	return upsertDomainFields(ctx, tx, "publication_reviews", "id", fields)
@@ -75,7 +103,7 @@ func retirePublicationReviews(ctx context.Context, tx pgx.Tx, workID, status, re
 	for _, value := range values {
 		value.Status, value.Reason, value.ReviewedAt = status, reason, &now
 		if value.MachineTaskID != "" {
-			job, err := cancelPublicationModerationJob(ctx, tx, value.MachineTaskID, now)
+			job, err := cancelPublicationModerationJob(ctx, tx, value, now)
 			if err != nil {
 				return nil, err
 			}

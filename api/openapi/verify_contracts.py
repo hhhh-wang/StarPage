@@ -231,4 +231,22 @@ assert schemas["PublicationCommandResult"]["additionalProperties"] is False
 assert not {"digest","inputHash","principalKind","actorId"}&set(schemas["PublicationCommandResult"]["properties"])
 assert {"requestKey","expectedRevision","expectedUpdatedAt"}<=set(schemas["PublicationOptions"]["properties"])
 assert paths["/api/v1/works/{workID}/publish"]["post"]["responses"]["202"]["$ref"].endswith("/PublishResult")
+for path in [
+    "/api/admin/v1/works/{workID}/takedown", "/api/admin/v1/works/{workID}/restore",
+    "/api/admin/v1/works/batch/takedown", "/api/admin/v1/works/batch/restore",
+    "/api/admin/v1/reports/{reportID}/resolve", "/api/admin/v1/reports/batch",
+]:
+    operation = paths[path]["post"]
+    assert operation["security"] == [{"AdminBearerAuth": []}]
+    assert {"400", "401", "403", "409", "503"} <= set(operation["responses"]), path
+    assert "事务" in operation["description"] and "原" in operation["description"], path
+assert {"requestKey", "publicationId", "expectedUpdatedAt"} <= set(schemas["WorkModerationRequest"]["properties"])
+assert {"requestKey", "publicationId", "expectedUpdatedAt"} <= set(schemas["ReportResolutionRequest"]["properties"])
+assert "requestKey" in schemas["ReportResolutionBatchRequest"]["properties"]
+assert schemas["ReportResolutionBatchRequest"]["properties"]["reportIds"]["maxItems"] == 100
+assert schemas["AdminWorkBatchRequest"]["properties"]["workIds"]["maxItems"] == 50
+assert schemas["ContentModerationCommandResult"]["additionalProperties"] is False
+assert {"requestKey", "operation", "targetIds", "updatedAt"} == set(schemas["ContentModerationCommandResult"]["required"])
+assert not {"digest", "inputHash", "actorId", "subjectIds", "workIds"} & set(schemas["ContentModerationCommandResult"]["properties"])
+assert {"400", "401", "403", "503"} <= set(paths["/api/admin/v1/moderation-commands/{requestKey}"]["get"]["responses"])
 print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True}))
