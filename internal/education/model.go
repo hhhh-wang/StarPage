@@ -70,7 +70,7 @@ type AssignmentSubmission struct {
 	WorkID         string     `json:"workId,omitempty"`
 	Content        string     `json:"content"`
 	Status         string     `json:"status"`
-	Score          int        `json:"score,omitempty"`
+	Score          int        `json:"score"`
 	Feedback       string     `json:"feedback,omitempty"`
 	SubmittedAt    time.Time  `json:"submittedAt"`
 	ReviewedAt     *time.Time `json:"reviewedAt,omitempty"`
@@ -116,13 +116,14 @@ type StudentProgress struct {
 }
 
 type Consultation struct {
-	ID        string    `json:"id"`
-	School    string    `json:"school"`
-	Contact   string    `json:"contact"`
-	Phone     string    `json:"phone"`
-	Needs     string    `json:"needs"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID         string    `json:"id"`
+	RequestKey string    `json:"requestKey,omitempty"`
+	School     string    `json:"school"`
+	Contact    string    `json:"contact"`
+	Phone      string    `json:"phone"`
+	Needs      string    `json:"needs"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 type OrgTemplate struct {

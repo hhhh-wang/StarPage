@@ -3,6 +3,7 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -76,6 +77,15 @@ func (s *Service) UpsertCardTheme(actor identity.Actor, themeID string, input ca
 	color := normalizeHexColor(input.Color, "#8A5A44")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	for _, err := range []error{catalogText(&input.Faction, 30, false), catalogText(&input.Description, 300, false), catalogURL(&input.CoverURL)} {
+		if err != nil {
+			return nil, err
+		}
+	}
 	now := time.Now().UTC()
 	theme := s.cardThemes[themeID]
 	action := "admin.card_theme.update"
@@ -139,6 +149,10 @@ func (s *Service) CardThemeVersions(themeID string) ([]cards.ThemeVersion, error
 func (s *Service) DeleteCardTheme(actor identity.Actor, themeID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
+	if permissionErr != nil {
+		return permissionErr
+	}
 	theme := s.cardThemes[themeID]
 	if theme == nil {
 		return apperr.NotFound("卡牌主题不存在")
@@ -232,6 +246,12 @@ func (s *Service) CreateCardSet(userID string, input cards.CreateSetInput) (*Wor
 }
 
 func (s *Service) GetCardSet(userID, workID string) (*cards.Project, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.GetCardSetContext(ctx, userID, workID)
+}
+
+func (s *Service) cachedCardProject(userID, workID string) (*cards.Project, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
@@ -256,11 +276,14 @@ func (s *Service) PatchCardSet(userID, workID string, input cards.PatchSetInput)
 	if set == nil {
 		return nil, apperr.NotFound("卡牌套组不存在")
 	}
+	if err := cards.ValidateSetPatch(input); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
+		return nil, err
+	}
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
-		if name == "" || len([]rune(name)) > 40 {
-			return nil, apperr.BadRequest("套组名称需在 1-40 个字符之间")
-		}
 		set.Name = name
 		work.Title = name
 	}
@@ -268,14 +291,12 @@ func (s *Service) PatchCardSet(userID, workID string, input cards.PatchSetInput)
 		set.Description = truncateRunes(strings.TrimSpace(*input.Description), 600)
 	}
 	if input.Step != nil {
-		if *input.Step < cards.StepTheme || *input.Step > cards.StepCard {
-			return nil, apperr.BadRequest("卡牌步骤必须在 1-3 之间")
-		}
 		set.Step = *input.Step
 	}
 	now := time.Now().UTC()
 	set.UpdatedAt = now
 	work.UpdatedAt = now
+	s.markDirtyLocked()
 	project := s.cardProjectLocked(workID)
 	result := cardProjectCopy(*project)
 	return &result, nil
@@ -291,14 +312,17 @@ func (s *Service) PatchCard(userID, workID, cardID string, input cards.PatchCard
 	if card == nil || card.SetID != workID || card.OwnerID != userID {
 		return nil, apperr.NotFound("卡牌不存在")
 	}
+	if err := cards.ValidateCardPatch(input); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
+		return nil, err
+	}
 	if input.Type != nil {
 		card.Type = normalizeCardType(*input.Type)
 	}
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
-		if name == "" || len([]rune(name)) > 20 {
-			return nil, apperr.BadRequest("卡牌名称需在 1-20 个字符之间")
-		}
 		card.Name = name
 	}
 	if input.Title != nil {
@@ -338,6 +362,7 @@ func (s *Service) PatchCard(userID, workID, cardID string, input cards.PatchCard
 		card.BackText = truncateRunes(strings.TrimSpace(*input.BackText), 500)
 	}
 	card.UpdatedAt = time.Now().UTC()
+	s.markDirtyLocked()
 	if set := s.cardSets[workID]; set != nil {
 		set.UpdatedAt = card.UpdatedAt
 	}
@@ -403,7 +428,7 @@ func (s *Service) DeleteCard(userID, workID, cardID string) error {
 	return nil
 }
 
-func (s *Service) GenerateCardArtJob(userID, workID, cardID string) (*ai.Job, error) {
+func (s *Service) GenerateCardArtJob(userID, workID, cardID string, requestIDs ...string) (*ai.Job, error) {
 	s.mu.RLock()
 	card := s.cardsByID[cardID]
 	set := s.cardSets[workID]
@@ -422,6 +447,7 @@ func (s *Service) GenerateCardArtJob(userID, workID, cardID string) (*ai.Job, er
 	prompt := strings.Join([]string{card.Name, card.Title, card.Element, theme.Prompt, theme.Faction, "单张卡牌主图，正面构图，无文字"}, "，")
 	s.mu.RUnlock()
 	return s.CreateJob(userID, ai.CreateJobInput{
+		RequestID:  firstRequestID(requestIDs),
 		WorkID:     workID,
 		Capability: ai.CapCard,
 		Prompt:     prompt,
@@ -429,7 +455,7 @@ func (s *Service) GenerateCardArtJob(userID, workID, cardID string) (*ai.Job, er
 	})
 }
 
-func (s *Service) generateCardArtLocked(ownerID, workID, provider, model string, parameters map[string]any) (map[string]any, error) {
+func (s *Service) generateCardArtLocked(ownerID, workID string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
 	cardID := stringParameter(parameters, "cardId", "")
 	card := s.cardsByID[cardID]
 	set := s.cardSets[workID]
@@ -443,7 +469,7 @@ func (s *Service) generateCardArtLocked(ownerID, workID, provider, model string,
 	prompt := strings.Join([]string{card.Name, card.Title, card.Element, theme.Prompt, theme.Faction, "单张卡牌主图，正面构图，无文字"}, "，")
 	style := firstNonEmpty(stringParameter(parameters, "style", ""), "卡牌幻想插画")
 	imageURL := ""
-	if gateway, gatewayErr := s.callAIGateway(ai.CapCard, prompt, provider, model, workID, parameters); gatewayErr == nil {
+	if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 		if urls := gatewayImageURLs(gateway.Images); len(urls) > 0 {
 			imageURL = urls[0]
 		} else if urls := gatewayImageURLs([]string{gateway.ImageURL}); len(urls) > 0 {
@@ -453,7 +479,7 @@ func (s *Service) generateCardArtLocked(ownerID, workID, provider, model string,
 		s.logger.Warn("AI gateway card generation failed; using local generator", "error", gatewayErr)
 	}
 	if imageURL == "" {
-		imageURL = s.createArtwork(prompt, style, "1:1")
+		imageURL = s.createArtwork(prompt, style, "1:1", ownerID)
 	}
 	now := time.Now().UTC()
 	card.ImageURL = imageURL
@@ -700,8 +726,8 @@ func cardPublicationPages(project *cards.Project) []editor.Page {
 			Objects:         []editor.CanvasObject{},
 		}
 		page.Objects = append(page.Objects,
-			editor.CanvasObject{ID: idgen.New("obj"), Type: "text", X: 70, Y: 70, Width: 800, Height: 100, ZIndex: 2, Visible: true, Locked: false, Name: "卡名", Props: map[string]any{"text": card.Name, "fontSize": 62, "color": "#FFF8E8", "fontFamily": "Songti SC"}},
-			editor.CanvasObject{ID: idgen.New("obj"), Type: "text", X: 70, Y: 180, Width: 760, Height: 80, ZIndex: 2, Visible: true, Locked: false, Name: "副标题", Props: map[string]any{"text": card.Title, "fontSize": 30, "color": "#F2D9A8", "fontFamily": "PingFang SC"}},
+			editor.CanvasObject{ID: idgen.New("obj"), Type: "text", X: 70, Y: 70, Width: 800, Height: 100, ZIndex: 2, Visible: true, Locked: false, Name: "卡名", Props: map[string]any{"text": card.Name, "fontSize": 62, "color": "#FFF8E8", "fontFamily": "Microsoft YaHei"}},
+			editor.CanvasObject{ID: idgen.New("obj"), Type: "text", X: 70, Y: 180, Width: 760, Height: 80, ZIndex: 2, Visible: true, Locked: false, Name: "副标题", Props: map[string]any{"text": card.Title, "fontSize": 30, "color": "#F2D9A8", "fontFamily": "Microsoft YaHei"}},
 		)
 		pages = append(pages, page)
 	}

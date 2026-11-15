@@ -1,9 +1,11 @@
 import { defineStore } from "pinia";
+import { ApiError } from "@starpage/api-client";
 
 import type { AuthSession, Plan, PointAccount, ProfileResponse, Subscription, User } from "../types";
 import { api, REFRESH_KEY, TOKEN_KEY } from "../lib/api";
 
 type SessionState = {
+  generation: number;
   token: string;
   signedIn: boolean;
   loading: boolean;
@@ -16,6 +18,7 @@ type SessionState = {
 
 export const useSessionStore = defineStore("session", {
   state: (): SessionState => ({
+    generation: 0,
     token: "",
     signedIn: false,
     loading: true,
@@ -32,8 +35,10 @@ export const useSessionStore = defineStore("session", {
   },
   actions: {
     applySession(session: AuthSession) {
+      this.generation++;
       localStorage.setItem(TOKEN_KEY, session.accessToken);
       localStorage.setItem(REFRESH_KEY, session.refreshToken);
+      api.resetSession?.();
       this.token = session.accessToken;
       this.signedIn = true;
       this.user = session.user;
@@ -52,6 +57,7 @@ export const useSessionStore = defineStore("session", {
       this.loading = false;
     },
     async hydrate() {
+      const generation = this.generation;
       const token = localStorage.getItem(TOKEN_KEY);
       if (!token) {
         this.clear();
@@ -60,28 +66,34 @@ export const useSessionStore = defineStore("session", {
       this.token = token;
       try {
         const profile = await api.get<ProfileResponse>("/api/v1/me");
+        if (generation !== this.generation) return this.signedIn;
         this.applyProfile(profile);
         return true;
       } catch {
+        if (generation !== this.generation) return this.signedIn;
         this.clear();
         return false;
       }
     },
     async login(account: string, password: string) {
+      const generation = ++this.generation;
       const session = await api.post<AuthSession>("/api/v1/auth/login", {
         type: "password",
         account,
         password,
       });
+      if (generation !== this.generation) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
       this.applySession(session);
       return session;
     },
     async loginWithSMS(phone: string, code: string) {
+      const generation = ++this.generation;
       const session = await api.post<AuthSession>("/api/v1/auth/login", {
         type: "sms",
         account: phone,
         code,
       });
+      if (generation !== this.generation) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
       this.applySession(session);
       return session;
     },
@@ -94,25 +106,32 @@ export const useSessionStore = defineStore("session", {
       agreeTerms: boolean;
       agreePrivacy: boolean;
     }) {
+      const generation = ++this.generation;
       const session = await api.post<AuthSession>("/api/v1/auth/register", input);
+      if (generation !== this.generation) throw new ApiError("注册状态已变化，请核对当前账号", 0, 1504);
       this.applySession(session);
       return session;
     },
     async refreshProfile() {
+      const generation = this.generation;
       const profile = await api.get<ProfileResponse>("/api/v1/me");
+      if (generation !== this.generation) throw new ApiError("账号状态已变化，请重新查询", 0, 1002);
       this.applyProfile(profile);
     },
     async logout() {
+      const generation = ++this.generation;
       try {
         await api.post("/api/v1/auth/logout");
       } catch {
         // Local sign-out must still succeed when the server session expired.
       }
-      this.clear();
+      if (generation === this.generation) this.clear();
     },
     clear() {
+      this.generation++;
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(REFRESH_KEY);
+      api.resetSession?.();
       this.$patch({
         token: "",
         signedIn: false,

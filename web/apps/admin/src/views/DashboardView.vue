@@ -1,185 +1,44 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
-import { formatApiError } from "@starpage/api-client";
-
-import AdminIcon from "../components/AdminIcon.vue";
-import { api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { AnalyticsReport, Dashboard } from "../types";
-
-const router = useRouter();
-const toast = useToast();
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { formatApiError } from '@starpage/api-client';
+import AdminIcon from '../components/AdminIcon.vue';
+import { api } from '../lib/api';
+import { useAdminSession } from '../stores/session';
+import type { AnalyticsReport, Dashboard } from '../types';
 const session = useAdminSession();
-const data = ref<Dashboard | null>(null);
-const loading = ref(true);
-const analytics = ref<AnalyticsReport | null>(null);
-const analyticsLoading = ref(false);
-const analyticsError = ref("");
-
-const trendMax = computed(() => {
-  if (!data.value?.trend.length) return 1;
-  return Math.max(...data.value.trend.map((point) => Math.max(point.users, point.works, point.jobs)), 1);
-});
-const revenueMax = computed(() => {
-  if (!data.value?.trend.length) return 1;
-  return Math.max(...data.value.trend.map((point) => point.revenueCents), 1);
-});
-const dateLabel = computed(() =>
-  new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" }).format(new Date()),
-);
-const successRate = computed(() => {
-  if (!data.value?.jobs) return 100;
-  return Math.round(((data.value.jobs - data.value.failedJobs) / data.value.jobs) * 100);
-});
-
-async function load() {
-  loading.value = true;
-  try {
-    data.value = await api.get<Dashboard>("/api/admin/v1/dashboard");
-    if (session.can("billing.read")) {
-      analyticsLoading.value = true;
-      analyticsError.value = "";
-      try {
-        analytics.value = await api.get<AnalyticsReport>("/api/admin/v1/analytics");
-      } catch (error) {
-        analytics.value = null;
-        analyticsError.value = formatApiError(error);
-      } finally {
-        analyticsLoading.value = false;
-      }
-    }
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
+const data = ref<Dashboard | null>(null), analytics = ref<AnalyticsReport | null>(null);
+const loading = ref(false), loadError = ref(''), analyticsLoading = ref(false), analyticsError = ref(''), updatedAt = ref('');
+const successRate = computed(() => { const completed = (data.value?.succeededJobs || 0) + (data.value?.failedJobs || 0); return completed ? ((data.value!.succeededJobs / completed) * 100).toFixed(1) + '%' : '—'; });
+const trendMax = computed(() => Math.max(1, ...(data.value?.trend || []).flatMap(point => [point.users, point.works, point.jobs])));
+const dailyJobs = computed(() => data.value?.trend.length ? (data.value.trend.reduce((sum, point) => sum + point.jobs, 0) / data.value.trend.length).toFixed(1) : '—');
+const funnel = computed(() => analytics.value ? [{ name: '注册', count: analytics.value.funnel.registered, rate: analytics.value.funnel.registered ? 100 : 0 }, { name: '创建作品', count: analytics.value.funnel.createdWork, rate: analytics.value.funnel.workRate }, { name: '使用生成', count: analytics.value.funnel.generated, rate: analytics.value.funnel.generateRate }, { name: '公开发布', count: analytics.value.funnel.published, rate: analytics.value.funnel.publishRate }, { name: '完成付费', count: analytics.value.funnel.paid, rate: analytics.value.funnel.payRate }] : []);
+let disposed = false, version = 0, analyticsVersion = 0;
+async function loadOverview() {
+  const current = ++version; loading.value = true; loadError.value = '';
+  try { const value = await api.get<Dashboard>('/api/admin/v1/dashboard'); if (disposed || current !== version) return; data.value = value; updatedAt.value = new Date().toLocaleTimeString('zh-CN'); }
+  catch (failure) { if (!disposed && current === version) loadError.value = formatApiError(failure); }
+  finally { if (current === version) loading.value = false; }
 }
-
-function money(cents: number) {
-  return `¥${(cents / 100).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
+async function loadAnalytics() {
+  if (!session.can('billing.read')) return;
+  const current = ++analyticsVersion; analyticsLoading.value = true; analyticsError.value = '';
+  try { const value = await api.get<AnalyticsReport>('/api/admin/v1/analytics'); if (!disposed && current === analyticsVersion) analytics.value = value; }
+  catch (failure) { if (!disposed && current === analyticsVersion) analyticsError.value = formatApiError(failure); }
+  finally { if (current === analyticsVersion) analyticsLoading.value = false; }
 }
-
-function shortDate(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function jobLabel(status: string) {
-  return { succeeded: "成功", failed: "失败", running: "执行中", queued: "排队", canceled: "取消" }[status] || status;
-}
-
-function duration(ms: number) {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(1)} s`;
-}
-
-function moneyMicros(value: number) {
-  return `¥${(value / 1_000_000).toFixed(2)}`;
-}
-
+async function load() { await Promise.all([loadOverview(), loadAnalytics()]); }
+function money(cents?: number) { return cents === undefined ? '—' : `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; }
+function micros(value: number) { return `¥${(value / 1000000).toFixed(2)}`; }
+function date(value: string) { return Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN') : '—'; }
+function duration(ms: number, samples?: number) { return !samples ? '无完整时间样本' : ms < 1000 ? `${ms.toFixed(1)} ms` : `${(ms/1000).toFixed(1)} s`; }
+function retention(value: number, ready: boolean, count: number) { return !ready ? '待观察' : !count ? '无样本' : `${value}%`; }
+function jobLabel(status: string) { return ({ succeeded: '成功', failed: '失败', queued: '排队', running: '执行中', canceled: '已取消' } as Record<string,string>)[status] || status; }
 onMounted(load);
+watch(() => [session.admin?.id, session.admin?.role, session.signedIn, session.can('dashboard.view'), session.can('billing.read')], () => {
+  version++; analyticsVersion++; data.value=null; analytics.value=null; loadError.value=''; analyticsError.value=''; loading.value=false; analyticsLoading.value=false; updatedAt.value='';
+  if (session.signedIn!==false && session.can('dashboard.view')) void load();
+});
+onBeforeUnmount(() => { disposed = true; version++; analyticsVersion++; });
 </script>
-
-<template>
-  <div class="dashboard-view">
-    <div class="admin-page-head">
-      <div><p class="admin-eyebrow">OPERATIONS OVERVIEW</p><h2>今天，平台运行状态如何？</h2><p>{{ dateLabel }} · 所有数据来自实时业务库与任务队列。</p></div>
-      <div class="admin-head-actions"><button class="admin-secondary" @click="load"><AdminIcon name="refresh" :size="15" /> 刷新数据</button><button class="admin-primary" @click="router.push('/system')"><AdminIcon name="download" :size="15" /> 导出报表</button></div>
-    </div>
-
-    <div v-if="loading" class="admin-metric-grid"><div v-for="i in 4" :key="i" class="admin-metric skeleton-card"><div class="skeleton" /></div></div>
-    <template v-else-if="data">
-      <section class="admin-metric-grid">
-        <article class="admin-metric">
-          <div class="metric-top"><span class="metric-icon users"><AdminIcon name="users" :size="20" /></span><span class="metric-trend up">+{{ data.newUsers }} 近 7 天</span></div>
-          <strong>{{ data.users.toLocaleString() }}</strong><span>平台用户</span>
-          <div class="metric-mini-chart"><i v-for="(point, index) in data.trend" :key="index" :style="{ height: `${Math.max(8, (point.users / trendMax) * 100)}%` }" /></div>
-        </article>
-        <article class="admin-metric">
-          <div class="metric-top"><span class="metric-icon works"><AdminIcon name="book" :size="20" /></span><span class="metric-trend">{{ data.publishedWorks }} 已发布</span></div>
-          <strong>{{ data.works.toLocaleString() }}</strong><span>作品总数</span>
-          <div class="metric-progress"><i :style="{ width: `${data.works ? (data.publishedWorks / data.works) * 100 : 0}%` }" /></div>
-        </article>
-        <article class="admin-metric">
-          <div class="metric-top"><span class="metric-icon revenue"><AdminIcon name="billing" :size="20" /></span><span class="metric-trend up">{{ data.orders }} 笔订单</span></div>
-          <strong>{{ money(data.revenueCents) }}</strong><span>累计收入</span>
-          <div class="metric-mini-chart revenue"><i v-for="(point, index) in data.trend" :key="index" :style="{ height: `${Math.max(8, (point.revenueCents / revenueMax) * 100)}%` }" /></div>
-        </article>
-        <article class="admin-metric">
-          <div class="metric-top"><span class="metric-icon jobs"><AdminIcon name="ai" :size="20" /></span><span class="metric-trend" :class="{ down: data.failedJobs }">{{ successRate }}% 成功率</span></div>
-          <strong>{{ data.jobs.toLocaleString() }}</strong><span>生成任务</span>
-          <div class="metric-sub"><span>{{ data.failedJobs }} 失败</span><span>{{ data.pointsSpent }} 积分消耗</span></div>
-        </article>
-      </section>
-
-      <div class="dashboard-main-grid">
-        <section class="admin-panel trend-panel">
-          <div class="admin-panel-head"><div><p class="admin-eyebrow">LAST 7 DAYS</p><h3>业务趋势</h3></div><div class="chart-legend"><span class="users"><i /> 用户</span><span class="works"><i /> 作品</span><span class="jobs"><i /> 任务</span></div></div>
-          <div class="trend-chart">
-            <div class="trend-y-axis"><span>{{ trendMax }}</span><span>{{ Math.round(trendMax / 2) }}</span><span>0</span></div>
-            <div class="trend-bars">
-              <div v-for="point in data.trend" :key="point.date" class="trend-column">
-                <div class="trend-stacked">
-                  <i class="bar-users" :style="{ height: `${(point.users / trendMax) * 100}%` }" />
-                  <i class="bar-works" :style="{ height: `${(point.works / trendMax) * 100}%` }" />
-                  <i class="bar-jobs" :style="{ height: `${(point.jobs / trendMax) * 100}%` }" />
-                </div>
-                <span>{{ point.date }}</span>
-              </div>
-            </div>
-          </div>
-          <div class="trend-summary"><span>7 日新增 {{ data.newUsers }} 位用户</span><span>日均生成 {{ Math.round(data.jobs / 7) }} 个任务</span><span>待处理审核 {{ data.pendingReviews }}</span></div>
-        </section>
-
-        <section v-if="session.can('billing.read') && (analytics || analyticsError)" class="analytics-grid">
-          <article class="admin-panel analytics-panel">
-            <div class="admin-panel-head"><div><p class="admin-eyebrow">CONVERSION FUNNEL</p><h3>用户转化漏斗</h3><p>从注册到付费的创作者路径，按去重账号统计。</p></div></div>
-            <div v-if="analyticsError" class="admin-empty compact"><AdminIcon name="lock" :size="22" /><strong>无分析权限</strong><p>{{ analyticsError }}</p></div>
-            <template v-else-if="analytics">
-              <div class="funnel-row"><span>注册用户</span><div class="funnel-track"><i :style="{ width: '100%' }" /></div><strong>{{ analytics.funnel.registered }}</strong></div>
-              <div class="funnel-row"><span>创建作品</span><div class="funnel-track"><i :style="{ width: `${analytics.funnel.workRate}%` }" /></div><strong>{{ analytics.funnel.createdWork }} · {{ analytics.funnel.workRate }}%</strong></div>
-              <div class="funnel-row"><span>使用生成</span><div class="funnel-track"><i :style="{ width: `${analytics.funnel.generateRate}%` }" /></div><strong>{{ analytics.funnel.generated }} · {{ analytics.funnel.generateRate }}%</strong></div>
-              <div class="funnel-row"><span>发布作品</span><div class="funnel-track"><i :style="{ width: `${analytics.funnel.publishRate}%` }" /></div><strong>{{ analytics.funnel.published }} · {{ analytics.funnel.publishRate }}%</strong></div>
-              <div class="funnel-row"><span>完成付费</span><div class="funnel-track"><i :style="{ width: `${analytics.funnel.payRate}%` }" /></div><strong>{{ analytics.funnel.paid }} · {{ analytics.funnel.payRate }}%</strong></div>
-            </template>
-          </article>
-          <article class="admin-panel analytics-panel">
-<div class="admin-panel-head"><div><p class="admin-eyebrow">RETENTION</p><h3>7 日留存</h3><p>基于登录、创作、生成、发布、付费与互动事件，按注册日聚合。</p></div><span v-if="analytics" class="admin-security-note">{{ analytics.activeUsers7d }} 位活跃用户 · {{ analytics.eventCount7d }} 个事件</span></div>
-            <div v-if="analytics" class="retention-table">
-              <div class="retention-head"><span>注册日</span><span>新增</span><span>次日</span><span>7 日</span></div>
-              <div v-for="cohort in analytics.cohorts" :key="cohort.date" class="retention-row"><span>{{ cohort.date }}</span><strong>{{ cohort.newUsers }}</strong><strong>{{ cohort.retentionD1 }}%</strong><strong>{{ cohort.retentionD7 }}%</strong></div>
-            </div>
-          </article>
-          <article class="admin-panel analytics-panel analytics-cost-panel">
-            <div class="admin-panel-head"><div><p class="admin-eyebrow">MODEL COST</p><h3>能力成本与毛利</h3><p>上游成本按模型配置计算；毛利以已支付订单收入扣除任务上游成本。</p></div><span v-if="analytics" class="admin-security-note">平均 {{ duration(analytics.averageJobMillis) }}</span></div>
-            <div v-if="analytics" class="cost-summary-grid"><div><span>已支付收入</span><strong>{{ money(analytics.revenueCents) }}</strong></div><div><span>任务上游成本</span><strong>{{ moneyMicros(analytics.totalCostMicros) }}</strong></div><div :class="{ positive: analytics.grossMarginCents >= 0, negative: analytics.grossMarginCents < 0 }"><span>预计毛利 · {{ analytics.grossMarginRate }}%</span><strong>{{ money(analytics.grossMarginCents) }}</strong></div></div>
-            <div v-if="analytics" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>能力</th><th>任务</th><th>失败</th><th>积分成本</th><th>上游成本</th><th>平均耗时</th></tr></thead><tbody><tr v-for="cost in analytics.costs" :key="cost.capability"><td><code>{{ cost.capability }}</code></td><td>{{ cost.jobs }}</td><td>{{ cost.failedJobs }}</td><td>{{ cost.pointsCost }}</td><td>{{ moneyMicros(cost.costMicros) }}</td><td>{{ duration(cost.averageMillis) }}</td></tr></tbody></table></div>
-          </article>
-        </section>
-
-        <section class="admin-panel attention-panel">
-          <div class="admin-panel-head"><div><p class="admin-eyebrow">NEEDS ATTENTION</p><h3>待处理事项</h3></div><span class="attention-count">{{ data.pendingReviews + data.openReports }}</span></div>
-          <div class="attention-list">
-            <button @click="router.push('/reviews')"><span class="attention-icon rose"><AdminIcon name="shield" :size="17" /></span><div><strong>{{ data.pendingReviews }} 个发布审核</strong><small>作品已提交，等待人工复核</small></div><AdminIcon name="chevron-right" :size="15" /></button>
-            <button @click="router.push('/reviews')"><span class="attention-icon amber"><AdminIcon name="flag" :size="17" /></span><div><strong>{{ data.openReports }} 个举报待处理</strong><small>社区内容与用户反馈</small></div><AdminIcon name="chevron-right" :size="15" /></button>
-            <button @click="router.push('/jobs')"><span class="attention-icon blue"><AdminIcon name="jobs" :size="17" /></span><div><strong>{{ data.failedJobs }} 个生成任务失败</strong><small>任务会自动退回积分，可选择重试</small></div><AdminIcon name="chevron-right" :size="15" /></button>
-            <button @click="router.push('/billing')"><span class="attention-icon green"><AdminIcon name="billing" :size="17" /></span><div><strong>订单与发票对账</strong><small>检查支付、退款与开票状态</small></div><AdminIcon name="chevron-right" :size="15" /></button>
-          </div>
-          <div class="attestation-note"><AdminIcon name="shield" :size="16" /><span>所有危险操作需要二次确认，并写入审计日志。</span></div>
-        </section>
-      </div>
-
-      <div class="dashboard-lower-grid">
-        <section class="admin-panel">
-          <div class="admin-panel-head"><div><p class="admin-eyebrow">GENERATION JOBS</p><h3>最近任务</h3></div><button class="admin-text-btn" @click="router.push('/jobs')">全部任务 <AdminIcon name="chevron-right" :size="13" /></button></div>
-          <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>任务</th><th>能力</th><th>状态</th><th>积分</th><th>时间</th></tr></thead><tbody><tr v-for="job in data.recentJobs" :key="job.id"><td><code>{{ job.id.slice(0, 12) }}</code></td><td>{{ job.capability }}</td><td><span class="admin-status" :class="job.status">{{ jobLabel(job.status) }}</span></td><td>{{ job.cost }}</td><td>{{ shortDate(job.createdAt) }}</td></tr></tbody></table></div>
-        </section>
-        <section class="admin-panel">
-          <div class="admin-panel-head"><div><p class="admin-eyebrow">AUDIT TRAIL</p><h3>审计动态</h3></div><button class="admin-text-btn" @click="router.push('/system')">完整日志 <AdminIcon name="chevron-right" :size="13" /></button></div>
-          <div class="audit-timeline"><div v-for="audit in data.recentAudits.slice(0, 5)" :key="audit.id"><span class="audit-dot" /><div><strong>{{ audit.summary }}</strong><small>{{ audit.actorName }} · {{ shortDate(audit.createdAt) }} · {{ audit.ip }}</small></div></div></div>
-        </section>
-      </div>
-    </template>
-  </div>
-</template>
+<template><div class="console-dashboard"><header class="admin-page-head"><div><p class="admin-eyebrow">OPERATIONS OVERVIEW</p><h2>运营概览</h2><p>当前业务状态汇总 · {{ updatedAt ? `最近刷新 ${updatedAt}` : '等待读取数据' }}</p></div><div class="admin-head-actions"><button class="admin-secondary" :disabled="loading || analyticsLoading" @click="load"><AdminIcon name="refresh" :size="18" />刷新数据</button><RouterLink v-if="session.can('data.export') && session.can('audit.read')" to="/system" class="admin-primary">报表与导出</RouterLink></div></header><div v-if="loadError" class="console-error" role="alert"><span>概览读取失败：{{ loadError }}</span><button :disabled="loading" @click="loadOverview">重新读取概览</button></div><div v-if="loading && !data" class="console-metrics" role="status" aria-label="正在读取概览"><div v-for="i in 4" :key="i" class="console-metric skeleton" /></div><template v-else-if="data"><section class="console-metrics"><article><span>平台用户</span><strong>{{ data.users.toLocaleString() }}</strong><small>近 7 天新增 {{ data.newUsers }}</small></article><article><span>未删除作品</span><strong>{{ data.works.toLocaleString() }}</strong><small>{{ data.publishedWorks }} 个已发布</small></article><article v-if="session.can('billing.read')"><span>已支付订单收入</span><strong>{{ money(data.revenueCents) }}</strong><small>{{ data.orders }} 笔当前已支付订单，排除退款及退款审核中订单</small></article><article><span>成功 / 失败终态成功率</span><strong>{{ successRate }}</strong><small>{{ data.succeededJobs }} 成功 · {{ data.failedJobs }} 失败，不含排队、运行或取消</small></article></section><section class="admin-panel console-trends"><div class="admin-panel-head"><div><p class="admin-eyebrow">LAST SEVEN DAYS</p><h3>近 7 日趋势</h3><p>按 UTC 自然日统计，日均新增任务 {{ dailyJobs }} 个。</p></div><span class="console-help">用户 / 作品 / 任务</span></div><div class="console-trend-chart" role="img" aria-label="近七日用户、作品和任务趋势，详细数值见下表"><div v-for="point in data.trend" :key="point.date"><div class="console-trend-bars"><i :style="{ height: `${point.users/trendMax*100}%` }" /><i :style="{ height: `${point.works/trendMax*100}%` }" /><i :style="{ height: `${point.jobs/trendMax*100}%` }" /></div><span>{{ point.date }}</span></div></div><div class="console-table-wrap"><table class="admin-table"><thead><tr><th>日期（UTC）</th><th>新增用户</th><th>新增作品</th><th>新增任务</th><th v-if="session.can('billing.read')">已支付收入</th></tr></thead><tbody><tr v-for="point in data.trend" :key="point.date"><td>{{ point.date }}</td><td>{{ point.users }}</td><td>{{ point.works }}</td><td>{{ point.jobs }}</td><td v-if="session.can('billing.read')">{{ money(point.revenueCents) }}</td></tr></tbody></table></div></section><section class="console-shortcuts"><RouterLink v-if="session.can('reviews.read')" to="/reviews"><strong>{{ data.pendingReviews }} 个发布审核</strong><span>{{ data.openReports }} 个举报待处理</span></RouterLink><RouterLink v-if="session.can('jobs.read')" to="/jobs"><strong>{{ data.runningJobs }} 执行中 · {{ data.queuedJobs }} 排队</strong><span>共 {{ data.jobs }} 个任务，{{ data.canceledJobs }} 个已取消</span></RouterLink><RouterLink v-if="session.can('billing.read')" to="/billing"><strong>计费、订单与发票</strong><span>已结算消耗 {{ data.pointsSpent }} 积分</span></RouterLink></section><div class="console-dashboard-lists"><section v-if="session.can('jobs.read')" class="admin-panel"><div class="admin-panel-head"><h3>最近任务</h3><RouterLink to="/jobs" class="admin-text-btn">全部任务 →</RouterLink></div><div v-if="data.recentJobs?.length" class="console-table-wrap"><table class="admin-table"><thead><tr><th>任务</th><th>能力</th><th>状态</th><th>积分</th></tr></thead><tbody><tr v-for="job in data.recentJobs" :key="job.id"><td><code>{{ job.id }}</code><small>{{ date(job.createdAt) }}</small></td><td>{{ job.capability }}</td><td>{{ jobLabel(job.status) }}</td><td>{{ job.cost }}</td></tr></tbody></table></div><p v-else class="console-empty">暂无任务</p></section><section v-if="session.can('audit.read')" class="admin-panel"><div class="admin-panel-head"><h3>最近审计</h3><RouterLink to="/system" class="admin-text-btn">查看审计 →</RouterLink></div><div class="console-audits"><article v-for="audit in data.recentAudits" :key="audit.id"><strong>{{ audit.summary }}</strong><span>{{ audit.actorName }} · {{ audit.action }}</span><small>{{ date(audit.createdAt) }}</small></article><p v-if="!data.recentAudits?.length" class="console-empty">暂无审计记录</p></div></section></div></template>
+<section v-if="session.can('billing.read')" class="console-analytics"><div class="admin-page-head"><div><p class="admin-eyebrow">BUSINESS ANALYTICS</p><h2>转化、留存与成本</h2><p>按账号和已记录业务事件聚合，成本以现有任务记录为准。</p></div><button class="admin-secondary" :disabled="analyticsLoading" @click="loadAnalytics">刷新分析</button></div><div v-if="analyticsError" class="console-error" role="alert"><span>分析读取失败：{{ analyticsError }}</span><button @click="loadAnalytics">重试分析</button></div><p v-if="analyticsLoading && !analytics" class="console-empty" role="status">分析数据加载中…</p><template v-if="analytics"><div class="console-dashboard-lists"><article class="admin-panel console-analytic-card"><h3>用户转化</h3><div v-for="step in funnel" :key="step.name" class="console-funnel"><span>{{ step.name }}</span><progress :value="step.rate" max="100" :aria-label="step.name + '转化率'" /><strong>{{ step.count }} · {{ step.rate }}%</strong></div></article><article class="admin-panel console-analytic-card"><h3>注册批次留存</h3><p class="console-help">近 7 日 {{ analytics.activeUsers7d }} 位活跃用户 · {{ analytics.eventCount7d }} 个事件。按 UTC 注册日显示近 14 个批次；观察日结束后统计，缺少历史事件无法补算。</p><div class="console-table-wrap"><table class="admin-table"><thead><tr><th>注册日（UTC）</th><th>新增</th><th>次日</th><th>7 日</th></tr></thead><tbody><tr v-for="cohort in analytics.cohorts" :key="cohort.date"><td>{{ cohort.date }}</td><td>{{ cohort.newUsers }}</td><td>{{ retention(cohort.retentionD1,cohort.d1Ready,cohort.newUsers) }}</td><td>{{ retention(cohort.retentionD7,cohort.d7Ready,cohort.newUsers) }}</td></tr></tbody></table></div></article></div><article class="admin-panel console-costs"><div class="admin-panel-head"><div><h3>能力成本与预计毛利</h3><p>当前已支付收入 {{ money(analytics.revenueCents) }} · 已记录上游成本 {{ micros(analytics.totalCostMicros) }} · 预计毛利 {{ money(analytics.grossMarginCents) }}（{{ analytics.grossMarginRate }}%）。已记录成本可能包含配置估算，实际账单须另行核对。</p></div></div><div class="console-table-wrap"><table class="admin-table"><thead><tr><th>能力</th><th>任务</th><th>失败</th><th>已结算积分</th><th>上游成本</th><th>完整时间样本</th><th>平均耗时</th></tr></thead><tbody><tr v-for="cost in analytics.costs" :key="cost.capability"><td>{{ cost.capability }}</td><td>{{ cost.jobs }}</td><td>{{ cost.failedJobs }}</td><td>{{ cost.pointsCost }}</td><td>{{ micros(cost.costMicros) }}</td><td>{{ cost.durationSamples }}</td><td>{{ duration(cost.averageMillis,cost.durationSamples) }}</td></tr></tbody></table></div><p class="console-help">{{ analytics.durationSamples }} 个完整终态时间样本，平均 {{ duration(analytics.averageJobMillis,analytics.durationSamples) }}，慢任务 {{ analytics.slowJobs }} 个。更新时间 {{ date(analytics.generatedAt) }}</p></article></template></section></div></template>

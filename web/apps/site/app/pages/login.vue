@@ -1,207 +1,87 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi, useSiteAuth } from "~/composables/useSiteApi";
-
-const route = useRoute();
-const router = useRouter();
-const api = useSiteApi();
-const auth = useSiteAuth();
-const toast = useSiteToast();
-const mode = ref<"login" | "register" | "reset">(String(route.query.mode) === "register" ? "register" : "login");
-const loginType = ref<"password" | "sms">("password");
-const account = ref("");
-const password = ref("");
-const nickname = ref("");
-const inviteCode = ref("");
-const channelCode = ref(String(route.query.channel || ""));
-const smsCode = ref("");
-const agree = ref(true);
-const loading = ref(false);
-const sending = ref(false);
-const countdown = ref(0);
-const errorMessage = ref("");
-const resetSending = ref(false);
-const resetCountdown = ref(0);
-const resetSubmitting = ref(false);
-let resetTimer: number | undefined;
-let countdownTimer: number | undefined;
-
-async function submitLogin() {
-  if (loading.value) return;
-  loading.value = true;
-  errorMessage.value = "";
-  try {
-    if (loginType.value === "password") await auth.login(account.value.trim(), password.value);
-    else await auth.loginWithSMS(account.value.trim(), smsCode.value.trim());
-    toast.success("欢迎回来，继续去读或去写一个故事。");
-    const redirect = typeof route.query.redirect === "string" ? route.query.redirect : "/";
-    await router.replace(redirect);
-  } catch (error) {
-    errorMessage.value = formatError(error);
-  } finally {
-    loading.value = false;
-  }
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { ApiError, formatApiError } from '@starpage/api-client';
+import SiteIcon from '~/components/SiteIcon.vue';
+import { useSiteApi, useSiteAuth } from '~/composables/useSiteApi';
+import { loginRedirect } from '~/utils/public-navigation';
+import { queryText } from '~/utils/editorial';
+type Mode = 'login' | 'register' | 'reset';
+const route = useRoute(), router = useRouter(), api = useSiteApi(), auth = useSiteAuth();
+const mode = ref<Mode>(['register','reset'].includes(queryText(route.query, 'mode')) ? queryText(route.query, 'mode') as Mode : 'login');
+const loginType = ref<'password' | 'sms'>('password');
+const account = ref(''), password = ref(''), nickname = ref('');
+const inviteCode = ref(queryText(route.query, 'invite', 40)), channelCode = ref(queryText(route.query, 'channel', 40));
+const smsCode = ref(''), agree = ref(false), showPassword = ref(false), loading = ref(false), sending = ref(false);
+const errorMessage = ref(''), message = ref('');
+const uncertain = reactive({ register: false, reset: false });
+const countdowns = reactive({ login: 0, reset: 0 });
+const countdown = computed(() => mode.value === 'reset' ? countdowns.reset : countdowns.login);
+const busy = computed(() => loading.value || sending.value);
+const validPhone = computed(() => /^1[0-9]{10}$/.test(account.value.trim()));
+const blocked = computed(() => mode.value !== 'login' && uncertain[mode.value]);
+let timer: number | undefined, disposed = false;
+function switchMode(next: Mode) {
+  if (busy.value) return;
+  mode.value = next; smsCode.value = ''; password.value = ''; showPassword.value = false;
+  errorMessage.value = ''; message.value = '';
+  void router.replace({ query: { ...route.query, mode: next === 'login' ? undefined : next } });
 }
-
-async function submitRegister() {
-  if (!agree.value) {
-    errorMessage.value = "请先阅读并同意用户协议与隐私政策";
-    return;
-  }
-  loading.value = true;
-  errorMessage.value = "";
-  try {
-    await auth.register({
-      phone: account.value.trim(),
-      password: password.value,
-      nickname: nickname.value.trim(),
-      inviteCode: inviteCode.value.trim() || undefined,
-      channelCode: channelCode.value.trim() || undefined,
-      agreeTerms: agree.value,
-      agreePrivacy: agree.value,
-    });
-    toast.success("账号创建成功，已获得 80 积分");
-    const redirect = typeof route.query.redirect === "string" ? route.query.redirect : "/";
-    await router.replace(redirect);
-  } catch (error) {
-    errorMessage.value = formatError(error);
-  } finally {
-    loading.value = false;
-  }
+function validation(kind: Mode) {
+  if (!validPhone.value) return '请输入有效的 11 位手机号。';
+  if ((kind === 'reset' || kind === 'login' && loginType.value === 'sms') && !/^[0-9]{6}$/.test(smsCode.value.trim())) return '请输入 6 位数字验证码。';
+  if ((kind !== 'login' || loginType.value === 'password') && [...password.value].length < 8) return '密码至少需要 8 个字符。';
+  if (kind === 'register' && [...nickname.value.trim()].length > 24) return '昵称最多 24 个字符。';
+  if (kind !== 'reset' && !agree.value) return '请先阅读并同意用户协议和隐私政策。';
+  return '';
 }
-
+async function submit(kind: Mode) {
+  if (busy.value || kind !== mode.value || kind !== 'login' && uncertain[kind]) return;
+  errorMessage.value = validation(kind); if (errorMessage.value) return;
+  loading.value = true; message.value = '';
+  const phone = account.value.trim(), secret = password.value, code = smsCode.value.trim();
+  try {
+    if (kind === 'reset') {
+      await api.post('/api/v1/auth/password/reset', { phone, code, newPassword: secret });
+      if (disposed) return;
+      password.value = ''; smsCode.value = ''; mode.value = 'login'; loginType.value = 'password';
+      message.value = '密码已重置，旧设备已退出，请使用新密码登录。';
+    } else {
+      if (kind === 'register') await auth.register({ phone, password: secret, nickname: nickname.value.trim(), inviteCode: inviteCode.value.trim() || undefined, channelCode: channelCode.value.trim() || undefined, agreeTerms: true, agreePrivacy: true });
+      else if (loginType.value === 'password') await auth.login(phone, secret);
+      else await auth.loginWithSMS(phone, code);
+      if (!disposed) { password.value = ''; await router.replace(loginRedirect(route.query.redirect)); }
+    }
+  } catch (failure) {
+    if (disposed) return;
+    const unknown = !(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500;
+    if (kind !== 'login' && unknown) {
+      uncertain[kind] = true;
+      errorMessage.value = kind === 'register' ? '账号创建结果暂未确认，请先返回登录尝试登录，避免重复注册。' : '密码更新结果暂未确认，请先返回登录尝试新密码，避免重复重置。';
+    } else errorMessage.value = formatApiError(failure);
+  } finally { loading.value = false; }
+}
+function submitLogin() { return submit('login'); }
+function submitRegister() { return submit('register'); }
+function submitReset() { return submit('reset'); }
 async function sendCode() {
-  if (!account.value.trim() || sending.value || countdown.value > 0) return;
-  sending.value = true;
+  const purpose = mode.value === 'reset' ? 'reset' : 'login';
+  if (busy.value || blocked.value || countdowns[purpose] > 0) return;
+  if (!validPhone.value) { errorMessage.value = '请先填写有效的 11 位手机号。'; return; }
+  sending.value = true; errorMessage.value = ''; message.value = '';
+  const phone = account.value.trim();
   try {
-    const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", { phone: account.value.trim(), purpose: "login" });
-    if (response.devCode) {
-      smsCode.value = response.devCode;
-      toast.info(`开发环境验证码：${response.devCode}`);
-    } else {
-      toast.success("验证码已发送");
-    }
-    countdown.value = 60;
-    countdownTimer = window.setInterval(() => {
-      countdown.value--;
-      if (countdown.value <= 0 && countdownTimer) window.clearInterval(countdownTimer);
-    }, 1000);
-  } catch (error) {
-    toast.error(formatError(error));
-  } finally {
-    sending.value = false;
-  }
+    const result = await api.post<{ devCode?: string }>('/api/v1/auth/sms/send', { phone, purpose });
+    if (disposed) return;
+    if (result.devCode && account.value.trim() === phone) { smsCode.value = result.devCode; message.value = '当前是开发环境，测试验证码已填入。'; }
+    else message.value = '验证码已发送，5 分钟内有效。';
+    countdowns[purpose] = 60;
+    if (timer === undefined) timer = window.setInterval(() => { countdowns.login = Math.max(0, countdowns.login - 1); countdowns.reset = Math.max(0, countdowns.reset - 1); if (!countdowns.login && !countdowns.reset) { window.clearInterval(timer); timer = undefined; } }, 1000);
+  } catch (failure) { if (!disposed) errorMessage.value = formatApiError(failure); }
+  finally { sending.value = false; }
 }
-
-async function sendResetCode() {
-  if (!account.value.trim() || resetSending.value || resetCountdown.value > 0) return;
-  resetSending.value = true;
-  errorMessage.value = "";
-  try {
-    const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", {
-      phone: account.value.trim(),
-      purpose: "reset",
-    });
-    if (response.devCode) {
-      smsCode.value = response.devCode;
-      toast.info(`开发环境验证码：${response.devCode}`);
-    } else {
-      toast.success("重置验证码已发送");
-    }
-    resetCountdown.value = 60;
-    resetTimer = window.setInterval(() => {
-      resetCountdown.value--;
-      if (resetCountdown.value <= 0 && resetTimer) window.clearInterval(resetTimer);
-    }, 1000);
-  } catch (error) {
-    errorMessage.value = formatError(error);
-  } finally {
-    resetSending.value = false;
-  }
-}
-
-async function submitReset() {
-  if (!smsCode.value.trim() || password.value.length < 8) {
-    errorMessage.value = "请输入 6 位验证码和至少 8 位的新密码";
-    return;
-  }
-  resetSubmitting.value = true;
-  errorMessage.value = "";
-  try {
-    await api.post("/api/v1/auth/password/reset", {
-      phone: account.value.trim(),
-      code: smsCode.value.trim(),
-      newPassword: password.value,
-    });
-    toast.success("密码已重置，请使用新密码登录");
-    mode.value = "login";
-    loginType.value = "password";
-    smsCode.value = "";
-  } catch (error) {
-    errorMessage.value = formatError(error);
-  } finally {
-    resetSubmitting.value = false;
-  }
-}
-
-function fillDemo() {
-  mode.value = "login";
-  loginType.value = "password";
-  account.value = "13800138000";
-  password.value = "starpage123";
-}
-
-function formatError(error: unknown) {
-  if (error && typeof error === "object" && "message" in error) return String(error.message);
-  return "操作失败，请稍后再试";
-}
-
-onMounted(async () => {
-  const user = await auth.load();
-  if (user) await router.replace("/");
-});
-
-onBeforeUnmount(() => {
-  if (countdownTimer) window.clearInterval(countdownTimer);
-  if (resetTimer) window.clearInterval(resetTimer);
-});
-
-useSeoMeta({
-  title: "登录星页 · 继续你的创作与阅读",
-  description: "登录星页，继续阅读、收藏和创作你的绘本故事。",
-});
+watch(() => route.query.mode, value => { if (!busy.value) { const next: Mode = value === 'register' || value === 'reset' ? value : 'login'; if (mode.value !== next) { mode.value = next; password.value = ''; smsCode.value = ''; errorMessage.value = ''; } } });
+onMounted(async () => { const user = await auth.load(); if (!disposed && user && mode.value !== 'reset' && !busy.value) await router.replace(loginRedirect(route.query.redirect)); });
+onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearInterval(timer); });
+useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账号，继续阅读、收藏与创作。支持密码登录、验证码登录和密码恢复。' });
 </script>
-
-<template>
-  <div class="site-login-page">
-    <section class="site-login-art">
-      <NuxtLink class="login-brand" to="/"><span class="public-mark"><i>星</i></span><span class="public-brand-copy"><strong>星页</strong><small>STARPAGE</small></span></NuxtLink>
-      <div class="login-art-copy"><span class="quote-star">✦</span><p>“每一个故事，<br />都在等一个愿意翻开它的人。”</p><small>星页阅读手记</small></div>
-      <div class="login-art-paper"><span>今天，也读一个<br />温柔的故事吧。</span><i>✦</i></div>
-      <NuxtLink class="login-back" to="/">回到首页 <SiteIcon name="arrow-right" :size="14" /></NuxtLink>
-    </section>
-    <section class="site-login-panel">
-      <div class="site-login-form-wrap">
-        <div class="login-mode-tabs"><button :class="{ active: mode === 'login' }" @click="mode = 'login'">登录</button><button :class="{ active: mode === 'register' }" @click="mode = 'register'">注册</button></div>
-        <template v-if="mode === 'login'">
-          <p class="public-eyebrow">WELCOME BACK</p><h1>继续读，<br />或者继续写。</h1><p class="login-subtitle">登录后可以收藏作品、参与互动，并进入你的创作空间。</p>
-          <div class="login-type-switch"><button :class="{ active: loginType === 'password' }" @click="loginType = 'password'">密码登录</button><button :class="{ active: loginType === 'sms' }" @click="loginType = 'sms'">验证码登录</button></div>
-          <form @submit.prevent="submitLogin"><label class="site-field"><span>手机号</span><div><span class="phone-prefix">+86</span><input v-model="account" inputmode="numeric" maxlength="11" placeholder="请输入手机号" /></div></label><label v-if="loginType === 'password'" class="site-field"><span>密码 <button v-if="loginType === 'password'" type="button" class="login-forgot" @click="mode = 'reset'">忘记密码？</button></span><input v-model="password" type="password" autocomplete="current-password" placeholder="请输入密码" /></label><label v-else class="site-field"><span>验证码</span><div><input v-model="smsCode" inputmode="numeric" maxlength="6" placeholder="6 位验证码" /><button type="button" :disabled="sending || countdown > 0" @click="sendCode">{{ countdown > 0 ? `${countdown}s` : "发送验证码" }}</button></div></label><p v-if="errorMessage" class="site-form-error">{{ errorMessage }}</p><button class="site-login-submit" type="submit" :disabled="loading">{{ loading ? "正在登录…" : "登录星页" }}<SiteIcon v-if="!loading" name="arrow-right" :size="16" /></button></form>
-          <button class="demo-account" @click="fillDemo">使用演示账号 13800138000 / starpage123</button>
-          <p class="login-switch">还没有账号？<button @click="mode = 'register'">创建一个免费账号</button></p>
-        </template>
-        <template v-else-if="mode === 'reset'">
-          <p class="public-eyebrow">ACCOUNT RECOVERY</p><h1>找回你的<br />创作空间。</h1><p class="login-subtitle">通过注册手机号验证身份，然后设置一个新密码。</p>
-          <form @submit.prevent="submitReset"><label class="site-field"><span>手机号</span><div><span class="phone-prefix">+86</span><input v-model="account" inputmode="numeric" maxlength="11" placeholder="注册手机号" /></div></label><label class="site-field"><span>验证码</span><div><input v-model="smsCode" inputmode="numeric" maxlength="6" placeholder="6 位验证码" /><button type="button" :disabled="resetSending || resetCountdown > 0" @click="sendResetCode">{{ resetCountdown > 0 ? `${resetCountdown}s` : resetSending ? "发送中…" : "发送验证码" }}</button></div></label><label class="site-field"><span>新密码 <small>至少 8 位</small></span><input v-model="password" type="password" autocomplete="new-password" placeholder="请输入新密码" /></label><p v-if="errorMessage" class="site-form-error">{{ errorMessage }}</p><button class="site-login-submit" type="submit" :disabled="resetSubmitting">{{ resetSubmitting ? "正在重置…" : "确认重置密码" }}<SiteIcon v-if="!resetSubmitting" name="shield" :size="16" /></button></form>
-          <p class="login-switch">想起密码了？<button @click="mode = 'login'">返回登录</button></p>
-        </template>
-        <template v-else>
-          <p class="public-eyebrow">JOIN STARPAGE</p><h1>从今天开始，<br />讲一个自己的故事。</h1><p class="login-subtitle">注册即获得 80 体验积分，完成你的第一本绘本。</p>
-          <form @submit.prevent="submitRegister"><div class="site-form-row"><label class="site-field"><span>你的称呼</span><input v-model="nickname" placeholder="例如：小满" /></label><label class="site-field"><span>手机号</span><div><span class="phone-prefix">+86</span><input v-model="account" inputmode="numeric" maxlength="11" placeholder="手机号" /></div></label></div><label class="site-field"><span>设置密码 <small>至少 8 位</small></span><input v-model="password" type="password" autocomplete="new-password" placeholder="建议字母与数字组合" /></label><div class="site-form-row"><label class="site-field"><span>邀请码 <small>选填</small></span><input v-model="inviteCode" placeholder="双方各得 50 积分" /></label><label class="site-field"><span>渠道码 <small>选填</small></span><input v-model="channelCode" placeholder="合作伙伴渠道码" /></label></div><label class="site-agreement"><input v-model="agree" type="checkbox" /><span>我已阅读并同意 <NuxtLink to="/terms">用户协议</NuxtLink>、<NuxtLink to="/privacy">隐私政策</NuxtLink> 与 AIGC 内容规范</span></label><p v-if="errorMessage" class="site-form-error">{{ errorMessage }}</p><button class="site-login-submit" type="submit" :disabled="loading">{{ loading ? "正在创建…" : "创建账号" }}<SiteIcon v-if="!loading" name="sparkles" :size="16" /></button></form>
-          <p class="login-switch">已经有账号？<button @click="mode = 'login'">直接登录</button></p>
-        </template>
-        <p class="login-legal">登录、注册即表示你理解并同意 AIGC 内容标识与未成年人保护规范。</p>
-      </div>
-    </section>
-  </div>
-</template>
+<template><div class="account-public"><section class="account-intro"><p class="public-eyebrow">YOUR STARPAGE ACCOUNT</p><h1>故事与灵感，<br /><em>从这里继续</em></h1><p>登录后保存阅读位置、收藏作品，也可以进入创作台，写下自己的星页。</p><NuxtLink to="/square">先去广场读一读 <SiteIcon name="arrow-right" :size="18" /></NuxtLink><div class="account-intro-note"><SiteIcon name="book" :size="32" /><strong>创作、阅读、学习</strong><p>你的故事，由你决定下一页。</p></div></section><section class="account-panel"><nav class="account-modes" aria-label="账号操作"><button :aria-pressed="mode === 'login'" :disabled="busy" @click="switchMode('login')">登录</button><button :aria-pressed="mode === 'register'" :disabled="busy" @click="switchMode('register')">创建账号</button></nav><h2>{{ mode === 'login' ? '欢迎回来' : mode === 'register' ? '创建星页账号' : '找回密码' }}</h2><p class="account-lead">{{ mode === 'reset' ? '验证注册手机号后设置新密码。重置成功将退出旧登录设备。' : mode === 'register' ? '填写基本信息，开始保存自己的阅读与创作。' : '使用手机号登录，继续上一次的阅读和创作。' }}</p><div v-if="mode === 'login'" class="account-login-tabs"><button :aria-pressed="loginType === 'password'" :disabled="busy" @click="loginType = 'password'; errorMessage = ''">密码登录</button><button :aria-pressed="loginType === 'sms'" :disabled="busy" @click="loginType = 'sms'; errorMessage = ''">验证码登录</button></div><div v-if="auth.loadError.value" class="site-error" role="alert">{{ auth.loadError.value }}<button :disabled="auth.loading.value" @click="auth.load()">重新读取登录状态</button></div><p v-if="blocked" class="site-error" role="alert">{{ mode === 'register' ? '上次注册结果尚未确认，请先尝试登录。' : '上次重置结果尚未确认，请先尝试用新密码登录。' }}</p><form :aria-busy="busy" @submit.prevent="submit(mode)"><fieldset :disabled="busy || blocked"><label v-if="mode === 'register'">你的称呼（选填）<input v-model="nickname" maxlength="24" autocomplete="nickname" placeholder="最多 24 个字符" /></label><label>手机号<input v-model="account" type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" placeholder="请输入 11 位手机号" /></label><label v-if="mode === 'reset' || mode === 'login' && loginType === 'sms'">短信验证码<div class="account-code-row"><input v-model="smsCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字" /><button type="button" :disabled="sending || countdown > 0 || !validPhone" @click="sendCode">{{ sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}</button></div></label><label v-if="mode !== 'login' || loginType === 'password'">{{ mode === 'reset' ? '新密码' : mode === 'register' ? '设置密码' : '密码' }}<div class="account-password-row"><input v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" placeholder="至少 8 个字符" /><button type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><SiteIcon name="eye" :size="20" /></button></div></label><template v-if="mode === 'register'"><label>邀请码（选填）<input v-model="inviteCode" maxlength="40" placeholder="朋友提供的邀请码" /></label><label>渠道码（选填）<input v-model="channelCode" maxlength="40" /></label></template><label v-if="mode !== 'reset'" class="account-agreement"><input v-model="agree" type="checkbox" /><span>我已阅读并同意<NuxtLink to="/terms" target="_blank">用户协议与创作规范</NuxtLink>及<NuxtLink to="/privacy" target="_blank">隐私政策</NuxtLink>。</span></label></fieldset><p v-if="errorMessage" class="site-error" role="alert">{{ errorMessage }}</p><p v-if="message" class="account-message" role="status">{{ message }}</p><button class="account-submit" :disabled="busy || blocked" type="submit">{{ loading ? '提交中…' : mode === 'login' ? '登录星页' : mode === 'register' ? '创建账号' : '确认重置密码' }}</button></form><button v-if="mode === 'login'" class="account-switch" :disabled="busy" @click="switchMode('reset')">忘记密码？</button><button v-else-if="mode === 'reset' || blocked" class="account-switch" :disabled="busy" @click="switchMode('login')">返回登录</button></section></div></template>

@@ -7,6 +7,8 @@
     "build": "nuxt build",
     "preview": "nuxt preview",
     "typecheck": "nuxt typecheck",
+    "test:pages": "node --test tests/public.test.cjs",
+    "test:browser": "pnpm build && node --test tests/public.browser.cjs",
     "clean": "rimraf .nuxt .output"
   },
   "dependencies": {
@@ -18,6 +20,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "playwright-core": "1.58.2",
     "rimraf": "^6.0.0",
     "typescript": "^5.9.0",
     "vue-tsc": "^3.0.0"

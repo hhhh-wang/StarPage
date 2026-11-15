@@ -291,7 +291,7 @@ onBeforeUnmount(stopObserving);
           <img
             v-if="sourceURL"
             ref="sourceImage"
-            :src="sourceURL"
+            v-media-src="sourceURL"
             :alt="`${workTitle} 封面预览`"
             crossorigin="anonymous"
             draggable="false"
@@ -339,7 +339,7 @@ onBeforeUnmount(stopObserving);
               :aria-label="`使用素材 ${asset.name}`"
               @click="chooseAsset(asset)"
             >
-              <img :src="asset.thumbUrl || asset.url" :alt="asset.name" />
+              <img v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" />
             </button>
           </div>
           <p v-else class="cover-asset-empty">素材库还没有可用图片。</p>
@@ -363,7 +363,7 @@ onBeforeUnmount(stopObserving);
 .cover-crop-stage > img { position: absolute; left: 50%; top: 50%; max-width: none; object-fit: fill; pointer-events: none; transition: width .12s ease, height .12s ease; }
 .cover-crop-stage.dragging > img { transition: none; }
 .cover-crop-placeholder { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 7px; padding: 24px; color: #746984; text-align: center; background: radial-gradient(circle at 50% 35%, #fff 0, #f5f0f8 60%, #eee5f3 100%); }
-.cover-crop-placeholder strong { font-family: "Noto Serif SC", serif; color: #3b3045; }
+.cover-crop-placeholder strong { font-family: var(--font-ui); color: #3b3045; }
 .cover-crop-placeholder span { max-width: 260px; font-size: 12px; line-height: 1.6; }
 .cover-crop-grid { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 2px rgba(255,255,255,.82); }
 .cover-crop-grid i { position: absolute; background: rgba(255,255,255,.48); }
@@ -376,10 +376,10 @@ onBeforeUnmount(stopObserving);
 .cover-crop-ratio { position: absolute; right: 9px; bottom: 9px; padding: 3px 7px; border-radius: 999px; color: #fff; background: rgba(30,22,39,.68); font-size: 10px; letter-spacing: .08em; }
 .cover-crop-hint { display: flex; justify-content: center; align-items: center; gap: 5px; margin: 9px 0 0; color: #867b91; font-size: 11px; }
 .cover-crop-side { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
-.cover-crop-side h3 { margin: 3px 0 6px; font-family: "Noto Serif SC", serif; font-size: 19px; color: #2f2837; }
+.cover-crop-side h3 { margin: 3px 0 6px; font-family: var(--font-ui); font-size: 19px; color: #2f2837; }
 .cover-crop-side > div > p:last-child { margin: 0; color: #776c82; font-size: 12px; line-height: 1.65; }
 .cover-crop-field > span { display: flex; justify-content: space-between; margin-bottom: 7px; color: #5f546b; font-size: 12px; }
-.cover-crop-field small { color: #9a8fa4; font-variant-numeric: tabular-nums; }
+.cover-crop-field small { color: #9a8fa4; font-variant-numeric: lining-nums tabular-nums; }
 .cover-crop-field input { width: 100%; accent-color: #6d4c91; }
 .cover-crop-actions { display: grid; gap: 7px; }
 .cover-upload-button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px dashed #b9a9c9; border-radius: 9px; color: #604777; background: #faf7fc; font-size: 12px; cursor: pointer; }

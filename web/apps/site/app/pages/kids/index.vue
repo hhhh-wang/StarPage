@@ -1,55 +1,20 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi } from "~/composables/useSiteApi";
-import type { Course, PublicationCard } from "~/types";
-
-const api = useSiteApi();
-const { data } = await useAsyncData("kids-home", () => api.get<{
-  greeting: string;
-  works: PublicationCard[];
-  courses: Course[];
-  policy: { mode: string; moderation: string; dataMinimize: boolean; guardianGate: boolean; publishPolicy: string };
-}>("/api/public/v1/kids/home"));
-
-useSeoMeta({
-  title: "创意乐园 · 星页儿童模式",
-  description: "为儿童设计的创作与阅读空间：严格内容审核、家长授权和更小的数据收集范围。",
-});
+import { computed, onMounted, ref } from 'vue';
+import SiteIcon from '~/components/SiteIcon.vue';
+import PublicationCardView from '~/components/PublicationCard.vue';
+import CourseCard from '~/components/CourseCard.vue';
+import { useSiteApi, useSiteAuth } from '~/composables/useSiteApi';
+import { studioLink } from '~/utils/public-navigation';
+import type { Course, PublicationCard } from '~/types';
+const api = useSiteApi(), auth = useSiteAuth();
+const studioBase = String(useRuntimeConfig().public.studioBase);
+const { data, error, pending, refresh } = await useAsyncData('kids-home', () => api.get<{ greeting: string; works: PublicationCard[]; courses: Course[]; tools: Array<{ key: string; name: string; description: string }>; policy: { moderation: string; publishPolicy: string } }>('/api/public/v1/kids/home'));
+const toolsError = error;
+const refreshTools = refresh;
+const query = ref('');
+const works = computed(() => (data.value?.works || []).filter(item => `${item.title} ${item.authorName} ${(item.tags || []).join(' ')}`.includes(query.value.trim())));
+const visibleTools = computed(() => data.value?.tools || []);
+onMounted(() => { void auth.load(); });
+useSeoMeta({ title: '儿童创意乐园 · 星页', description: '阅读儿童主题星页，认识创作工具，一起学习故事表达。账号儿童模式与监护授权可在个人中心管理。' });
 </script>
-
-<template>
-  <div class="kids-page" v-if="data">
-    <div class="kids-sky"><span class="kids-cloud cloud-a" /><span class="kids-cloud cloud-b" /><span class="kids-sun" /><span class="kids-star star-a">✦</span><span class="kids-star star-b">✧</span><span class="kids-star star-c">✦</span></div>
-    <section class="kids-hero">
-      <div class="kids-hero-copy"><span class="kids-badge">✦ 儿童创意乐园 · 安全模式</span><h1>你好呀，<br />今天想创造什么？</h1><p>在这里，故事可以飞到云上，角色可以是一只会下雨的猫。慢慢想，我们陪你一起。</p><div class="kids-actions"><a class="kids-primary" href="http://localhost:5180/create/book"><span>✏️</span> 做一本绘本</a><a class="kids-secondary" href="http://localhost:5180/tools/text-to-image"><span>🎨</span> 画一张画</a></div></div>
-      <div class="kids-hero-art"><div class="kids-book"><div class="kids-book-cover"><span>{{ data.works[0]?.title || "月亮邮局" }}</span><small>我写的故事</small></div><div class="kids-mascot"><span class="mascot-ear ear-left" /><span class="mascot-ear ear-right" /><span class="mascot-face"><i /><i /><b /></span><span class="mascot-body" /></div><span class="kids-pencil">✎</span></div><div class="kids-floating-bubble">今天的故事<br />藏在一朵云里 ☁️</div></div>
-    </section>
-
-    <section class="kids-create-row">
-      <a href="http://localhost:5180/create/book" class="kids-create-card create-story"><span class="kids-create-icon">📖</span><div><strong>做一个故事</strong><small>从一句话开始，遇见你的角色</small></div><SiteIcon name="arrow-right" :size="17" /></a>
-      <a href="http://localhost:5180/tools/text-to-image" class="kids-create-card create-draw"><span class="kids-create-icon">🖍️</span><div><strong>画一张画</strong><small>把脑海里的颜色变出来</small></div><SiteIcon name="arrow-right" :size="17" /></a>
-      <a href="http://localhost:5180/tools/tts" class="kids-create-card create-voice"><span class="kids-create-icon">🎙️</span><div><strong>让故事会说话</strong><small>给旁白选一个温柔的声音</small></div><SiteIcon name="arrow-right" :size="17" /></a>
-    </section>
-
-    <section class="kids-section kids-works-section">
-      <div class="kids-section-head"><div><span>✨</span><h2>大家的故事</h2></div><NuxtLink to="/square">看更多 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></div>
-      <div class="kids-works-grid">
-        <NuxtLink v-for="(work, index) in data.works.slice(0, 4)" :key="work.id" :to="`/read/${work.id}`" class="kids-work-card" :class="`kid-color-${index}`"><div class="kids-work-cover" :style="{ backgroundImage: `url(${work.coverUrl})` }"><span>{{ work.tags[0] }}</span></div><strong>{{ work.title }}</strong><small>{{ work.authorName }} 创作</small></NuxtLink>
-      </div>
-    </section>
-
-    <section class="kids-section kids-tools-section">
-      <div class="kids-section-head"><div><span>🧰</span><h2>好玩的工具</h2></div><a href="http://localhost:5180/tools">全部工具 <SiteIcon name="arrow-right" :size="15" /></a></div>
-      <div class="kids-tool-grid">
-        <a v-for="tool in [{ icon:'📝', name:'故事助手', desc:'一起想一个好故事', to:'chat' },{ icon:'🎨', name:'文生图', desc:'说出你想要的画面', to:'text-to-image' },{ icon:'🖼️', name:'图生图', desc:'让一张画换一种风格', to:'image-to-image' },{ icon:'🪄', name:'AI 涂鸦', desc:'画几笔，让想象长出来', to:'doodle' },{ icon:'🧽', name:'AI 消除', desc:'把不想要的东西变不见', to:'eraser' },{ icon:'🌈', name:'AI 扩图', desc:'画出画面外面的世界', to:'outpaint' }]" :key="tool.to" :href="`http://localhost:5180/tools/${tool.to}`"><span>{{ tool.icon }}</span><strong>{{ tool.name }}</strong><small>{{ tool.desc }}</small></a>
-      </div>
-    </section>
-
-    <section v-if="data.courses.length" class="kids-section kids-courses-section">
-      <div class="kids-section-head"><div><span>🎓</span><h2>一起学创作</h2></div><NuxtLink to="/edu">更多课程 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></div>
-      <div class="kids-course-grid"><NuxtLink v-for="course in data.courses.slice(0, 3)" :key="course.id" :to="`/edu/courses/${course.id}`"><div :style="{ backgroundImage: `url(${course.coverUrl})` }"><span>第 {{ course.lessonCount }} 课</span><i>▶</i></div><strong>{{ course.title }}</strong><small>{{ course.grade }} · {{ course.teacherName }}</small></NuxtLink></div>
-    </section>
-
-    <section class="kids-parent-section"><div><span class="parent-shield"><SiteIcon name="shield" :size="22" /></span><div><p class="public-eyebrow">FOR PARENTS & TEACHERS</p><h2>孩子的想象力，<br />需要被小心守护。</h2><p>{{ data.policy.moderation }}。公开作品需家长或教师授权，语音克隆与个人信息使用遵循更严格的规则。</p><div class="parent-points"><span><SiteIcon name="check" :size="13" /> 严格内容审核</span><span><SiteIcon name="check" :size="13" /> 家长授权</span><span><SiteIcon name="check" :size="13" /> 数据最小化</span></div></div></div><NuxtLink to="/privacy#children">查看未成年人保护说明 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></section>
-  </div>
-</template>
+<template><div class="kids-refresh"><header class="kids-welcome"><div><p class="public-eyebrow">IMAGINE · READ · CREATE</p><h1>你好呀，<br /><em>{{ data?.greeting || '今天想创造什么？' }}</em></h1><p>一只会下雨的猫，一封送给月亮的信……从一个小小的想法开始，慢慢写出自己的故事。</p><div class="kids-buttons"><a :href="studioLink(studioBase, '/create/book')">做一本星页 <SiteIcon name="book" :size="22" /></a><a :href="studioLink(studioBase, '/tools/text-to-image')">画一张画 <SiteIcon name="image" :size="22" /></a></div></div><div class="kids-imagination" aria-hidden="true"><span>✦</span><strong>我的下一页</strong><p>装得下整个想象世界</p><i>☁</i></div></header><div class="kids-account-state"><SiteIcon name="shield" :size="24" /><div><strong>{{ auth.user.value ? auth.user.value.kidMode ? '当前账号已开启儿童模式' : '当前账号未开启儿童模式' : '登录后可查看账号儿童模式' }}</strong><p>浏览这个页面不会自动更改账号设置。创作、上传和发布按账号设置与监护授权执行。</p></div><a :href="studioLink(studioBase, '/profile')">查看账号设置 →</a></div><div v-if="error" class="site-error" role="alert"><strong>乐园内容暂时无法打开</strong><p>{{ error.message }}</p><button :disabled="pending" @click="refresh()">再试一次</button></div><template v-else><nav class="kids-quick-links" aria-label="创作与学习入口"><a :href="studioLink(studioBase, '/create/book')"><SiteIcon name="book" :size="26" /><strong>写故事</strong><span>一句话也可以开始</span></a><a :href="studioLink(studioBase, '/create/video')"><SiteIcon name="video" :size="26" /><strong>编排视频</strong><span>安排镜头和字幕</span></a><a :href="studioLink(studioBase, '/works')"><SiteIcon name="grid" :size="26" /><strong>我的作品</strong><span>看看自己的创作</span></a><NuxtLink to="/activities"><SiteIcon name="calendar" :size="26" /><strong>创作活动</strong><span>与家长一起了解规则</span></NuxtLink></nav><section class="kids-content-section"><header><div><p class="public-eyebrow">READ TOGETHER</p><h2>一起读故事</h2><p>儿童、亲子与成长主题的公开推荐作品。</p></div><label>找一个故事<input v-model="query" type="search" placeholder="标题、作者或主题" maxlength="100" /></label></header><div v-if="pending" class="public-work-grid" role="status" aria-label="正在加载故事"><div v-for="i in 3" :key="i" class="public-work-skeleton" /></div><div v-else-if="works.length" class="public-work-grid"><PublicationCardView v-for="work in works" :key="work.id" :work="work" /></div><div v-else class="site-empty"><h3>{{ query ? '没有找到这个故事' : '故事正在准备中' }}</h3><p>可以换个关键词，或先看看下面的课程。</p></div></section><section class="kids-content-section"><header><div><p class="public-eyebrow">CREATIVE TOOLS</p><h2>认识创作工具</h2><p>和家长或老师一起选择合适的工具，提交前查看积分说明。</p></div><a :href="studioLink(studioBase, '/tools')">全部工具 →</a></header><div v-if="toolsError" class="site-error" role="alert">工具列表读取失败。<button @click="refreshTools()">重试工具</button></div><div v-else class="kids-tool-cards"><a v-for="tool in visibleTools" :key="tool.key" :href="studioLink(studioBase, '/tools/' + tool.key)"><SiteIcon name="sparkles" :size="24" /><h3>{{ tool.name }}</h3><p>{{ tool.description }}</p><span>打开工具 →</span></a></div></section><section class="kids-content-section"><header><div><p class="public-eyebrow">LEARN A LITTLE MORE</p><h2>一起学创作</h2><p>选择课程了解图文和故事的表达方法。</p></div><NuxtLink to="/edu/courses">公开课程 →</NuxtLink></header><div v-if="data?.courses.length" class="academy-grid"><CourseCard v-for="course in data.courses" :key="course.id" :course="course" /></div><p v-else-if="!pending" class="site-empty">课程正在准备中。</p></section></template><section class="kids-parent-note"><SiteIcon name="users" :size="28" /><div><h2>给家长和老师</h2><p>请帮助孩子了解上传、创作和分享的边界。儿童主题推荐不代替家长判断，公开发布和涉及个人素材的操作需满足账号授权要求。</p><div class="kids-parent-links"><NuxtLink to="/privacy#children">阅读未成年人保护说明</NuxtLink><a :href="studioLink(studioBase, '/profile?tab=guardian')">管理监护授权</a><NuxtLink to="/membership">会员与积分说明</NuxtLink><NuxtLink to="/">返回公共首页</NuxtLink></div></div></section></div></template>

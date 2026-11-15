@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@400;500;600;700;900&display=swap");
+@import "@starpage/ui/typography.css";
 
 :root {
   color-scheme: light;
@@ -24,9 +24,8 @@
   --public-max: 1220px;
   color: var(--public-ink);
   background: var(--public-paper);
-  font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
 }
 
 * { box-sizing: border-box; }
@@ -66,9 +65,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   width: 37px; height: 37px; display: grid; place-items: center; border-radius: 12px 12px 12px 3px;
   color: #fff; background: linear-gradient(145deg,#ef7b59,#d8553a); box-shadow: 0 6px 16px rgba(197,77,47,.24);
 }
-.public-mark i { font-family: "Noto Serif SC",serif; font-size: 18px; font-style: normal; font-weight: 700; }
+.public-mark i { font-family: var(--font-ui); font-size: 18px; font-style: normal; font-weight: 700; }
 .public-brand-copy { display: grid; gap: 1px; }
-.public-brand-copy strong { font-family: "Noto Serif SC",serif; font-size: 20px; line-height: 1; letter-spacing: .05em; }
+.public-brand-copy strong { font-family: var(--font-ui); font-size: 20px; line-height: 1; letter-spacing: .05em; }
 .public-brand-copy small { color: var(--public-muted); font-size: 7px; font-weight: 700; letter-spacing: .2em; }
 .public-nav { display: flex; align-items: center; gap: clamp(16px,2.1vw,30px); font-size: 12px; color: var(--public-muted); }
 .public-nav a { position: relative; padding: 8px 0; white-space: nowrap; transition: color .15s ease; }
@@ -85,7 +84,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .public-user-wrap { position: relative; }
 .public-user { display: flex; align-items: center; gap: 7px; padding: 4px 6px 4px 4px; border: 0; border-radius: 999px; background: transparent; font-size: 10px; cursor: pointer; }
 .public-user:hover { background: rgba(255,255,255,.5); }
-.public-avatar { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(135deg,#e27a59,#bd4f4e); font-family: "Noto Serif SC",serif; font-weight: 700; }
+.public-avatar { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(135deg,#e27a59,#bd4f4e); font-family: var(--font-ui); font-weight: 700; }
 .public-user-menu {
   position: absolute; right: 0; top: 45px; width: 175px; display: grid; overflow: hidden; padding: 6px;
   border: 1px solid var(--public-line); border-radius: 13px; background: var(--public-surface); box-shadow: var(--public-shadow);
@@ -106,7 +105,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .mobile-menu-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 15px; border-bottom: 1px solid var(--public-line); color: var(--public-muted); font-size: 10px; letter-spacing: .12em; }
 .mobile-menu-head button { border: 0; background: transparent; }
 .mobile-public-menu nav { display: grid; margin-top: 15px; }
-.mobile-public-menu nav a { display: flex; align-items: center; justify-content: space-between; padding: 14px 2px; border-bottom: 1px solid var(--public-line); font-family: "Noto Serif SC",serif; font-size: 19px; }
+.mobile-public-menu nav a { display: flex; align-items: center; justify-content: space-between; padding: 14px 2px; border-bottom: 1px solid var(--public-line); font-family: var(--font-ui); font-size: 19px; }
 .mobile-menu-actions { display: grid; gap: 8px; margin-top: auto; }
 .mobile-menu-actions a { padding: 12px; border: 1px solid var(--public-line); border-radius: 9px; font-size: 11px; text-align: center; }
 .mobile-menu-actions a:first-child { color: #fff; background: var(--public-ink); }
@@ -117,7 +116,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .footer-brand .public-mark { background: rgba(255,255,255,.1); box-shadow: none; }
 .footer-brand .public-brand-copy strong { color: #fff; }
 .footer-brand .public-brand-copy small { color: rgba(255,255,255,.42); }
-.footer-brand p { margin: 20px 0; font-family: "Noto Serif SC",serif; font-size: 14px; line-height: 1.9; color: rgba(255,255,255,.58); }
+.footer-brand p { margin: 20px 0; font-family: var(--font-ui); font-size: 14px; line-height: 1.9; color: rgba(255,255,255,.58); }
 .footer-socials { display: flex; gap: 8px; }
 .footer-socials a { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.14); border-radius: 50%; }
 .footer-columns { display: grid; grid-template-columns: repeat(4,1fr); gap: 28px; }
@@ -138,7 +137,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   overflow: hidden; border: 1px solid var(--public-line); border-radius: 18px; background: var(--public-cream); box-shadow: var(--public-shadow);
 }
 .support-head { display: flex; align-items: center; gap: 10px; padding: 16px 17px; border-bottom: 1px solid var(--public-line); }
-.support-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 11px 11px 11px 3px; color: #fff; background: var(--public-coral); font-family: "Noto Serif SC",serif; }
+.support-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 11px 11px 11px 3px; color: #fff; background: var(--public-coral); font-family: var(--font-ui); }
 .support-head > div { flex: 1; display: grid; gap: 2px; }
 .support-head strong { font-size: 12px; }
 .support-head small { color: var(--public-muted); font-size: 9px; }
@@ -169,13 +168,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .outline-link { display: inline-flex; align-items: center; gap: 7px; padding-bottom: 4px; border-bottom: 1px solid var(--public-line-strong); font-size: 10px; font-weight: 600; }
 .outline-link.light { color: #f4dfbd; border-color: rgba(244,223,189,.4); }
 .public-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 34px; }
-.public-section-head h2 { margin: 0; font-family: "Noto Serif SC",serif; font-size: clamp(30px,3.6vw,48px); font-weight: 500; line-height: 1.35; letter-spacing: -.045em; }
+.public-section-head h2 { margin: 0; font-family: var(--font-ui); font-size: clamp(30px,3.6vw,48px); font-weight: 500; line-height: 1.35; letter-spacing: -.045em; }
 .public-section-head > span { max-width: 380px; color: var(--public-muted); font-size: 11px; line-height: 1.7; }
 .public-empty {
   min-height: 320px; display: grid; place-items: center; place-content: center; gap: 10px; padding: 40px;
   border: 1px dashed var(--public-line-strong); border-radius: 20px; color: var(--public-muted); text-align: center;
 }
-.public-empty strong { color: var(--public-ink); font-family: "Noto Serif SC",serif; font-size: 20px; }
+.public-empty strong { color: var(--public-ink); font-family: var(--font-ui); font-size: 20px; }
 .public-empty p { max-width: 400px; margin: 0; font-size: 11px; line-height: 1.7; }
 .public-empty-illustration { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 50%; color: var(--public-coral); background: var(--public-coral-soft); }
 .public-pagination { display: flex; justify-content: center; gap: 5px; margin-top: 40px; }
@@ -232,7 +231,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .site-notification-badge { position: absolute; right: 2px; top: 1px; min-width: 15px; height: 15px; display: grid; place-items: center; padding: 0 3px; border-radius: 999px; color: #fff; background: var(--public-coral); font-size: 8px; font-weight: 600; }
 .site-notification-panel { position: absolute; right: 0; top: 44px; width: min(340px, calc(100vw - 32px)); overflow: hidden; border: 1px solid var(--public-line); border-radius: 13px; background: #fffdf8; box-shadow: 0 24px 60px rgba(35,26,40,.16); z-index: 60; }
 .site-notification-panel > header { display: flex; align-items: center; justify-content: space-between; padding: 13px 15px; border-bottom: 1px solid var(--public-line); }
-.site-notification-panel > header strong { display: block; font-family: "Noto Serif SC",serif; font-size: 14px; }
+.site-notification-panel > header strong { display: block; font-family: var(--font-ui); font-size: 14px; }
 .site-notification-panel > header small { color: var(--public-muted); font-size: 8px; }
 .site-notification-panel > header button { border: 0; background: transparent; color: var(--public-muted); cursor: pointer; }
 .site-notification-list { max-height: 360px; overflow-y: auto; }

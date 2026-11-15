@@ -70,6 +70,8 @@ type Admin struct {
 	LastLoginAt    *time.Time `json:"lastLoginAt,omitempty"`
 	LastLoginIP    string     `json:"lastLoginIp,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	SessionVersion int64      `json:"sessionVersion,omitempty"`
 	Permissions    []string   `json:"permissions"`
 	AllowDataScope string     `json:"dataScope"`
 }
@@ -89,6 +91,7 @@ type Organization struct {
 	PlanName      string       `json:"planName,omitempty"`
 	PlanExpiresAt *time.Time   `json:"planExpiresAt,omitempty"`
 	CreatedAt     time.Time    `json:"createdAt"`
+	UpdatedAt     time.Time    `json:"updatedAt"`
 	MinorPolicy   *MinorPolicy `json:"minorPolicy,omitempty"`
 }
 
@@ -106,6 +109,7 @@ type OrgMember struct {
 	Role             string    `json:"role"`
 	Status           string    `json:"status"`
 	ClassIDs         []string  `json:"classIds,omitempty"`
+	Title            string    `json:"title,omitempty"`
 	GuardianName     string    `json:"guardianName,omitempty"`
 	GuardianPhone    string    `json:"guardianPhone,omitempty"`
 	GuardianRelation string    `json:"guardianRelation,omitempty"`
@@ -146,17 +150,21 @@ type SessionInfo struct {
 }
 
 type SessionRecord struct {
-	ID         string     `json:"id"`
-	UserID     string     `json:"userId"`
-	AccessJTI  string     `json:"accessJti"`
-	RefreshJTI string     `json:"refreshJti"`
-	Device     string     `json:"device"`
-	IP         string     `json:"ip"`
-	UserAgent  string     `json:"userAgent"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	LastActive time.Time  `json:"lastActive"`
-	ExpiresAt  time.Time  `json:"expiresAt"`
-	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+	ID             string     `json:"id"`
+	Kind           string     `json:"kind,omitempty"`
+	UserID         string     `json:"userId,omitempty"`
+	AdminID        string     `json:"adminId,omitempty"`
+	OrgAdminID     string     `json:"orgAdminId,omitempty"`
+	OrganizationID string     `json:"organizationId,omitempty"`
+	AccessJTI      string     `json:"accessJti"`
+	RefreshJTI     string     `json:"refreshJti"`
+	Device         string     `json:"device"`
+	IP             string     `json:"ip"`
+	UserAgent      string     `json:"userAgent"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	LastActive     time.Time  `json:"lastActive"`
+	ExpiresAt      time.Time  `json:"expiresAt"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
 }
 
 type Agreement struct {

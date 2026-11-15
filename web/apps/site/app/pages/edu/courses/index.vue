@@ -1,25 +1,25 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi } from "~/composables/useSiteApi";
-import type { Course } from "~/types";
-
-const api = useSiteApi();
-const { data: courses, pending } = await useAsyncData("edu-course-list", () => api.get<Course[]>("/api/public/v1/edu/courses"));
-const grade = ref("all");
-const category = ref("all");
-const grades = computed(() => ["all", ...Array.from(new Set((courses.value ?? []).map((course) => course.grade)))]);
-const categories = computed(() => ["all", ...Array.from(new Set((courses.value ?? []).map((course) => course.category)))]);
-const filtered = computed(() => (courses.value ?? []).filter((course) => (grade.value === "all" || course.grade === grade.value) && (category.value === "all" || course.category === category.value)));
-useSeoMeta({ title: "课程中心 · 星页教育", description: "星页 AIGC 创作课程：教师赋能、校本课程、跨学科项目式学习。" });
+import { computed, ref, watch } from 'vue';
+import CourseCard from '~/components/CourseCard.vue';
+import { useSiteApi } from '~/composables/useSiteApi';
+import { courseQuery, courseParams } from '~/utils/course-query';
+import type { Course } from '~/types';
+const route = useRoute(), router = useRouter(), api = useSiteApi();
+const filter = computed(() => courseQuery(route.query)), search = ref(filter.value.q);
+const { data: courses, error, pending, refresh } = await useAsyncData('public-course-catalog', () => api.get<Course[]>('/api/public/v1/edu/courses'));
+const grades = computed(() => [...new Set((courses.value || []).map(course => course.grade).filter(Boolean))]);
+const categories = computed(() => [...new Set((courses.value || []).map(course => course.category).filter(Boolean))]);
+const filtered = computed(() => {
+  const result = (courses.value || []).filter(course => (!filter.value.grade || course.grade === filter.value.grade) && (!filter.value.category || course.category === filter.value.category) && `${course.title} ${course.summary} ${course.teacherName}`.toLowerCase().includes(filter.value.q.toLowerCase()));
+  if (filter.value.sort === 'popular') result.sort((a,b) => b.studentCount - a.studentCount || a.id.localeCompare(b.id));
+  if (filter.value.sort === 'rating') result.sort((a,b) => b.rating - a.rating || a.id.localeCompare(b.id));
+  return result;
+});
+const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / 9)));
+const visible = computed(() => filtered.value.slice((filter.value.page - 1) * 9, filter.value.page * 9));
+function change(patch: Partial<typeof filter.value>) { return router.push({ query: courseParams({ ...filter.value, page: 1, ...patch }) }); }
+watch(() => filter.value.q, value => { search.value = value; });
+watch([pageCount, pending], () => { if (!pending.value && courses.value && filter.value.page > pageCount.value) void router.replace({ query: courseParams({ ...filter.value, page: pageCount.value }) }); });
+useSeoMeta({ title: '公开课程 · 星页教育', description: '按年级、分类和关键词查找星页公开课程，阅读课时内容并记录自己的学习进度。' });
 </script>
-
-<template>
-  <div class="edu-course-index">
-    <section class="course-index-hero"><p class="public-eyebrow">COURSE CENTER</p><h1>给教师一套真正<br /><em>可以在课堂里使用的课程</em></h1><p>从 40 分钟的单课，到持续六周的项目。每门课都配套教案、学生任务和评价建议。</p></section>
-    <section class="public-content">
-      <div class="course-filter-row"><div class="public-segmented"><button v-for="item in grades" :key="item" :class="{ active: grade === item }" @click="grade = item">{{ item === "all" ? "全部年级" : item }}</button></div><label class="sort-select"><SiteIcon name="grid" :size="15" /><select v-model="category"><option v-for="item in categories" :key="item" :value="item">{{ item === "all" ? "全部类型" : item }}</option></select></label></div>
-      <div v-if="pending" class="edu-course-grid"><div v-for="i in 4" :key="i" class="edu-course-card skeleton-card"><div class="skeleton edu-course-cover" /></div></div>
-      <div v-else class="edu-course-grid"><NuxtLink v-for="course in filtered" :key="course.id" :to="`/edu/courses/${course.id}`" class="edu-course-card"><div class="edu-course-cover" :style="{ backgroundImage: `url(${course.coverUrl})` }"><span>{{ course.category }}</span><div class="edu-course-play"><SiteIcon name="play" :size="18" /></div></div><div class="edu-course-copy"><div class="edu-course-meta"><span>{{ course.grade }}</span><span>{{ course.lessonCount }} 课时</span><span>{{ course.durationMinutes }} 分钟</span></div><h3>{{ course.title }}</h3><p>{{ course.summary }}</p><div class="edu-course-foot"><span class="edu-course-teacher">{{ course.teacherName.slice(0, 1) }}</span><div><strong>{{ course.teacherName }}</strong><small>{{ course.teacherTitle }}</small></div><span class="edu-course-rating">★ {{ course.rating }}</span></div></div></NuxtLink></div>
-    </section>
-  </div>
-</template>
+<template><div class="academy-page"><header class="academy-hero academy-hero-simple"><div><p class="public-eyebrow">PUBLIC COURSE CENTER</p><h1>选一门课程，<br /><em>开始下一次创作</em></h1><p>公开课程可直接阅读。登录后记录课时进度，学校分配的课程可在学生学习空间查看。</p></div></header><section><div class="academy-course-filters"><form @submit.prevent="change({ q: search.trim() })"><label class="site-sr-only" for="course-search">搜索课程或讲师</label><input id="course-search" v-model="search" type="search" maxlength="200" placeholder="课程、简介或讲师" @keydown.enter="($event.isComposing) && $event.preventDefault()" /><button type="submit">搜索</button></form><label>年级<select :value="filter.grade" @change="change({ grade: ($event.target as HTMLSelectElement).value })"><option value="">全部年级</option><option v-for="grade in grades" :key="grade">{{ grade }}</option></select></label><label>分类<select :value="filter.category" @change="change({ category: ($event.target as HTMLSelectElement).value })"><option value="">全部分类</option><option v-for="category in categories" :key="category">{{ category }}</option></select></label><label>排序<select :value="filter.sort" @change="change({ sort: ($event.target as HTMLSelectElement).value })"><option value="latest">最新课程</option><option value="popular">参与人数</option><option value="rating">目录评分</option></select></label></div><div class="academy-heading"><h2>课程列表 <small v-if="courses && !pending">{{ filtered.length }} 门</small></h2><button v-if="filter.q || filter.grade || filter.category" @click="search = ''; change({ q: '', grade: '', category: '' })">清除筛选</button></div><div v-if="error" class="site-error" role="alert">{{ error.message }}<button :disabled="pending" @click="refresh()">重新加载课程</button></div><div v-else-if="pending" class="academy-grid" role="status"><div v-for="i in 3" :key="i" class="public-work-skeleton" /></div><div v-else-if="visible.length" class="academy-grid"><CourseCard v-for="course in visible" :key="course.id" :course="course" :query="courseParams(filter)" /></div><div v-else class="site-empty"><h3>没有匹配的公开课程</h3><p>试试其他关键词、年级或分类。</p></div><nav v-if="!pending && !error && pageCount > 1" class="discover-pagination" aria-label="课程分页"><button :disabled="filter.page <= 1" @click="change({ page: filter.page - 1 })">上一页</button><span>{{ filter.page }} / {{ pageCount }}</span><button :disabled="filter.page >= pageCount" @click="change({ page: filter.page + 1 })">下一页</button></nav></section></div></template>

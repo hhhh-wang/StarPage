@@ -1,35 +1,23 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi } from "~/composables/useSiteApi";
-import type { Activity } from "~/types";
-
-const api = useSiteApi();
-const { data: activities, pending } = await useAsyncData("public-activities", () => api.get<Activity[]>("/api/public/v1/cms/activities"));
-const activeLevel = ref("全部");
-const levels = computed(() => ["全部", ...Array.from(new Set((activities.value ?? []).map((item) => item.level)))]);
-const filtered = computed(() => activeLevel.value === "全部" ? activities.value ?? [] : (activities.value ?? []).filter((item) => item.level === activeLevel.value));
-const featured = computed(() => (activities.value ?? []).filter((item) => item.featured).slice(0, 2));
-
-useSeoMeta({
-  title: "活动与赛事 · 星页 StarPage",
-  description: "关注星页原创绘本征集、亲子创作工作坊与校园 AIGC 活动。",
-});
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import SiteIcon from '~/components/SiteIcon.vue';
+import { useSiteApi } from '~/composables/useSiteApi';
+import { activityPhase, phaseLabel, editorialDate, queryText, queryPage } from '~/utils/editorial';
+import type { Activity } from '~/types';
+const route = useRoute(), router = useRouter(), api = useSiteApi();
+const { data: activities, pending, error, refresh } = await useAsyncData('public-activities', () => api.get<Activity[]>('/api/public/v1/cms/activities'));
+const filter = computed(() => ({ q: queryText(route.query, 'q'), level: queryText(route.query, 'level', 80), phase: ['upcoming','ongoing','ended'].includes(queryText(route.query, 'phase')) ? queryText(route.query, 'phase') : '', page: queryPage(route.query) }));
+const search = ref(filter.value.q), now = ref(Date.now());
+const levels = computed(() => [...new Set((activities.value || []).map(item => item.level).filter(Boolean))]);
+const filtered = computed(() => (activities.value || []).filter(item => (!filter.value.level || item.level === filter.value.level) && (!filter.value.phase || activityPhase(item, now.value) === filter.value.phase) && `${item.title} ${item.summary} ${item.kind} ${item.location}`.toLowerCase().includes(filter.value.q.toLowerCase())));
+const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / 9)));
+const visible = computed(() => filtered.value.slice((filter.value.page - 1) * 9, filter.value.page * 9));
+async function change(patch: Partial<typeof filter.value>) { const next = { ...filter.value, page: 1, ...patch }; await router.push({ query: { ...(next.q ? { q: next.q } : {}), ...(next.level ? { level: next.level } : {}), ...(next.phase ? { phase: next.phase } : {}), ...(next.page > 1 ? { page: String(next.page) } : {}) } }); }
+watch(() => filter.value.q, q => { search.value = q; });
+watch([pageCount, pending], () => { if (!pending.value && activities.value && filter.value.page > pageCount.value) void change({ page: pageCount.value }); });
+let clock: number | undefined;
+onMounted(() => { now.value = Date.now(); clock = window.setInterval(() => { now.value = Date.now(); }, 60000); });
+onBeforeUnmount(() => { if (clock) window.clearInterval(clock); });
+useSeoMeta({ title: '活动与赛事 · 星页', description: '查找星页创作征集、工作坊与教育活动，了解报名方式、作品要求与赛事进展。' });
 </script>
-
-<template>
-  <div class="activities-page">
-    <section class="activities-hero"><div><p class="public-eyebrow">EVENTS & OPEN CALLS</p><h1>让创作，<br />在真实的相遇里<em>继续发生</em></h1><p>征集、展映、工作坊和校园活动。带着你的故事，来和更多讲故事的人见面。</p></div><div class="activities-hero-ticket"><span>OPEN CALL / 2026</span><strong>把家乡<br />写成一本书</strong><small>全国青少年原创绘本征集</small><i>✦</i></div></section>
-    <section class="public-content activities-content">
-      <div class="activities-filter"><div class="public-segmented"><button v-for="level in levels" :key="level" :class="{ active: activeLevel === level }" @click="activeLevel = level">{{ level }}</button></div><span>共 {{ filtered.length }} 个活动</span></div>
-      <div v-if="pending" class="activity-public-grid"><div v-for="i in 4" :key="i" class="activity-public-card skeleton-card"><div class="skeleton activity-public-cover" /></div></div>
-      <div v-else-if="filtered.length" class="activity-public-grid">
-        <NuxtLink v-for="activity in filtered" :key="activity.id" :to="`/activities/${activity.id}`" class="activity-public-card" :class="{ featured: activity.featured }">
-          <div class="activity-public-cover" :style="{ backgroundImage: `url(${activity.coverUrl})` }"><span>{{ activity.level }} · {{ activity.kind }}</span><div class="activity-date-chip"><strong>{{ new Date(activity.startAt).getDate() }}</strong><small>{{ new Intl.DateTimeFormat("en",{month:"short"}).format(new Date(activity.startAt)).toUpperCase() }}</small></div></div>
-          <div class="activity-public-copy"><h3>{{ activity.title }}</h3><p>{{ activity.summary }}</p><div class="activity-public-meta"><span><SiteIcon name="calendar" :size="13" /> {{ formatDate(activity.startAt,{month:"long",day:"numeric"}) }}</span><span><SiteIcon name="users" :size="13" /> {{ activity.signupCount }} / {{ activity.capacity }}</span><span><SiteIcon name="compass" :size="13" /> {{ activity.location }}</span></div><span class="activity-read-more">查看详情 <SiteIcon name="arrow-right" :size="14" /></span></div>
-        </NuxtLink>
-      </div>
-      <div v-else class="public-empty"><SiteIcon name="calendar" :size="28" /><strong>暂时没有此类活动</strong><p>关注星页博客，新的活动会第一时间发布。</p></div>
-    </section>
-    <section class="activities-callout"><div><p class="public-eyebrow">A STORY DESERVES A STAGE</p><h2>有一个故事，<br />正在等一个更大的舞台？</h2><p>把作品发布到广场，我们会在征集中找到它。</p></div><NuxtLink class="public-primary-cta light" to="/square">去作品广场 <SiteIcon name="arrow-right" :size="16" /></NuxtLink></section>
-  </div>
-</template>
+<template><div class="editorial-page"><header class="editorial-hero"><p class="public-eyebrow">EVENTS & OPEN CALLS</p><h1>带上故事，<br /><em>参加下一次相遇</em></h1><p>征集、展映、工作坊与校园活动。查看实际规则，找到适合自己的创作机会。</p></header><div class="editorial-toolbar"><form @submit.prevent="change({ q: search.trim() })"><label class="site-sr-only" for="activity-search">搜索活动</label><input id="activity-search" v-model="search" type="search" maxlength="200" placeholder="活动名称、地点或关键词" @keydown.enter="($event.isComposing) && $event.preventDefault()" /><button type="submit">搜索</button></form><label>活动级别<select :value="filter.level" @change="change({ level: ($event.target as HTMLSelectElement).value })"><option value="">全部级别</option><option v-for="level in levels" :key="level">{{ level }}</option></select></label><label>时间状态<select :value="filter.phase" @change="change({ phase: ($event.target as HTMLSelectElement).value })"><option value="">全部时间</option><option value="upcoming">即将开始</option><option value="ongoing">进行中</option><option value="ended">已结束</option></select></label><button v-if="filter.q || filter.level || filter.phase" @click="search = ''; change({ q: '', level: '', phase: '' })">清除筛选</button></div><div class="editorial-results-heading"><h2>活动列表</h2><span v-if="activities && !pending">共 {{ filtered.length }} 个活动</span></div><div v-if="error" class="site-error" role="alert"><strong>活动读取失败</strong><p>{{ error.message }}</p><button :disabled="pending" @click="refresh()">重新加载</button></div><div v-else-if="pending" class="editorial-card-grid" role="status" aria-label="正在读取活动"><div v-for="i in 3" :key="i" class="public-work-skeleton" /></div><div v-else-if="visible.length" class="editorial-card-grid"><NuxtLink v-for="activity in visible" :key="activity.id" :to="`/activities/${encodeURIComponent(activity.id)}`" class="editorial-card"><img v-if="activity.coverUrl" v-media-src="activity.coverUrl" alt="" loading="lazy" /><div v-else class="editorial-card-placeholder"><SiteIcon name="calendar" :size="36" /></div><div class="editorial-card-copy"><div class="editorial-kicker"><span>{{ activity.level }}{{ activity.kind ? ' · ' + activity.kind : '' }}</span><span class="event-phase" :class="activityPhase(activity, now)">{{ phaseLabel(activityPhase(activity, now)) }}</span></div><h3>{{ activity.title }}</h3><p>{{ activity.summary }}</p><dl class="event-card-facts"><div><dt>时间</dt><dd>{{ editorialDate(activity.startAt) }} 至 {{ editorialDate(activity.endAt) }}</dd></div><div><dt>地点</dt><dd>{{ activity.location || '待主办方公布' }}</dd></div><div><dt>名额</dt><dd>{{ activity.capacity > 0 ? `${activity.signupCount} / ${activity.capacity} 人占位` : '不限人数' }}</dd></div></dl><span class="editorial-read">查看规则与详情 <SiteIcon name="arrow-right" :size="18" /></span></div></NuxtLink></div><div v-else class="site-empty"><h3>没有匹配的活动</h3><p>可以调整关键词、活动级别或时间状态。</p></div><nav v-if="!error && !pending && pageCount > 1" class="discover-pagination" aria-label="活动分页"><button :disabled="filter.page <= 1" @click="change({ page: filter.page - 1 })">上一页</button><span>{{ filter.page }} / {{ pageCount }}</span><button :disabled="filter.page >= pageCount" @click="change({ page: filter.page + 1 })">下一页</button></nav></div></template>

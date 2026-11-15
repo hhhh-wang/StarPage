@@ -16,7 +16,7 @@ function unauthorized() {
 
 onMounted(async () => {
   window.addEventListener("starpage:org-unauthorized", unauthorized);
-  if (!session.signedIn) await session.hydrate();
+  if (!session.signedIn&&session.loading) await session.hydrate();
 });
 onBeforeUnmount(() => window.removeEventListener("starpage:org-unauthorized", unauthorized));
 </script>

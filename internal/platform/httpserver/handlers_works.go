@@ -38,7 +38,7 @@ func (s *server) getWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	work, err := s.service.GetWork(userID(r), workID)
+	work, err := s.service.GetWorkContext(r.Context(), userID(r), workID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -206,6 +206,7 @@ func (s *server) generateStory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		WorkID:     workID,
 		Capability: ai.CapStory,
 		Prompt:     input.Prompt,
@@ -239,6 +240,7 @@ func (s *server) generateStoryboard(w http.ResponseWriter, r *http.Request) {
 		input.Prompt = "根据当前故事生成分镜"
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		WorkID:     workID,
 		Capability: ai.CapStoryboard,
 		Prompt:     input.Prompt,
@@ -266,6 +268,7 @@ func (s *server) generateCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		WorkID:     workID,
 		Capability: ai.CapCharacter,
 		Prompt:     input.Prompt,
@@ -298,7 +301,7 @@ func (s *server) generateAllPages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.GenerateAllPages(userID(r), workID)
+	result, appErr := s.service.GenerateAllPages(userID(r), workID, requestID(r))
 	if appErr != nil {
 		if result != nil {
 			writeSuccess(w, r, http.StatusAccepted, result)
@@ -345,6 +348,7 @@ func (s *server) generatePageArt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		WorkID:     workID,
 		Capability: ai.CapPageImage,
 		Prompt:     input.Prompt,
@@ -378,6 +382,7 @@ func (s *server) generateNarration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		WorkID:     workID,
 		Capability: ai.CapTTS,
 		Prompt:     input.Text,
@@ -578,7 +583,12 @@ func (s *server) unpublishWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listSeries(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.SeriesList(userID(r)))
+	series, err := s.service.SeriesList(userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, series)
 }
 
 func (s *server) createSeries(w http.ResponseWriter, r *http.Request) {
@@ -593,6 +603,20 @@ func (s *server) createSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSuccess(w, r, http.StatusCreated, series)
+}
+
+func (s *server) getSeries(w http.ResponseWriter, r *http.Request) {
+	seriesID, err := requirePathParam(r, "seriesID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	series, err := s.service.GetSeries(userID(r), seriesID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, series)
 }
 
 func (s *server) patchSeries(w http.ResponseWriter, r *http.Request) {
@@ -636,7 +660,35 @@ func (s *server) reorderSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) myAssignments(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.StudentAssignments(userID(r)))
+	items, err := s.service.StudentAssignmentsContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
+}
+
+func (s *server) studentCourses(w http.ResponseWriter, r *http.Request) {
+	result, err := s.service.StudentCoursesContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
+}
+
+func (s *server) learningCourse(w http.ResponseWriter, r *http.Request) {
+	courseID, err := requirePathParam(r, "courseID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result, err := s.service.LearningCourseContext(r.Context(), userID(r), courseID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) submitAssignment(w http.ResponseWriter, r *http.Request) {
@@ -664,7 +716,7 @@ func (s *server) courseLearningProgress(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	progress, appErr := s.service.CourseProgress(userID(r), courseID)
+	progress, appErr := s.service.CourseProgressContext(r.Context(), userID(r), courseID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -711,7 +763,12 @@ func (s *server) uncompleteCourseLesson(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) characterLibrary(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.CharacterLibrary(userID(r)))
+	characters, err := s.service.CharacterLibrary(userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, characters)
 }
 
 func (s *server) createLibraryCharacter(w http.ResponseWriter, r *http.Request) {
@@ -807,6 +864,27 @@ func (s *server) duplicateLibraryCharacter(w http.ResponseWriter, r *http.Reques
 	writeSuccess(w, r, http.StatusCreated, character)
 }
 
+func (s *server) useLibraryCharacter(w http.ResponseWriter, r *http.Request) {
+	id, err := requirePathParam(r, "characterID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	input, err := decodeJSON[struct {
+		WorkID string `json:"workId"`
+	}](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	character, err := s.service.UseLibraryCharacter(userID(r), id, input.WorkID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, character)
+}
+
 func (s *server) generateLibraryCharacter(w http.ResponseWriter, r *http.Request) {
 	characterID, err := requirePathParam(r, "characterID")
 	if err != nil {
@@ -822,6 +900,7 @@ func (s *server) generateLibraryCharacter(w http.ResponseWriter, r *http.Request
 		return
 	}
 	job, appErr := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
 		Capability: ai.CapCharacter,
 		Prompt:     input.Prompt,
 		Parameters: map[string]any{"characterId": characterID, "style": input.Style, "ratio": "1:1"},

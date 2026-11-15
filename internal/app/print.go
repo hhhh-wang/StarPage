@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,13 +13,14 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 	"github.com/hhhh-wang/starpage/internal/print"
 )
 
 func (s *Service) seedPrintProducts() {
 	products := []print.Product{
 		{ID: "print-soft-a4", Name: "软封精印 · A4", Description: "轻巧耐读的日常精印版本，适合家庭与课堂使用。", Binding: "软封胶装", Size: "A4 · 210×297mm", Paper: "200g 铜版纸", Cover: "300g 哑粉封面", BasePriceCents: 6800, PerPageCents: 180, MinPages: 6, MaxPages: 80, ProductionDays: 5, Enabled: true},
-		{ID: "print-hard-square", Name: "精装方册 · 20×20", Description: "方形精装绘本，适合作为礼物和长期收藏。", Binding: "方形精装", Size: "20×20cm", Paper: "200g 哑粉纸", Cover: "精装硬壳 + 烫金", BasePriceCents: 12800, PerPageCents: 260, MinPages: 6, MaxPages: 100, ProductionDays: 7, Enabled: true},
+		{ID: "print-hard-square", Name: "精装方册 · 20×20", Description: "方形精装星页，适合作为礼物和长期收藏。", Binding: "方形精装", Size: "20×20cm", Paper: "200g 哑粉纸", Cover: "精装硬壳 + 烫金", BasePriceCents: 12800, PerPageCents: 260, MinPages: 6, MaxPages: 100, ProductionDays: 7, Enabled: true},
 		{ID: "print-hard-a4", Name: "典藏精装 · A4", Description: "大幅面精装作品集，适合机构展陈与纪念收藏。", Binding: "A4 精装", Size: "A4 · 210×297mm", Paper: "200g 高阶映画纸", Cover: "硬壳精装 + 护封", BasePriceCents: 15800, PerPageCents: 300, MinPages: 6, MaxPages: 120, ProductionDays: 8, Enabled: true},
 	}
 	for _, product := range products {
@@ -35,7 +38,12 @@ func (s *Service) PrintProducts() []print.Product {
 			result = append(result, copyValue(*product))
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].BasePriceCents < result[j].BasePriceCents })
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].BasePriceCents == result[j].BasePriceCents {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].BasePriceCents < result[j].BasePriceCents
+	})
 	return result
 }
 
@@ -52,6 +60,9 @@ func (s *Service) Addresses(userID string) []print.Address {
 		if result[i].IsDefault != result[j].IsDefault {
 			return result[i].IsDefault
 		}
+		if result[i].UpdatedAt.Equal(result[j].UpdatedAt) {
+			return result[i].ID < result[j].ID
+		}
 		return result[i].UpdatedAt.After(result[j].UpdatedAt)
 	})
 	return result
@@ -67,7 +78,23 @@ func (s *Service) CreateAddress(userID string, input print.AddressInput) (*print
 	if _, appErr := s.currentUserLocked(userID); appErr != nil {
 		return nil, appErr
 	}
-	now := time.Now().UTC()
+	var existing *print.Address
+	for _, value := range s.addresses {
+		if value.UserID == userID && print.SameAddressDetails(*value, *address) && (existing == nil || value.ID < existing.ID) {
+			existing = value
+		}
+	}
+	if existing != nil {
+		if address.IsDefault && !existing.IsDefault {
+			s.clearDefaultAddressLocked(userID)
+			existing.IsDefault = true
+			existing.UpdatedAt = timestamp.Next(time.Now(), existing.UpdatedAt)
+			s.markDirtyLocked()
+		}
+		result := copyValue(*existing)
+		return &result, nil
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	address.ID = idgen.New("adr")
 	address.UserID = userID
 	address.CreatedAt = now
@@ -78,6 +105,7 @@ func (s *Service) CreateAddress(userID string, input print.AddressInput) (*print
 		address.IsDefault = true
 	}
 	s.addresses[address.ID] = address
+	s.markDirtyLocked()
 	result := copyValue(*address)
 	return &result, nil
 }
@@ -89,6 +117,9 @@ func (s *Service) UpdateAddress(userID, addressID string, input print.AddressInp
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, appErr := s.currentUserLocked(userID); appErr != nil {
+		return nil, appErr
+	}
 	address := s.addresses[addressID]
 	if address == nil || address.UserID != userID {
 		return nil, apperr.NotFound("收货地址不存在")
@@ -104,7 +135,8 @@ func (s *Service) UpdateAddress(userID, addressID string, input print.AddressInp
 	address.Detail = updated.Detail
 	address.PostalCode = updated.PostalCode
 	address.IsDefault = updated.IsDefault
-	address.UpdatedAt = time.Now().UTC()
+	address.UpdatedAt = timestamp.Next(time.Now(), address.UpdatedAt)
+	s.markDirtyLocked()
 	result := copyValue(*address)
 	return &result, nil
 }
@@ -112,11 +144,27 @@ func (s *Service) UpdateAddress(userID, addressID string, input print.AddressInp
 func (s *Service) DeleteAddress(userID, addressID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, appErr := s.currentUserLocked(userID); appErr != nil {
+		return appErr
+	}
 	address := s.addresses[addressID]
 	if address == nil || address.UserID != userID {
 		return apperr.NotFound("收货地址不存在")
 	}
 	delete(s.addresses, addressID)
+	if address.IsDefault {
+		var next *print.Address
+		for _, value := range s.addresses {
+			if value.UserID == userID && (next == nil || value.UpdatedAt.After(next.UpdatedAt) || value.UpdatedAt.Equal(next.UpdatedAt) && value.ID < next.ID) {
+				next = value
+			}
+		}
+		if next != nil {
+			next.IsDefault = true
+			next.UpdatedAt = timestamp.Next(time.Now(), next.UpdatedAt)
+		}
+	}
+	s.markDirtyLocked()
 	return nil
 }
 
@@ -134,18 +182,33 @@ func (s *Service) PrintQuote(userID, workID string, input print.QuoteInput) (*pr
 }
 
 func (s *Service) CreatePrintOrder(userID string, input print.CreateOrderInput) (*print.Order, error) {
+	input, err := print.NormalizeOrderInput(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, appErr := s.currentUserLocked(userID)
 	if appErr != nil {
 		return nil, appErr
 	}
+	if input.RequestKey != "" {
+		for _, existing := range s.printOrders {
+			if existing.UserID == userID && existing.RequestKey == input.RequestKey {
+				if !print.MatchesOrderInput(*existing, input) {
+					return nil, apperr.Conflict("同一实体书请求标识已用于不同订单参数")
+				}
+				result := copyValue(*existing)
+				return &result, nil
+			}
+		}
+	}
 	work, appErr := s.currentWorkLocked(userID, input.WorkID)
 	if appErr != nil {
 		return nil, appErr
 	}
 	if work.Type != content.WorkTypeBook {
-		return nil, apperr.BadRequest("当前仅支持绘本制作实体书")
+		return nil, apperr.BadRequest("当前仅支持星页制作实体书")
 	}
 	address := s.addresses[input.AddressID]
 	if address == nil || address.UserID != userID {
@@ -159,7 +222,7 @@ func (s *Service) CreatePrintOrder(userID string, input print.CreateOrderInput) 
 	if publication == nil {
 		return nil, apperr.BadRequest("请先发布并通过审核后再购买实体书")
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	billingOrder := &billing.Order{
 		ID:            idgen.New("ord"),
 		UserID:        userID,
@@ -172,10 +235,15 @@ func (s *Service) CreatePrintOrder(userID string, input print.CreateOrderInput) 
 		PaymentMethod: "wechat",
 		CreatedAt:     now,
 	}
+	if input.RequestKey != "" {
+		digest := sha256.Sum256([]byte(userID + ":" + input.RequestKey))
+		billingOrder.IdempotencyKey = "print-" + hex.EncodeToString(digest[:])
+	}
 	s.orders[billingOrder.ID] = billingOrder
 	order := &print.Order{
 		ID:             idgen.New("prt"),
 		BillingOrderID: billingOrder.ID,
+		RequestKey:     input.RequestKey,
 		UserID:         userID,
 		WorkID:         input.WorkID,
 		PublicationID:  publication.ID,
@@ -197,6 +265,7 @@ func (s *Service) CreatePrintOrder(userID string, input print.CreateOrderInput) 
 	s.printOrders[order.ID] = order
 	s.addNotificationLocked(userID, "billing", "实体书订单已创建", "完成支付后进入生产队列。订单金额 ¥"+formatCents(quote.TotalCents)+"。", "/billing")
 	s.auditLocked(identity.Actor{UserID: userID, DisplayName: user.Nickname}, "print.order.create", "print_order", order.ID, "创建实体书订单")
+	s.markDirtyLocked()
 	result := copyValue(*order)
 	return &result, nil
 }
@@ -210,13 +279,21 @@ func (s *Service) PrintOrders(userID string) []print.Order {
 			result = append(result, copyValue(*order))
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
 	return result
 }
 
 func (s *Service) GetPrintOrder(userID, orderID string) (*print.Order, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if _, appErr := s.currentUserLocked(userID); appErr != nil {
+		return nil, appErr
+	}
 	order := s.printOrders[orderID]
 	if order == nil || order.UserID != userID {
 		return nil, apperr.NotFound("实体书订单不存在")
@@ -228,18 +305,23 @@ func (s *Service) GetPrintOrder(userID, orderID string) (*print.Order, error) {
 func (s *Service) CancelPrintOrder(userID, orderID string) (*print.Order, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, appErr := s.currentUserLocked(userID); appErr != nil {
+		return nil, appErr
+	}
 	order := s.printOrders[orderID]
 	if order == nil || order.UserID != userID {
 		return nil, apperr.NotFound("实体书订单不存在")
 	}
-	if order.Status != "pending_payment" {
-		return nil, apperr.Conflict("当前订单已进入后续流程，不能取消")
+	payment := s.orders[order.BillingOrderID]
+	unsettled := s.printPaymentMatchesLocked(order) && (payment.Status == billing.OrderPending || payment.Status == billing.OrderClosed)
+	next, changed, err := print.PrepareCancel(*order, unsettled, time.Now())
+	if err != nil {
+		return nil, apperr.Conflict(err.Error())
 	}
-	now := time.Now().UTC()
-	order.Status = "canceled"
-	order.UpdatedAt = now
-	if billingOrder := s.orders[order.BillingOrderID]; billingOrder != nil && billingOrder.Status == billing.OrderPending {
-		billingOrder.Status = billing.OrderClosed
+	if changed {
+		*order = next
+		payment.Status = billing.OrderClosed
+		s.markDirtyLocked()
 	}
 	result := copyValue(*order)
 	return &result, nil
@@ -268,26 +350,36 @@ func (s *Service) AdminPrintOrders(status string) []print.Order {
 		}
 		result = append(result, copyValue(*order))
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
 	return result
 }
 
 func (s *Service) StartPrintProduction(actor identity.Actor, orderID string) (*print.Order, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
 	order := s.printOrders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("实体书订单不存在")
 	}
-	if order.Status != "paid" {
-		return nil, apperr.Conflict("仅已支付订单可以进入生产")
+	next, changed, err := print.PrepareProduction(*order, s.printPaymentSettledLocked(order), time.Now())
+	if err != nil {
+		return nil, apperr.Conflict(err.Error())
 	}
-	now := time.Now().UTC()
-	order.Status = "production"
-	order.ProductionAt = &now
-	order.UpdatedAt = now
-	s.addNotificationLocked(order.UserID, "billing", "实体书开始生产", "《"+order.Title+"》已进入印刷与装订流程。", "/billing")
-	s.auditLocked(actor, "admin.print.production", "print_order", order.ID, "实体书进入生产")
+	if changed {
+		*order = next
+		s.addNotificationLocked(order.UserID, "billing", "实体书开始生产", "《"+order.Title+"》已进入印刷与装订流程。", "/billing")
+		s.auditLocked(actor, "admin.print.production", "print_order", order.ID, "实体书进入生产")
+		s.markDirtyLocked()
+	}
 	result := copyValue(*order)
 	return &result, nil
 }
@@ -305,21 +397,27 @@ func (s *Service) ShipPrintOrder(actor identity.Actor, orderID string, input Pri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
+	if len([]rune(trackingCompany)) > 40 || len([]rune(trackingNo)) > 60 {
+		return nil, apperr.BadRequest("物流公司最多 40 字、运单号最多 60 字")
+	}
 	order := s.printOrders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("实体书订单不存在")
 	}
-	if order.Status != "production" {
-		return nil, apperr.Conflict("仅生产中订单可以发货")
+	next, changed, err := print.PrepareShipment(*order, trackingCompany, trackingNo, s.printPaymentSettledLocked(order), time.Now())
+	if err != nil {
+		return nil, apperr.Conflict(err.Error())
 	}
-	now := time.Now().UTC()
-	order.Status = "shipped"
-	order.TrackingCompany = truncateRunes(trackingCompany, 40)
-	order.TrackingNo = truncateRunes(trackingNo, 60)
-	order.ShippedAt = &now
-	order.UpdatedAt = now
-	s.addNotificationLocked(order.UserID, "billing", "实体书已发货", order.TrackingCompany+" "+order.TrackingNo+"，请留意物流信息。", "/billing")
-	s.auditLocked(actor, "admin.print.ship", "print_order", order.ID, "实体书发货："+order.TrackingCompany+" "+order.TrackingNo)
+	if changed {
+		*order = next
+		s.addNotificationLocked(order.UserID, "billing", "实体书已发货", order.TrackingCompany+" "+order.TrackingNo+"，请留意物流信息。", "/billing")
+		s.auditLocked(actor, "admin.print.ship", "print_order", order.ID, "实体书发货："+order.TrackingCompany+" "+order.TrackingNo)
+		s.markDirtyLocked()
+	}
 	result := copyValue(*order)
 	return &result, nil
 }
@@ -327,18 +425,23 @@ func (s *Service) ShipPrintOrder(actor identity.Actor, orderID string, input Pri
 func (s *Service) CompletePrintOrder(actor identity.Actor, orderID string) (*print.Order, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
 	order := s.printOrders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("实体书订单不存在")
 	}
-	if order.Status != "shipped" {
-		return nil, apperr.Conflict("仅已发货订单可以完成")
+	next, changed, err := print.PrepareCompletion(*order, s.printPaymentSettledLocked(order), time.Now())
+	if err != nil {
+		return nil, apperr.Conflict(err.Error())
 	}
-	now := time.Now().UTC()
-	order.Status = "completed"
-	order.CompletedAt = &now
-	order.UpdatedAt = now
-	s.auditLocked(actor, "admin.print.complete", "print_order", order.ID, "实体书订单完成")
+	if changed {
+		*order = next
+		s.auditLocked(actor, "admin.print.complete", "print_order", order.ID, "实体书订单完成")
+		s.markDirtyLocked()
+	}
 	result := copyValue(*order)
 	return &result, nil
 }
@@ -350,68 +453,32 @@ func (s *Service) printQuoteLocked(workID, productID string, copies int) (*print
 	}
 	work := s.works[workID]
 	if work == nil || work.Type != content.WorkTypeBook || work.Status != content.StatusPublished {
-		return nil, apperr.BadRequest("仅已发布绘本可以制作实体书")
+		return nil, apperr.BadRequest("仅已发布星页可以制作实体书")
 	}
 	publication := s.latestPublishedLocked(workID)
 	if publication == nil || len(publication.Pages) == 0 {
 		return nil, apperr.BadRequest("作品尚未生成可印刷发布快照")
 	}
-	pageCount := len(publication.Pages)
-	if pageCount < product.MinPages || pageCount > product.MaxPages {
-		return nil, apperr.BadRequest(fmt.Sprintf("该规格支持 %d-%d 页，当前作品为 %d 页", product.MinPages, product.MaxPages, pageCount))
+	quote, err := print.BuildQuote(workID, publication.Title, len(publication.Pages), *product, copies, time.Now())
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if copies <= 0 {
-		copies = 1
-	}
-	if copies > 10 {
-		return nil, apperr.BadRequest("单笔订单最多 10 本")
-	}
-	unitPrice := product.BasePriceCents + int64(pageCount)*product.PerPageCents
-	subtotal := unitPrice * int64(copies)
-	shipping := int64(800) + int64(maxInt(copies-1, 0))*200
-	return &print.Quote{
-		WorkID:          workID,
-		ProductID:       product.ID,
-		Title:           publication.Title,
-		PageCount:       pageCount,
-		Copies:          copies,
-		UnitPriceCents:  unitPrice,
-		SubtotalCents:   subtotal,
-		ShippingCents:   shipping,
-		TotalCents:      subtotal + shipping,
-		Currency:        "CNY",
-		EstimatedShipAt: time.Now().UTC().AddDate(0, 0, product.ProductionDays+2),
-		Product:         copyValue(*product),
-	}, nil
+	return quote, nil
 }
 
 func validatePrintAddress(input print.AddressInput) (*print.Address, error) {
-	recipient := strings.TrimSpace(input.Recipient)
-	phone := strings.TrimSpace(input.Phone)
-	province := strings.TrimSpace(input.Province)
-	city := strings.TrimSpace(input.City)
-	district := strings.TrimSpace(input.District)
-	detail := strings.TrimSpace(input.Detail)
-	if recipient == "" || len([]rune(recipient)) > 30 {
-		return nil, apperr.BadRequest("请填写收货人姓名")
+	address, err := print.PrepareAddress(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if !validPhone(phone) {
-		return nil, apperr.BadRequest("请填写有效的收货手机号")
-	}
-	if province == "" || city == "" || district == "" || detail == "" {
-		return nil, apperr.BadRequest("请完整填写省、市、区和详细地址")
-	}
-	return &print.Address{
-		Recipient: recipient, Phone: phone, Province: province, City: city,
-		District: district, Detail: truncateRunes(detail, 160),
-		PostalCode: strings.TrimSpace(input.PostalCode), IsDefault: input.IsDefault,
-	}, nil
+	return address, nil
 }
 
 func (s *Service) clearDefaultAddressLocked(userID string) {
 	for _, address := range s.addresses {
-		if address.UserID == userID {
+		if address.UserID == userID && address.IsDefault {
 			address.IsDefault = false
+			address.UpdatedAt = timestamp.Next(time.Now(), address.UpdatedAt)
 		}
 	}
 }
@@ -423,6 +490,15 @@ func (s *Service) hasAddressLocked(userID string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) printPaymentMatchesLocked(order *print.Order) bool {
+	payment := s.orders[order.BillingOrderID]
+	return payment != nil && payment.UserID == order.UserID && payment.Kind == "physical_book" && payment.ProductID == order.ProductID && payment.AmountCents == order.AmountCents
+}
+
+func (s *Service) printPaymentSettledLocked(order *print.Order) bool {
+	return s.printPaymentMatchesLocked(order) && s.orders[order.BillingOrderID].Status == billing.OrderPaid
 }
 
 func formatCents(value int64) string {

@@ -33,6 +33,11 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 	}
 
 	s.mu.RLock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		s.mu.RUnlock()
+		return nil, permissionErr
+	}
 	feedbacks := make([]cms.Feedback, 0, len(s.feedbacks))
 	for _, feedback := range s.feedbacks {
 		if status != "" && feedback.Status != status {
@@ -51,6 +56,7 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 
 	buffer := bytes.NewBuffer(nil)
 	archive := zip.NewWriter(buffer)
+	defer archive.Close()
 	manifestRows := make([][]string, 0, len(feedbacks)+1)
 	manifestRows = append(manifestRows, []string{"feedbackId", "userId", "userName", "status", "contact", "createdAt", "content", "attachmentCount"})
 	attachmentCount := 0
@@ -59,12 +65,15 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 		attached := 0
 		for index, imageURL := range feedback.Images {
 			asset, ok := assets[strings.TrimSpace(imageURL)]
-			if !ok || asset.OwnerID != feedback.UserID || asset.Status == "rejected" || asset.Status == "deleted" || asset.StorageKey == "" || asset.Size > 20*1024*1024 {
+			if !ok || asset.OwnerID != feedback.UserID || asset.Status == "rejected" || asset.Status == "deleted" || asset.StorageKey == "" || asset.Size < 0 || asset.Size > 20*1024*1024 {
 				continue
 			}
 			body, err := s.readStorageKey(asset.StorageKey)
 			if err != nil {
-				continue
+				return nil, apperr.Internal("读取反馈附件失败，请稍后重试")
+			}
+			if len(body) > 20*1024*1024 || asset.Size > 0 && int64(len(body)) != asset.Size {
+				return nil, apperr.Internal("反馈附件大小不完整，请检查素材后重试")
 			}
 			name := fmt.Sprintf("%s/attachments/%02d-%s", folder, index+1, safeArchiveName(asset.Name))
 			entry, err := archive.Create(name)
@@ -89,6 +98,12 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 			feedback.ID, feedback.UserName, feedback.UserID, feedback.Status,
 			feedback.Contact, feedback.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), attached, feedback.Content,
 		)
+		if len(feedback.Replies) == 0 && feedback.Reply != "" {
+			details += "\nReply: " + feedback.Reply + "\n"
+		}
+		for _, reply := range feedback.Replies {
+			details += fmt.Sprintf("\nReply (%s, %s):\n%s\n", reply.CreatedAt.Format("2006-01-02T15:04:05Z07:00"), reply.ActorName, reply.Body)
+		}
 		if _, err := textEntry.Write([]byte(details)); err != nil {
 			_ = archive.Close()
 			return nil, apperr.Internal("写入反馈说明失败")
@@ -104,6 +119,11 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 		_ = archive.Close()
 		return nil, apperr.Internal("创建反馈索引失败")
 	}
+	for _, row := range manifestRows[1:] {
+		for i := range row {
+			row[i] = csvLiteral(row[i])
+		}
+	}
 	writer := csv.NewWriter(manifest)
 	if err := writer.WriteAll(manifestRows); err != nil {
 		_ = archive.Close()
@@ -114,8 +134,14 @@ func (s *Service) ExportFeedbackArchive(actor identity.Actor, status string) (*F
 	}
 
 	s.mu.Lock()
+	actor, permissionErr = s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		s.mu.Unlock()
+		return nil, permissionErr
+	}
 	s.auditLocked(actor, "admin.feedback.archive", "feedback", firstNonEmpty(status, "all"),
 		fmt.Sprintf("归档反馈 %d 条、附件 %d 个", len(feedbacks), attachmentCount))
+	s.markDirtyLocked()
 	s.mu.Unlock()
 	filename := "starpage-feedback-attachments.zip"
 	if status != "" {

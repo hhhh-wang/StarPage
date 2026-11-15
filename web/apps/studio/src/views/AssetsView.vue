@@ -1,41 +1,32 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
-import { api } from "../lib/api";
-import { useToastStore } from "../stores/toast";
+import AssetPreview from "../components/AssetPreview.vue";
+import { useMediaLibrary, MEDIA_UPLOAD_ACCEPT, mediaSize as sizeLabel, mediaStatus as statusLabel, mediaDate as date, mediaAvailable } from "../lib/media-library";
 import type { Asset } from "../types";
 
-const toast = useToastStore();
-const assets = ref<Asset[]>([]);
-const loading = ref(true);
-const uploading = ref(false);
-const favoriting = ref("");
+const { assets, loading, loadError, actionError, uncertain, uploading, mutationID, downloadingID, busy, load, upload, remove: removeAsset, favorite: toggleFavorite, download, copyURL } = useMediaLibrary();
+const search = ref("");
+const status = ref("all");
+const preview = ref<Asset | null>(null);
 const filter = ref<"all" | "image" | "audio" | "video" | "file">("all");
 const fileInput = ref<HTMLInputElement | null>(null);
 
-const filtered = computed(() =>
-  filter.value === "all" ? assets.value : assets.value.filter((asset) => asset.kind === filter.value),
-);
+const filtered = computed(() => assets.value.filter((asset) =>
+  (filter.value === "all" || asset.kind === filter.value) &&
+  (status.value === "all" || asset.status === status.value) &&
+  `${asset.name} ${asset.mimeType}`.toLowerCase().includes(search.value.trim().toLowerCase()),
+));
+const hasFilters = computed(() => filter.value !== "all" || status.value !== "all" || Boolean(search.value.trim()));
 const totals = computed(() => ({
   count: assets.value.length,
   bytes: assets.value.reduce((sum, asset) => sum + asset.size, 0),
   pending: assets.value.filter((asset) => asset.status === "pending").length,
 }));
 
-async function load() {
-  loading.value = true;
-  try {
-    assets.value = await api.get<Asset[]>("/api/v1/media/assets");
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
-}
-
 function pickFile() {
+  if (busy.value || uncertain.value) return;
   fileInput.value?.click();
 }
 
@@ -43,126 +34,73 @@ async function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file) return;
-  if (file.size > 10 * 1024 * 1024) {
-    toast.error("单个文件不能超过 10MB");
-    return;
-  }
-  uploading.value = true;
-  try {
-    await api.upload<Asset>("/api/v1/media/uploads", file);
-    toast.success("素材已上传，审核通过后可用于公开作品");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    uploading.value = false;
-  }
+  if (file) await upload(file);
 }
 
-async function removeAsset(asset: Asset) {
-  if (!window.confirm(`确认删除「${asset.name}」？被作品引用的素材无法删除。`)) return;
-  try {
-    await api.delete(`/api/v1/media/assets/${asset.id}`);
-    toast.success("素材已删除");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function copyURL(asset: Asset) {
-  try {
-    await navigator.clipboard.writeText(asset.url);
-    toast.success("素材地址已复制");
-  } catch {
-    toast.error("复制失败，请手动选择地址");
-  }
-}
-
-async function toggleFavorite(asset: Asset) {
-  if (!["image", "video"].includes(asset.kind) || favoriting.value) return;
-  favoriting.value = asset.id;
-  try {
-    const result = await api.post<{ active: boolean }>(`/api/v1/media/assets/${asset.id}/favorite`);
-    asset.favorited = result.active;
-    toast.success(result.active ? "已加入素材收藏" : "已取消素材收藏");
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    favoriting.value = "";
-  }
-}
-
-function sizeLabel(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function statusLabel(status: string) {
-  return { pending: "审核中", ready: "可用", rejected: "未通过" }[status] || status;
-}
-
-function date(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
+function clearFilters() { search.value = ""; status.value = "all"; filter.value = "all"; }
 
 onMounted(load);
 </script>
 
 <template>
-  <div class="assets-view">
+  <div class="assets-view media-library">
     <div class="page-heading">
-      <div><p class="eyebrow">MEDIA LIBRARY</p><h2>素材库</h2><p>上传的图片、音频与文件都在这里；被作品引用的素材不会被误删。</p></div>
+      <div><p class="eyebrow">创作资源</p><h2>素材库</h2><p>查找和预览上传的文件，将素材用于下一次创作。</p></div>
       <div class="heading-actions">
-        <button class="secondary-button" :disabled="loading" @click="load"><AppIcon name="refresh" :size="16" /> 刷新</button>
-        <button class="primary-button" :disabled="uploading" @click="pickFile"><AppIcon name="upload" :size="16" /> {{ uploading ? "上传中…" : "上传素材" }}</button>
-        <input ref="fileInput" type="file" hidden accept="image/*,audio/*,video/*,.pdf,.txt,.md" @change="onFileChange" />
+        <RouterLink class="secondary-button" to="/favorites"><AppIcon name="bookmark" :size="16" /> 我的收藏</RouterLink>
+        <button class="secondary-button" :disabled="loading || busy" @click="load"><AppIcon name="refresh" :size="16" /> 刷新</button>
+        <button class="primary-button" :disabled="busy || uncertain" @click="pickFile"><AppIcon name="upload" :size="16" /> {{ uploading ? "上传中…" : "上传素材" }}</button>
+        <input ref="fileInput" type="file" hidden :accept="MEDIA_UPLOAD_ACCEPT" @change="onFileChange" />
       </div>
     </div>
 
     <div class="asset-stats">
-      <article><span>素材总数</span><strong>{{ totals.count }}</strong><small>全部类型</small></article>
-      <article><span>占用空间</span><strong>{{ sizeLabel(totals.bytes) }}</strong><small>单文件上限 10MB</small></article>
-      <article><span>待审核</span><strong>{{ totals.pending }}</strong><small>通过后可用于公开作品</small></article>
+      <article><span>素材总数</span><strong>{{ loading || loadError ? '—' : totals.count }}</strong><small>当前账号全部类型</small></article>
+      <article><span>素材文件大小</span><strong>{{ loading || loadError ? '—' : sizeLabel(totals.bytes) }}</strong><small>上传单文件不超过 10 MB</small></article>
+      <article><span>待审核</span><strong>{{ loading || loadError ? '—' : totals.pending }}</strong><small>通过后可用于公开作品</small></article>
     </div>
 
-    <div class="works-toolbar">
-      <div class="works-type-tabs">
-        <button v-for="tab in [{ key: 'all', label: '全部' }, { key: 'image', label: '图片' }, { key: 'audio', label: '音频' }, { key: 'video', label: '视频' }, { key: 'file', label: '文件' }]" :key="tab.key" :class="{ active: filter === tab.key }" @click="filter = tab.key as typeof filter">{{ tab.label }}</button>
+    <div class="works-toolbar media-toolbar">
+      <div class="works-type-tabs" role="group" aria-label="素材类型">
+        <button v-for="tab in [{ key: 'all', label: '全部' }, { key: 'image', label: '图片' }, { key: 'audio', label: '音频' }, { key: 'video', label: '视频' }, { key: 'file', label: '文件' }]" :key="tab.key" :aria-pressed="filter === tab.key" :class="{ active: filter === tab.key }" @click="filter = tab.key as typeof filter">{{ tab.label }}</button>
       </div>
+      <div class="media-filter-controls"><label class="search-field"><AppIcon name="search" :size="18" /><input v-model="search" type="search" aria-label="搜索素材名称或格式" placeholder="搜索名称或格式" /></label><select v-model="status" aria-label="素材审核状态"><option value="all">全部状态</option><option value="ready">可用</option><option value="pending">审核中</option><option value="rejected">未通过</option></select></div>
     </div>
+    <div class="media-list-meta"><span>{{ loading ? '正在加载素材…' : `${filtered.length} 项匹配` }}</span><button v-if="hasFilters" class="text-button" @click="clearFilters">清除条件</button><small>上传支持图片、MP3/WAV/M4A、PDF/TXT/Markdown</small></div>
+    <div v-if="actionError" class="media-feedback" role="alert"><span>{{ actionError }}</span><button v-if="uncertain" class="secondary-button" :disabled="loading || busy" @click="load">查询最新列表</button><button v-else class="icon-button" aria-label="关闭提示" @click="actionError = ''"><AppIcon name="close" :size="16" /></button></div>
+    <div v-if="loadError" class="media-feedback" role="alert"><span>{{ loadError }}{{ assets.length ? '，下方保留上次加载的数据。' : '' }}</span><button class="secondary-button" :disabled="loading || busy" @click="load">重新加载</button></div>
 
-    <div v-if="loading" class="asset-grid"><div v-for="i in 8" :key="i" class="asset-card skeleton-card"><div class="skeleton" /></div></div>
+    <div v-if="loading" class="asset-grid" aria-busy="true"><div v-for="i in 8" :key="i" class="asset-card skeleton-card"><div class="skeleton" /></div></div>
     <div v-else-if="filtered.length" class="asset-grid">
       <article v-for="asset in filtered" :key="asset.id" class="asset-card">
-        <div class="asset-preview">
-          <img v-if="asset.kind === 'image'" :src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
+        <button class="asset-preview asset-preview-button" :aria-label="`预览 ${asset.name}`" :disabled="!mediaAvailable(asset)" @click="preview = asset">
+          <img v-if="asset.kind === 'image' && mediaAvailable(asset)" v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
           <span v-else class="asset-glyph"><AppIcon :name="asset.kind === 'audio' ? 'mic' : asset.kind === 'video' ? 'video' : 'file'" :size="26" /></span>
           <span class="badge" :class="asset.status">{{ statusLabel(asset.status) }}</span>
-        </div>
+        </button>
         <div class="asset-body">
           <strong :title="asset.name">{{ asset.name }}</strong>
-          <small>{{ asset.mimeType }} · {{ sizeLabel(asset.size) }}<template v-if="asset.width"> · {{ asset.width }}×{{ asset.height }}</template></small>
-          <small>{{ date(asset.createdAt) }}</small>
+          <small>{{ sizeLabel(asset.size) }}<template v-if="asset.width"> · {{ asset.width }}×{{ asset.height }}</template></small>
+          <small>上传于 {{ date(asset.createdAt) }}</small>
           <div class="asset-actions">
-            <button v-if="asset.kind === 'image' || asset.kind === 'video'" class="icon-button mini favorite-action" :class="{ active: asset.favorited }" :title="asset.favorited ? '取消收藏' : '收藏素材'" :disabled="favoriting === asset.id" @click="toggleFavorite(asset)"><AppIcon name="bookmark" :size="14" /></button>
-            <button class="icon-button mini" title="复制地址" @click="copyURL(asset)"><AppIcon name="link" :size="14" /></button>
-            <button class="icon-button mini danger" title="删除" @click="removeAsset(asset)"><AppIcon name="trash" :size="14" /></button>
+            <button class="media-action" :disabled="!mediaAvailable(asset)" @click="preview = asset">预览</button>
+            <button v-if="asset.kind === 'image' || asset.kind === 'video'" class="icon-button favorite-action" :class="{ active: asset.favorited }" :aria-label="asset.favorited ? '取消收藏' : '收藏素材'" :aria-pressed="asset.favorited" :disabled="busy || uncertain || !mediaAvailable(asset)" @click="toggleFavorite(asset)"><AppIcon name="bookmark" :size="16" /></button>
+            <button class="icon-button" aria-label="下载原文件" :disabled="Boolean(downloadingID) || !mediaAvailable(asset)" @click="download(asset)"><AppIcon name="download" :size="16" /></button>
+            <button class="icon-button" aria-label="复制素材地址" :disabled="!mediaAvailable(asset)" @click="copyURL(asset)"><AppIcon name="link" :size="16" /></button>
+            <button class="icon-button danger" :aria-label="`删除 ${asset.name}`" :disabled="busy || uncertain" @click="removeAsset(asset)"><AppIcon :name="mutationID === asset.id ? 'refresh' : 'trash'" :size="16" /></button>
           </div>
         </div>
       </article>
     </div>
-    <div v-else class="empty-state">
+    <div v-else-if="!loadError" class="empty-state">
       <span class="empty-orb"><AppIcon name="image" :size="23" /></span>
-      <strong>这里还没有素材</strong>
-      <p>上传图片、音频或文件后，可以在编辑器与工具里复用。</p>
-      <button class="primary-button" @click="pickFile">上传第一个素材</button>
+      <strong>{{ hasFilters ? '没有符合条件的素材' : '这里还没有素材' }}</strong>
+      <p>{{ hasFilters ? '试试其他名称、格式或状态，或清除筛选。' : '上传图片、音频或文档后，可以在编辑器与工具里复用。' }}</p>
+      <button v-if="hasFilters" class="secondary-button" @click="clearFilters">清除筛选</button>
+      <button v-else class="primary-button" :disabled="busy || uncertain" @click="pickFile">上传第一个素材</button>
     </div>
+    <AssetPreview :asset="preview" :downloading="Boolean(downloadingID)" :error="actionError" @close="preview = null" @download="download" />
   </div>
 </template>
 
-<style scoped>
-.favorite-action.active { color: #6b477f; background: #f1e8f7; }
-</style>
+<style scoped src="./media/library.css"></style>

@@ -27,6 +27,7 @@ export type Organization = {
     dailyGenerationLimit: number;
   };
   createdAt: string;
+  updatedAt: string;
 };
 
 export type OrgSession = {
@@ -41,6 +42,18 @@ export type OrgProfile = {
   admin: OrgAdmin;
   organization: Organization;
   permissions: string[];
+};
+
+export type OrgOperation = {
+  requestKey: string;
+  organizationId: string;
+  actorId: string;
+  kind: string;
+  resourceId: string;
+  userId?: string;
+  points?: number;
+  status: 'succeeded';
+  createdAt: string;
 };
 
 export type User = {
@@ -62,6 +75,7 @@ export type OrgMember = {
   role: string;
   status: string;
   classIds?: string[];
+  title?: string;
   guardianName?: string;
   guardianPhone?: string;
   guardianRelation?: string;
@@ -87,6 +101,7 @@ export type ClassGroup = {
 
 export type Course = {
   id: string;
+  schoolId?: string;
   title: string;
   summary: string;
   coverUrl: string;
@@ -141,6 +156,7 @@ export type OrgExhibition = {
 
 export type Assignment = {
   id: string;
+  organizationId: string;
   classId: string;
   courseId: string;
   title: string;
@@ -216,8 +232,12 @@ export type StudentProgress = {
   lastActive: string;
 };
 
+export type ClassActivity = { classId:string; userId:string; name:string; studentCount:number; activeWeek:number; activeDays:number; workCount:number; completedLessons:number; totalLessons:number; submittedAssignments:number; reviewedAssignments:number; lastActive:string };
+
 export type OrgDashboard = {
   organization: Organization;
+  scope:'organization'|'classes';
+  generatedAt:string;
   teacherCount: number;
   studentCount: number;
   classCount: number;
@@ -228,15 +248,17 @@ export type OrgDashboard = {
   activeWeek: number;
   activeMonth: number;
   completionRate: number;
+  learningStudents:number;
   pointsQuota: number;
   pointsUsed: number;
   recentWorks: Work[];
-  classActivity: StudentProgress[];
+  classActivity: ClassActivity[];
 };
 
 export type QuotaData = {
   organizationId: string;
-  scope?: "organization" | "teacher";
+  scope: "organization" | "teacher";
+  storageQuotaMb: number;
   quotaPoints: number;
   usedPoints: number;
   remaining: number;
@@ -251,6 +273,7 @@ export type QuotaData = {
 
 export type AuditLog = {
   id: string;
+  organizationId?: string;
   actorId: string;
   actorName: string;
   actorType: string;

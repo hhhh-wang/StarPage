@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"math"
@@ -19,6 +20,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
 type AdminLoginInput struct {
@@ -51,8 +53,14 @@ type OrgSession struct {
 }
 
 func (s *Service) resolveOrgPrincipalLocked(subject, organizationID string) (identity.OrgAdmin, *identity.OrgMember, *apperr.Error) {
-	if orgAdmin := s.orgAdmins[subject]; orgAdmin != nil &&
-		orgAdmin.Status == identity.StatusActive && orgAdmin.OrganizationID == organizationID {
+	organization := s.organizations[organizationID]
+	if organization == nil || organization.Status != identity.StatusActive {
+		return identity.OrgAdmin{}, nil, apperr.Unauthorized("机构不可用")
+	}
+	if orgAdmin := s.orgAdmins[subject]; orgAdmin != nil {
+		if orgAdmin.Status != identity.StatusActive || orgAdmin.OrganizationID != organizationID || !identity.OrgRoleCanManage(orgAdmin.Role) {
+			return identity.OrgAdmin{}, nil, apperr.Unauthorized("机构账号不可用")
+		}
 		return copyValue(*orgAdmin), nil, nil
 	}
 	member := s.orgMemberLocked(organizationID, subject)
@@ -60,7 +68,7 @@ func (s *Service) resolveOrgPrincipalLocked(subject, organizationID string) (ide
 		return identity.OrgAdmin{}, nil, apperr.Unauthorized("机构账号不可用")
 	}
 	user := s.users[member.UserID]
-	if user == nil || user.Status != identity.StatusActive || user.OrganizationID != organizationID {
+	if user == nil || user.Status != identity.StatusActive || user.OrganizationID != organizationID || user.Role != identity.RoleTeacher {
 		return identity.OrgAdmin{}, nil, apperr.Unauthorized("机构成员账号不可用")
 	}
 	return s.synthesizeOrgAdminLocked(member, user), member, nil
@@ -74,20 +82,24 @@ func (s *Service) synthesizeOrgAdminLocked(member *identity.OrgMember, user *ide
 	}
 }
 
-type AdminUserRow struct {
-	User         identity.User         `json:"user"`
-	Account      billing.Account       `json:"account"`
-	Subscription *billing.Subscription `json:"subscription,omitempty"`
-	Plan         *billing.Plan         `json:"plan,omitempty"`
-	WorkCount    int                   `json:"workCount"`
-	Published    int                   `json:"publishedWorks"`
-}
+type AdminUserRow = admin.UserDirectoryRow
 
 type AdminUserSessions struct {
 	Sessions []identity.SessionInfo `json:"sessions"`
 }
 
 func (s *Service) AdminUserSessions(userID string) (*AdminUserSessions, error) {
+	if repository := s.identityRepository(); repository != nil {
+		user, err := repository.LoadUser(context.Background(), userID)
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if user == nil {
+			return nil, apperr.NotFound("用户不存在")
+		}
+		items, err := repository.ListUserSessions(context.Background(), userID, "")
+		return &AdminUserSessions{Sessions: items}, identityRepositoryError(err)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.users[userID] == nil {
@@ -96,7 +108,7 @@ func (s *Service) AdminUserSessions(userID string) (*AdminUserSessions, error) {
 	now := time.Now().UTC()
 	result := make([]identity.SessionInfo, 0)
 	for _, record := range s.sessionsByID {
-		if record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
+		if record.PrincipalKind() != identity.PrincipalUser || record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
 			continue
 		}
 		result = append(result, identity.SessionInfo{
@@ -108,9 +120,20 @@ func (s *Service) AdminUserSessions(userID string) (*AdminUserSessions, error) {
 	return &AdminUserSessions{Sessions: result}, nil
 }
 
-func (s *Service) AdminRevokeUserSessions(actor identity.Actor, userID string) (int, error) {
+func (s *Service) AdminRevokeUserSessions(actor identity.Actor, userID, reason string) (int, error) {
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return 0, apperr.Forbidden("当前管理员无用户处置权限")
+	}
+	reason, err := identity.AdministrationReason(reason)
+	if err != nil {
+		return 0, apperr.BadRequest(err.Error())
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "users.write")
+	if permissionErr != nil {
+		return 0, permissionErr
+	}
 	if s.users[userID] == nil {
 		return 0, apperr.NotFound("用户不存在")
 	}
@@ -126,26 +149,13 @@ func (s *Service) AdminRevokeUserSessions(actor identity.Actor, userID string) (
 		count++
 	}
 	s.addNotificationLocked(userID, "system", "登录会话已被管理员退出", "如非本人操作，请及时修改密码并联系客服。", "/profile?tab=sessions")
-	s.auditLocked(actor, "admin.user.sessions.revoke", "user", userID, fmt.Sprintf("强制下线 %d 个会话", count))
+	s.auditLocked(actor, "admin.user.sessions.revoke", "user", userID, fmt.Sprintf("强制下线 %d 个会话：%s", count, reason))
+	s.markDirtyLocked()
 	return count, nil
 }
 
-type AdminAccountInput struct {
-	Username    string `json:"username"`
-	DisplayName string `json:"displayName"`
-	Password    string `json:"password"`
-	Role        string `json:"role"`
-	DataScope   string `json:"dataScope"`
-	TwoFactor   bool   `json:"twoFactor"`
-}
-
-type AdminAccountPatch struct {
-	DisplayName *string `json:"displayName"`
-	Role        *string `json:"role"`
-	DataScope   *string `json:"dataScope"`
-	Status      *string `json:"status"`
-	Password    *string `json:"password"`
-}
+type AdminAccountInput = identity.AdminAccountInput
+type AdminAccountPatch = identity.AdminAccountPatch
 
 type AdminAccountRow struct {
 	Admin identity.Admin `json:"admin"`
@@ -177,6 +187,7 @@ type RefundOrderInput struct {
 }
 
 type PricingUpdateInput struct {
+	ExpectedVersion  *int                            `json:"expectedVersion"`
 	Capability       string                          `json:"capability"`
 	Points           int64                           `json:"points"`
 	MemberPoints     int64                           `json:"memberPoints"`
@@ -193,11 +204,12 @@ type ProviderUpdateInput struct {
 }
 
 type FeatureFlagInput struct {
-	Enabled      bool     `json:"enabled"`
-	Scope        string   `json:"scope"`
-	Rollout      int      `json:"rollout"`
-	TenantIDs    []string `json:"tenantIds"`
-	Environments []string `json:"environments"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	Enabled           bool       `json:"enabled"`
+	Scope             string     `json:"scope"`
+	Rollout           int        `json:"rollout"`
+	TenantIDs         []string   `json:"tenantIds"`
+	Environments      []string   `json:"environments"`
 }
 
 type FeedbackReplyInput struct {
@@ -210,7 +222,28 @@ type InviteReviewInput struct {
 }
 
 func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
-	username := strings.TrimSpace(input.Username)
+	return s.AdminLoginContext(context.Background(), input)
+}
+
+func (s *Service) AdminLoginContext(ctx context.Context, input AdminLoginInput) (*AdminSession, error) {
+	username := strings.ToLower(strings.TrimSpace(input.Username))
+	var principal *identity.LoginPrincipal
+	if repository := s.identityRepository(); repository != nil {
+		var err error
+		principal, err = repository.FindLogin(ctx, identity.PrincipalAdmin, username, "")
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if principal == nil || principal.Admin == nil {
+			s.mu.Lock()
+			s.recordAdminFailureLocked(username, time.Now().UTC())
+			s.mu.Unlock()
+			return nil, apperr.Unauthorized("账号、密码或动态验证码不正确")
+		}
+		if principal.Admin.Status != identity.StatusActive {
+			return nil, apperr.Forbidden("管理员账号已停用")
+		}
+	}
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,6 +253,9 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 	}
 	var adminUser *identity.Admin
 	for _, candidate := range s.admins {
+		if principal != nil && candidate.ID != principal.Admin.ID {
+			continue
+		}
 		if strings.EqualFold(candidate.Username, username) {
 			adminUser = candidate
 			break
@@ -228,6 +264,9 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 	if adminUser == nil {
 		s.recordAdminFailureLocked(username, now)
 		return nil, apperr.Unauthorized("账号、密码或动态验证码不正确")
+	}
+	if principal != nil && (s.adminCredentials[adminUser.ID].Hash != principal.PasswordHash || adminUser.SessionVersion != principal.Admin.SessionVersion || adminUser.Role != principal.Admin.Role || adminUser.TwoFactor != principal.Admin.TwoFactor) {
+		return nil, apperr.New(503, 1506, "管理员状态已改变，请重新读取后登录")
 	}
 	credential, ok := s.adminCredentials[adminUser.ID]
 	if !ok || !identity.VerifyPassword(credential.Hash, input.Password) {
@@ -242,13 +281,9 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 		return nil, apperr.Forbidden("管理员账号已停用")
 	}
 	delete(s.loginFailures, "admin:"+username)
-	token, claims, err := s.adminTokens.Issue(adminUser.ID, "admin", adminUser.Role, "", 90*time.Minute)
+	tokens, err := s.issuePrincipalSessionLocked(identity.PrincipalAdmin, adminUser.ID, adminUser.Role, "", adminUser.SessionVersion, sessionMeta{IP: input.IP})
 	if err != nil {
 		return nil, apperr.Internal("签发管理员会话失败")
-	}
-	refreshToken, _, err := s.adminTokens.Issue(adminUser.ID, "admin-refresh", adminUser.Role, "", 7*24*time.Hour)
-	if err != nil {
-		return nil, apperr.Internal("签发管理员刷新令牌失败")
 	}
 	adminUser.LastLoginAt = &now
 	adminUser.LastLoginIP = input.IP
@@ -260,9 +295,9 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 	resultAdmin := copyValue(*adminUser)
 	resultAdmin.Permissions = identity.AdminPermissions(adminUser.Role)
 	return &AdminSession{
-		AccessToken:  token,
-		RefreshToken: refreshToken,
-		ExpiresAt:    time.Unix(claims.ExpiresAt, 0).UTC(),
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		ExpiresAt:    tokens.ExpiresAt,
 		Admin:        resultAdmin,
 		Permissions:  identity.AdminPermissions(adminUser.Role),
 	}, nil
@@ -271,34 +306,49 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 // RefreshAdminSession rotates an admin refresh token. Revoked JTIs are recorded
 // so a stolen refresh token cannot be replayed after rotation.
 func (s *Service) RefreshAdminSession(refreshToken string) (*AdminSession, error) {
+	return s.RefreshAdminSessionContext(context.Background(), refreshToken)
+}
+
+func (s *Service) RefreshAdminSessionContext(ctx context.Context, refreshToken string) (*AdminSession, error) {
 	claims, err := s.adminTokens.Parse(strings.TrimSpace(refreshToken))
 	if err != nil || claims.Type != "admin-refresh" {
 		return nil, apperr.Unauthorized("管理员刷新令牌无效")
+	}
+	if repository := s.identityRepository(); repository != nil {
+		if _, err := repository.Authorize(ctx, claims); err != nil {
+			return nil, identityRepositoryError(err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, revoked := s.revokedTokens[claims.JTI]; revoked {
 		return nil, apperr.Unauthorized("管理员刷新令牌已失效")
 	}
+	if !s.recordedSessionValidLocked(claims) {
+		return nil, apperr.Unauthorized("管理员刷新会话已失效")
+	}
 	adminUser := s.admins[claims.Subject]
 	if adminUser == nil || adminUser.Status != identity.StatusActive {
 		return nil, apperr.Forbidden("管理员账号不可用")
 	}
+	if claims.SessionVersion != adminUser.SessionVersion {
+		return nil, apperr.Unauthorized("管理员会话已失效，请重新登录")
+	}
 	s.revokedTokens[claims.JTI] = time.Unix(claims.ExpiresAt, 0).UTC()
-	accessToken, accessClaims, err := s.adminTokens.Issue(adminUser.ID, "admin", adminUser.Role, "", 90*time.Minute)
+	meta := sessionMeta{}
+	if record := s.revokeRecordedSessionLocked(claims.JTI); record != nil {
+		meta = sessionMeta{Device: record.Device, IP: record.IP, UserAgent: record.UserAgent}
+	}
+	tokens, err := s.issuePrincipalSessionLocked(identity.PrincipalAdmin, adminUser.ID, adminUser.Role, "", adminUser.SessionVersion, meta)
 	if err != nil {
 		return nil, apperr.Internal("签发管理员会话失败")
-	}
-	nextRefresh, _, err := s.adminTokens.Issue(adminUser.ID, "admin-refresh", adminUser.Role, "", 7*24*time.Hour)
-	if err != nil {
-		return nil, apperr.Internal("签发管理员刷新令牌失败")
 	}
 	resultAdmin := copyValue(*adminUser)
 	resultAdmin.Permissions = identity.AdminPermissions(adminUser.Role)
 	return &AdminSession{
-		AccessToken:  accessToken,
-		RefreshToken: nextRefresh,
-		ExpiresAt:    time.Unix(accessClaims.ExpiresAt, 0).UTC(),
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		ExpiresAt:    tokens.ExpiresAt,
 		Admin:        resultAdmin,
 		Permissions:  identity.AdminPermissions(adminUser.Role),
 	}, nil
@@ -312,11 +362,36 @@ func (s *Service) recordAdminFailureLocked(username string, now time.Time) {
 		failure.Count = 0
 	}
 	s.loginFailures["admin:"+username] = failure
+	s.markDirtyLocked()
 }
 
 func (s *Service) OrgLogin(input OrgLoginInput) (*OrgSession, error) {
+	return s.OrgLoginContext(context.Background(), input)
+}
+
+func (s *Service) OrgLoginContext(ctx context.Context, input OrgLoginInput) (*OrgSession, error) {
 	code := strings.TrimSpace(input.OrganizationCode)
 	username := strings.TrimSpace(input.Username)
+	if len(code) < 2 || len(code) > 20 || username == "" || len(username) > 32 || input.Password == "" || len([]rune(input.Password)) > 128 {
+		return nil, apperr.BadRequest("学校编码、账号或密码格式无效")
+	}
+	var storedPrincipal *identity.LoginPrincipal
+	if repository := s.identityRepository(); repository != nil {
+		var err error
+		storedPrincipal, err = repository.FindLogin(ctx, "org", username, code)
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if storedPrincipal == nil || storedPrincipal.Organization == nil || storedPrincipal.Organization.Status != identity.StatusActive {
+			return nil, apperr.Unauthorized("机构编码或账号信息不正确")
+		}
+		if storedPrincipal.OrgAdmin != nil && (storedPrincipal.OrgAdmin.Status != identity.StatusActive || !identity.OrgRoleCanManage(storedPrincipal.OrgAdmin.Role)) {
+			return nil, apperr.Unauthorized("机构编码或账号信息不正确")
+		}
+		if storedPrincipal.User != nil && (storedPrincipal.User.Status != identity.StatusActive || storedPrincipal.User.DeletedAt != nil || storedPrincipal.User.Role != identity.RoleTeacher || storedPrincipal.Member == nil || storedPrincipal.Member.Status != identity.StatusActive || storedPrincipal.Member.Role != identity.RoleTeacher || storedPrincipal.User.OrganizationID != storedPrincipal.Organization.ID) {
+			return nil, apperr.Unauthorized("机构编码或账号信息不正确")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var organization *identity.Organization
@@ -351,7 +426,7 @@ func (s *Service) OrgLogin(input OrgLoginInput) (*OrgSession, error) {
 				continue
 			}
 			user := s.users[member.UserID]
-			if user != nil && user.Status == identity.StatusActive && strings.EqualFold(user.Phone, username) {
+			if user != nil && user.Status == identity.StatusActive && user.Role == identity.RoleTeacher && user.OrganizationID == organization.ID && strings.EqualFold(user.Phone, username) {
 				teacherMember = member
 				teacherUser = user
 				break
@@ -366,14 +441,33 @@ func (s *Service) OrgLogin(input OrgLoginInput) (*OrgSession, error) {
 		}
 		principal = s.synthesizeOrgAdminLocked(teacherMember, teacherUser)
 	}
+	if principal.Status != identity.StatusActive || len(identity.OrgPermissions(principal.Role)) == 0 || orgAdmin != nil && !identity.OrgRoleCanManage(principal.Role) {
+		return nil, apperr.Unauthorized("机构编码或账号信息不正确")
+	}
+	if storedPrincipal != nil {
+		storedID := ""
+		if storedPrincipal.OrgAdmin != nil {
+			storedID = storedPrincipal.OrgAdmin.ID
+		}
+		if storedPrincipal.User != nil {
+			storedID = storedPrincipal.User.ID
+		}
+		hash := s.orgCredentials[principal.ID].Hash
+		if teacherUser != nil {
+			hash = s.userCredentials[principal.ID].Hash
+		}
+		if storedID != principal.ID || storedPrincipal.Organization.ID != organization.ID || storedPrincipal.PasswordHash != hash {
+			return nil, apperr.New(503, 1506, "机构身份已改变，请重新读取后登录")
+		}
+	}
 	now := time.Now().UTC()
-	token, claims, err := s.orgTokens.Issue(principal.ID, "org", principal.Role, organization.ID, 2*time.Hour)
+	kind := identity.PrincipalOrgAdmin
+	if teacherUser != nil {
+		kind = identity.PrincipalOrgUser
+	}
+	tokens, err := s.issuePrincipalSessionLocked(kind, principal.ID, principal.Role, organization.ID, 0, sessionMeta{})
 	if err != nil {
 		return nil, apperr.Internal("签发机构会话失败")
-	}
-	refreshToken, _, err := s.orgTokens.Issue(principal.ID, "org-refresh", principal.Role, organization.ID, 30*24*time.Hour)
-	if err != nil {
-		return nil, apperr.Internal("签发机构刷新令牌失败")
 	}
 	if orgAdmin != nil {
 		orgAdmin.LastLoginAt = &now
@@ -395,9 +489,9 @@ func (s *Service) OrgLogin(input OrgLoginInput) (*OrgSession, error) {
 		DisplayName:    principal.DisplayName,
 	}, "org.login", "organization", organization.ID, "机构成员登录")
 	return &OrgSession{
-		AccessToken:  token,
-		RefreshToken: refreshToken,
-		ExpiresAt:    time.Unix(claims.ExpiresAt, 0).UTC(),
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		ExpiresAt:    tokens.ExpiresAt,
 		Admin:        principal,
 		Organization: copyValue(*organization),
 	}, nil
@@ -406,14 +500,26 @@ func (s *Service) OrgLogin(input OrgLoginInput) (*OrgSession, error) {
 // RefreshOrgSession rotates an org refresh token; the old JTI is revoked so a
 // stolen token cannot be replayed. Tenant id always comes from the token.
 func (s *Service) RefreshOrgSession(refreshToken string) (*OrgSession, error) {
+	return s.RefreshOrgSessionContext(context.Background(), refreshToken)
+}
+
+func (s *Service) RefreshOrgSessionContext(ctx context.Context, refreshToken string) (*OrgSession, error) {
 	claims, err := s.orgTokens.Parse(strings.TrimSpace(refreshToken))
 	if err != nil || claims.Type != "org-refresh" {
 		return nil, apperr.Unauthorized("机构刷新令牌无效")
+	}
+	if repository := s.identityRepository(); repository != nil {
+		if _, err := repository.Authorize(ctx, claims); err != nil {
+			return nil, identityRepositoryError(err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, revoked := s.revokedTokens[claims.JTI]; revoked {
 		return nil, apperr.Unauthorized("机构刷新令牌已失效")
+	}
+	if !s.recordedSessionValidLocked(claims) {
+		return nil, apperr.Unauthorized("机构刷新会话已失效")
 	}
 	organization := s.organizations[claims.OrganizationID]
 	if organization == nil || organization.Status != identity.StatusActive {
@@ -424,24 +530,33 @@ func (s *Service) RefreshOrgSession(refreshToken string) (*OrgSession, error) {
 		return nil, principalErr
 	}
 	s.revokedTokens[claims.JTI] = time.Unix(claims.ExpiresAt, 0).UTC()
-	accessToken, accessClaims, err := s.orgTokens.Issue(principal.ID, "org", principal.Role, organization.ID, 2*time.Hour)
+	meta := sessionMeta{}
+	if record := s.revokeRecordedSessionLocked(claims.JTI); record != nil {
+		meta = sessionMeta{Device: record.Device, IP: record.IP, UserAgent: record.UserAgent}
+	}
+	kind := identity.PrincipalOrgAdmin
+	if s.orgAdmins[principal.ID] == nil {
+		kind = identity.PrincipalOrgUser
+	}
+	tokens, err := s.issuePrincipalSessionLocked(kind, principal.ID, principal.Role, organization.ID, 0, meta)
 	if err != nil {
 		return nil, apperr.Internal("签发机构会话失败")
 	}
-	nextRefresh, _, err := s.orgTokens.Issue(principal.ID, "org-refresh", principal.Role, organization.ID, 30*24*time.Hour)
-	if err != nil {
-		return nil, apperr.Internal("签发机构刷新令牌失败")
-	}
+	s.markDirtyLocked()
 	return &OrgSession{
-		AccessToken:  accessToken,
-		RefreshToken: nextRefresh,
-		ExpiresAt:    time.Unix(accessClaims.ExpiresAt, 0).UTC(),
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		ExpiresAt:    tokens.ExpiresAt,
 		Admin:        principal,
 		Organization: copyValue(*organization),
 	}, nil
 }
 
 func (s *Service) AdminProfile(adminID string) (*identity.Admin, error) {
+	if repository := s.identityRepository(); repository != nil {
+		admin, err := repository.LoadAdmin(context.Background(), adminID)
+		return admin, identityRepositoryError(err)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	adminUser := s.admins[adminID]
@@ -451,241 +566,6 @@ func (s *Service) AdminProfile(adminID string) (*identity.Admin, error) {
 	result := copyValue(*adminUser)
 	result.Permissions = identity.AdminPermissions(adminUser.Role)
 	return &result, nil
-}
-
-func (s *Service) AdminDashboard() *admin.Dashboard {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	now := time.Now().UTC()
-	dashboard := &admin.Dashboard{}
-	for _, user := range s.users {
-		dashboard.Users++
-		if user.CreatedAt.After(now.Add(-7 * 24 * time.Hour)) {
-			dashboard.NewUsers++
-		}
-	}
-	for _, work := range s.works {
-		if work.DeletedAt != nil {
-			continue
-		}
-		dashboard.Works++
-		if work.Status == content.StatusPublished {
-			dashboard.PublishedWorks++
-		}
-	}
-	jobs := make([]ai.Job, 0, len(s.jobsByID))
-	for _, job := range s.jobsByID {
-		dashboard.Jobs++
-		if job.Status == ai.JobFailed {
-			dashboard.FailedJobs++
-		}
-		jobs = append(jobs, copyValue(*job))
-	}
-	sortJobs(jobs)
-	if len(jobs) > 8 {
-		jobs = jobs[:8]
-	}
-	for _, order := range s.orders {
-		if order.Status == billing.OrderPaid {
-			dashboard.Orders++
-			dashboard.RevenueCents += order.AmountCents
-		}
-	}
-	for _, review := range s.reviews {
-		if review.Status == "pending" {
-			dashboard.PendingReviews++
-		}
-	}
-	for _, report := range s.reports {
-		if report.Status == community.ReportPending || report.Status == community.ReportProcessing {
-			dashboard.OpenReports++
-		}
-	}
-	for _, entry := range s.ledger {
-		if entry.Type == billing.LedgerSettle {
-			dashboard.PointsSpent += entry.Amount
-		}
-	}
-	for day := 6; day >= 0; day-- {
-		date := now.AddDate(0, 0, -day)
-		label := date.Format("01-02")
-		point := admin.TrendPoint{Date: label}
-		for _, user := range s.users {
-			if user.CreatedAt.Format("2006-01-02") == date.Format("2006-01-02") {
-				point.Users++
-			}
-		}
-		for _, work := range s.works {
-			if work.CreatedAt.Format("2006-01-02") == date.Format("2006-01-02") {
-				point.Works++
-			}
-		}
-		for _, job := range s.jobsByID {
-			if job.CreatedAt.Format("2006-01-02") == date.Format("2006-01-02") {
-				point.Jobs++
-			}
-		}
-		for _, order := range s.orders {
-			if order.PaidAt != nil && order.PaidAt.Format("2006-01-02") == date.Format("2006-01-02") {
-				point.Revenue += order.AmountCents
-			}
-		}
-		dashboard.Trend = append(dashboard.Trend, point)
-	}
-	dashboard.RecentJobs = jobs
-	audits := s.audits
-	if len(audits) > 8 {
-		audits = audits[:8]
-	}
-	dashboard.RecentAudits = copyValue(audits)
-	return dashboard
-}
-
-// AdminAnalytics builds event-level retention, funnel and cost reports. When
-// historical event rows are unavailable (legacy snapshots), retention falls
-// back to LastLoginAt so old installations still render a useful signal.
-func (s *Service) AdminAnalytics() *admin.AnalyticsReport {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	now := time.Now().UTC()
-	report := &admin.AnalyticsReport{GeneratedAt: now}
-	eventDays := make(map[string]map[string]bool)
-	activeWeekUsers := map[string]bool{}
-	weekStart := now.AddDate(0, 0, -7)
-	for _, event := range s.userEvents {
-		if eventDays[event.UserID] == nil {
-			eventDays[event.UserID] = map[string]bool{}
-		}
-		eventDays[event.UserID][event.OccurredAt.Format("2006-01-02")] = true
-		if !event.OccurredAt.Before(weekStart) {
-			report.EventCount7d++
-			activeWeekUsers[event.UserID] = true
-		}
-	}
-	report.ActiveUsers7d = int64(len(activeWeekUsers))
-	const cohortDays = 7
-	for offset := cohortDays - 1; offset >= 0; offset-- {
-		day := now.AddDate(0, 0, -offset)
-		start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
-		end := start.AddDate(0, 0, 1)
-		point := admin.CohortPoint{Date: start.Format("2006-01-02")}
-		for _, user := range s.users {
-			if user.CreatedAt.Before(start) || !user.CreatedAt.Before(end) {
-				continue
-			}
-			point.NewUsers++
-			if eventDays[user.ID][start.AddDate(0, 0, 1).Format("2006-01-02")] {
-				point.RetainedD1++
-			}
-			if eventDays[user.ID][start.AddDate(0, 0, 7).Format("2006-01-02")] {
-				point.RetainedD7++
-			}
-			if len(s.userEvents) > 0 {
-				continue
-			}
-			if user.LastLoginAt == nil {
-				continue
-			}
-			if !user.LastLoginAt.Before(start.AddDate(0, 0, 1)) {
-				point.RetainedD1++
-			}
-			if !user.LastLoginAt.Before(start.AddDate(0, 0, 7)) {
-				point.RetainedD7++
-			}
-		}
-		if point.NewUsers > 0 {
-			point.RetentionD1 = roundPercent(float64(point.RetainedD1) / float64(point.NewUsers) * 100)
-			point.RetentionD7 = roundPercent(float64(point.RetainedD7) / float64(point.NewUsers) * 100)
-		}
-		report.Cohorts = append(report.Cohorts, point)
-	}
-
-	funnel := &report.Funnel
-	workOwners := make(map[string]bool)
-	publishedOwners := make(map[string]bool)
-	for _, work := range s.works {
-		if work.DeletedAt != nil {
-			continue
-		}
-		workOwners[work.OwnerID] = true
-		if work.Status == content.StatusPublished {
-			publishedOwners[work.OwnerID] = true
-		}
-	}
-	jobOwners := make(map[string]bool)
-	paidOwners := make(map[string]bool)
-	for _, job := range s.jobsByID {
-		jobOwners[job.OwnerID] = true
-	}
-	for _, order := range s.orders {
-		if order.Status == billing.OrderPaid {
-			paidOwners[order.UserID] = true
-		}
-	}
-	funnel.Registered = int64(len(s.users))
-	funnel.CreatedWork = int64(len(workOwners))
-	funnel.Generated = int64(len(jobOwners))
-	funnel.Published = int64(len(publishedOwners))
-	funnel.Paid = int64(len(paidOwners))
-	if funnel.Registered > 0 {
-		funnel.WorkRate = roundPercent(float64(funnel.CreatedWork) / float64(funnel.Registered) * 100)
-		funnel.GenerateRate = roundPercent(float64(funnel.Generated) / float64(funnel.Registered) * 100)
-		funnel.PublishRate = roundPercent(float64(funnel.Published) / float64(funnel.Registered) * 100)
-		funnel.PayRate = roundPercent(float64(funnel.Paid) / float64(funnel.Registered) * 100)
-	}
-
-	byCapability := make(map[string]*admin.CostBreakdown)
-	var totalDuration time.Duration
-	var completed int64
-	for _, job := range s.jobsByID {
-		item := byCapability[job.Capability]
-		if item == nil {
-			item = &admin.CostBreakdown{Capability: job.Capability}
-			byCapability[job.Capability] = item
-		}
-		item.Jobs++
-		item.PointsCost += job.Cost
-		item.CostMicros += job.CostMicros
-		report.TotalCostMicros += job.CostMicros
-		if job.Status == ai.JobFailed {
-			item.FailedJobs++
-		}
-		if job.StartedAt != nil && job.CompletedAt != nil && job.CompletedAt.After(*job.StartedAt) {
-			duration := job.CompletedAt.Sub(*job.StartedAt)
-			totalDuration += duration
-			completed++
-			item.AverageMillis += float64(duration.Milliseconds())
-			if duration > time.Minute {
-				report.SlowJobs++
-			}
-		}
-	}
-	for _, order := range s.orders {
-		if order.Status == billing.OrderPaid {
-			report.RevenueCents += order.AmountCents
-		}
-	}
-	report.GrossMarginCents = report.RevenueCents - report.TotalCostMicros/10000
-	if report.RevenueCents > 0 {
-		report.GrossMarginRate = roundPercent(float64(report.GrossMarginCents) / float64(report.RevenueCents) * 100)
-	}
-	report.Costs = make([]admin.CostBreakdown, 0, len(byCapability))
-	for _, item := range byCapability {
-		if item.Jobs > 0 {
-			item.AverageMillis = roundPercent(item.AverageMillis / float64(item.Jobs))
-		}
-		report.Costs = append(report.Costs, *item)
-	}
-	sort.SliceStable(report.Costs, func(i, j int) bool {
-		if report.Costs[i].CostMicros == report.Costs[j].CostMicros {
-			return report.Costs[i].Jobs > report.Costs[j].Jobs
-		}
-		return report.Costs[i].CostMicros > report.Costs[j].CostMicros
-	})
-	if completed > 0 {
-		report.AverageJobMillis = roundPercent(float64(totalDuration.Milliseconds()) / float64(completed))
-	}
-	return report
 }
 
 func roundPercent(value float64) float64 {
@@ -704,19 +584,28 @@ func (s *Service) AdminUsers(query, status string) []AdminUserRow {
 		if query != "" && !strings.Contains(strings.ToLower(user.Nickname+" "+user.Phone+" "+user.ID), query) {
 			continue
 		}
-		row := AdminUserRow{User: copyValue(*user), Account: s.accountViewLocked(user.ID)}
+		account := billing.Account{UserID: user.ID}
+		if current := s.accounts[user.ID]; current != nil {
+			account = billing.AccountView(*current, time.Now().UTC())
+		}
+		row := AdminUserRow{User: copyValue(*user), Account: account}
 		row.Subscription, row.Plan = s.activeSubscriptionLocked(user.ID)
 		for _, work := range s.works {
 			if work.OwnerID == user.ID && work.DeletedAt == nil {
 				row.WorkCount++
-				if work.Status == content.StatusPublished {
+				if s.workHasPublicSnapshotLocked(work) {
 					row.Published++
 				}
 			}
 		}
 		result = append(result, row)
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].User.CreatedAt.After(result[j].User.CreatedAt) })
+	sort.SliceStable(result, func(i, j int) bool {
+		if !result[i].User.CreatedAt.Equal(result[j].User.CreatedAt) {
+			return result[i].User.CreatedAt.After(result[j].User.CreatedAt)
+		}
+		return result[i].User.ID < result[j].User.ID
+	})
 	return result
 }
 
@@ -727,12 +616,16 @@ func (s *Service) AdminUser(userID string) (*AdminUserRow, error) {
 	if user == nil {
 		return nil, apperr.NotFound("用户不存在")
 	}
-	row := &AdminUserRow{User: copyValue(*user), Account: s.accountViewLocked(userID)}
+	account := billing.Account{UserID: userID}
+	if current := s.accounts[userID]; current != nil {
+		account = billing.AccountView(*current, time.Now().UTC())
+	}
+	row := &AdminUserRow{User: copyValue(*user), Account: account}
 	row.Subscription, row.Plan = s.activeSubscriptionLocked(userID)
 	for _, work := range s.works {
 		if work.OwnerID == userID && work.DeletedAt == nil {
 			row.WorkCount++
-			if work.Status == content.StatusPublished {
+			if s.workHasPublicSnapshotLocked(work) {
 				row.Published++
 			}
 		}
@@ -741,6 +634,9 @@ func (s *Service) AdminUser(userID string) (*AdminUserRow, error) {
 }
 
 func (s *Service) AdminUpdateUserStatus(actor identity.Actor, userID, status, reason string) (*identity.User, error) {
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return nil, apperr.Forbidden("当前管理员无用户处置权限")
+	}
 	if status != identity.StatusActive && status != identity.StatusDisabled {
 		return nil, apperr.BadRequest("用户状态无效")
 	}
@@ -751,8 +647,22 @@ func (s *Service) AdminUpdateUserStatus(actor identity.Actor, userID, status, re
 		return nil, apperr.NotFound("用户不存在")
 	}
 	before := map[string]any{"status": user.Status}
+	reason, err := identity.ValidateStatusChange(*user, status, reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	user.Status = status
 	user.UpdatedAt = time.Now().UTC()
+	if status == identity.StatusDisabled {
+		for _, record := range s.sessionsByID {
+			if record.UserID == userID && record.RevokedAt == nil {
+				revoked := user.UpdatedAt
+				record.RevokedAt = &revoked
+				s.revokedTokens[record.AccessJTI] = record.ExpiresAt
+				s.revokedTokens[record.RefreshJTI] = record.ExpiresAt
+			}
+		}
+	}
 	s.auditChangeLocked(actor, "admin.user.status", "user", userID, fmt.Sprintf("用户状态调整为 %s：%s", status, reason),
 		before, map[string]any{"status": status, "reason": reason})
 	result := copyValue(*user)
@@ -775,13 +685,16 @@ type AdminBatchResult struct {
 // AdminBatchUpdateUserStatus keeps per-account validation and audit while
 // reporting partial failures so one stale selection cannot hide other updates.
 func (s *Service) AdminBatchUpdateUserStatus(actor identity.Actor, input AdminUserBatchStatusInput) (*AdminBatchResult, error) {
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return nil, apperr.Forbidden("当前管理员无用户处置权限")
+	}
 	status := strings.TrimSpace(input.Status)
 	if status != identity.StatusActive && status != identity.StatusDisabled {
 		return nil, apperr.BadRequest("用户状态无效")
 	}
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写批量状态变更原因")
+	reason, reasonErr := identity.AdministrationReason(input.Reason)
+	if reasonErr != nil {
+		return nil, apperr.BadRequest(reasonErr.Error())
 	}
 	if len(input.UserIDs) == 0 {
 		return nil, apperr.BadRequest("请选择至少一个用户")
@@ -827,9 +740,12 @@ type AdminRateLimitInput struct {
 // stays active so the user can read content, review the reason, and contact
 // support; only generation, upload and export paths consult this deadline.
 func (s *Service) AdminRateLimitUser(actor identity.Actor, userID string, input AdminRateLimitInput) (*identity.User, error) {
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写限流原因")
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return nil, apperr.Forbidden("当前管理员无用户处置权限")
+	}
+	reason, err := identity.AdministrationReason(input.Reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	if input.Minutes < 1 || input.Minutes > 60*24*30 {
 		return nil, apperr.BadRequest("限流时长需在 1 分钟到 30 天之间")
@@ -846,7 +762,7 @@ func (s *Service) AdminRateLimitUser(actor identity.Actor, userID string, input 
 	user.RateLimitedUntil = &until
 	user.RateLimitReason = reason
 	user.UpdatedAt = now
-	s.addNotificationLocked(userID, "account", "账号创作功能已临时限流", "限流至 "+until.In(chinaNow().Location()).Format("2006-01-02 15:04")+"："+reason, "/profile")
+	s.addNotificationLocked(userID, "system", "账号创作功能已临时限流", "限流至 "+until.In(chinaNow().Location()).Format("2006-01-02 15:04")+"："+reason, "/profile")
 	s.auditChangeLocked(actor, "admin.user.rate_limit", "user", userID, fmt.Sprintf("用户限流 %d 分钟：%s", input.Minutes, reason),
 		before, map[string]any{"rateLimitedUntil": until, "rateLimitReason": reason})
 	result := copyValue(*user)
@@ -854,9 +770,12 @@ func (s *Service) AdminRateLimitUser(actor identity.Actor, userID string, input 
 }
 
 func (s *Service) AdminClearUserRateLimit(actor identity.Actor, userID, reason string) (*identity.User, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写解除限流原因")
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return nil, apperr.Forbidden("当前管理员无用户处置权限")
+	}
+	reason, err := identity.AdministrationReason(reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -868,7 +787,7 @@ func (s *Service) AdminClearUserRateLimit(actor identity.Actor, userID, reason s
 	user.RateLimitedUntil = nil
 	user.RateLimitReason = ""
 	user.UpdatedAt = time.Now().UTC()
-	s.addNotificationLocked(userID, "account", "账号创作功能已恢复", reason, "/profile")
+	s.addNotificationLocked(userID, "system", "账号创作功能已恢复", reason, "/profile")
 	s.auditChangeLocked(actor, "admin.user.rate_limit_clear", "user", userID, "解除用户限流："+reason,
 		before, map[string]any{"rateLimitedUntil": nil, "rateLimitReason": ""})
 	result := copyValue(*user)
@@ -936,6 +855,10 @@ func (s *Service) AdminDeletedWorks(query string) []content.Work {
 func (s *Service) AdminRestoreDeletedWork(actor identity.Actor, workID string) (*content.Work, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "works.write")
+	if err != nil {
+		return nil, err
+	}
 	work := s.works[workID]
 	if work == nil {
 		return nil, apperr.NotFound("作品不存在")
@@ -948,6 +871,7 @@ func (s *Service) AdminRestoreDeletedWork(actor identity.Actor, workID string) (
 	work.Status = content.StatusDraft
 	work.PublishedAt = nil
 	work.UpdatedAt = now
+	s.removePublicationsLocked(workID, "archived", "从回收站恢复为草稿，需重新发布")
 	if work.SeriesID != "" {
 		s.refreshSeriesCountLocked(work.SeriesID)
 	}
@@ -962,6 +886,10 @@ func (s *Service) AdminRestoreDeletedWork(actor identity.Actor, workID string) (
 func (s *Service) AdminPurgeWork(actor identity.Actor, workID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "works.write")
+	if err != nil {
+		return err
+	}
 	work := s.works[workID]
 	if work == nil {
 		return apperr.NotFound("作品不存在")
@@ -969,53 +897,73 @@ func (s *Service) AdminPurgeWork(actor identity.Actor, workID string) error {
 	if work.DeletedAt == nil {
 		return apperr.Conflict("请先将作品移入回收站再彻底删除")
 	}
+	if err := s.validateWorkRemovalLocked(workID); err != nil {
+		return err
+	}
 	title := work.Title
-	seriesID := work.SeriesID
-	delete(s.works, workID)
-	delete(s.books, workID)
-	delete(s.documents, workID)
-	delete(s.revisions, workID)
-	delete(s.videos, workID)
-	delete(s.cardSets, workID)
-	delete(s.printOrders, workID)
-	for publicationID, publication := range s.publications {
-		if publication.WorkID == workID {
-			delete(s.publications, publicationID)
-		}
-	}
-	for cardID, card := range s.cardsByID {
-		if card.SetID == workID {
-			delete(s.cardsByID, cardID)
-		}
-	}
-	for reviewID, review := range s.reviews {
-		if review.WorkID == workID {
-			delete(s.reviews, reviewID)
-		}
-	}
-	if seriesID != "" {
-		s.refreshSeriesCountLocked(seriesID)
-	}
+	s.removeWorkLocked(workID)
 	s.auditChangeLocked(actor, "admin.work.purge", "work", workID, "彻底删除《"+title+"》",
 		map[string]any{"title": title, "deleted": true}, nil)
 	return nil
 }
 
-func (s *Service) AdminWork(workID string) (*WorkDetail, error) {
+func (s *Service) AdminWork(workID string) (*AdminWorkDetail, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.adminWorkLocked(workID, true)
+}
+
+func (s *Service) adminWorkLocked(workID string, preview bool) (*AdminWorkDetail, error) {
 	work := s.works[workID]
 	if work == nil {
 		return nil, apperr.NotFound("作品不存在")
 	}
-	result := &WorkDetail{Work: copyValue(*work)}
-	if book := s.books[workID]; book != nil {
+	result := &AdminWorkDetail{WorkDetail: WorkDetail{Work: copyValue(*work)}}
+	if book := s.books[workID]; preview && book != nil {
 		item := copyValue(*book)
 		result.Book = &item
 	}
-	if document := s.documents[workID]; document != nil {
+	if document := s.documents[workID]; preview && document != nil {
 		item := copyValue(*document)
 		result.Document = &item
+	}
+	if project := s.videos[workID]; preview && project != nil {
+		item := copyValue(*project)
+		result.Video = &item
+	}
+	if preview {
+		if project := s.cardProjectLocked(workID); project != nil {
+			item := copyValue(*project)
+			result.CardSet = &item
+		}
+	}
+	var latest, public, restorable *editor.Publication
+	for _, publication := range s.publications {
+		if publication.WorkID == workID && publication.AuthorID == work.OwnerID {
+			if latest == nil || editor.NewerPublication(*publication, *latest) {
+				latest = publication
+			}
+			if s.publicationVisibleLocked(publication) && (public == nil || editor.NewerPublication(*publication, *public)) {
+				public = publication
+			}
+			if publication.Status == "unpublished" && publication.PublishedAt != nil && (restorable == nil || editor.NewerPublication(*publication, *restorable)) {
+				restorable = publication
+			}
+		}
+	}
+	if latest != nil {
+		item := *latest
+		if !preview {
+			item.Pages, item.Summary = nil, ""
+		}
+		item = copyValue(item)
+		result.Publication = &item
+	}
+	if public != nil && work.DeletedAt == nil {
+		result.PublicPublicationID = public.ID
+	}
+	if restorable != nil && work.Status == content.StatusDraft && work.DeletedAt == nil {
+		result.RestorablePublicationID = restorable.ID
 	}
 	return result, nil
 }
@@ -1024,26 +972,31 @@ func (s *Service) AdminWork(workID string) (*WorkDetail, error) {
 // draft: the publication snapshot is marked unpublished so the public reader
 // stops serving it, while the work returns to draft for the author to fix.
 func (s *Service) AdminTakeDownWork(actor identity.Actor, workID, reason string) (*content.Work, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写下架原因")
+	reason, reasonErr := identity.AdministrationReason(reason)
+	if reasonErr != nil {
+		return nil, apperr.BadRequest(reasonErr.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
 	work := s.works[workID]
 	if work == nil || work.DeletedAt != nil {
 		return nil, apperr.NotFound("作品不存在")
 	}
-	if work.Status != content.StatusPublished {
-		return nil, apperr.Conflict("只有已发布作品可以下架")
-	}
-	now := time.Now().UTC()
+	public := false
 	for _, publication := range s.publications {
 		if publication.WorkID == workID && publication.Status == content.StatusPublished {
-			publication.Status = "unpublished"
-			publication.ReviewNote = reason
+			public = true
 		}
 	}
+	if !public {
+		return nil, apperr.Conflict("作品没有当前公开快照")
+	}
+	now := time.Now().UTC()
+	s.removePublicationsLocked(workID, "unpublished", reason)
 	before := map[string]any{"status": work.Status}
 	work.Status = content.StatusDraft
 	work.PublishedAt = nil
@@ -1065,22 +1018,35 @@ func (s *Service) AdminRestoreWork(actor identity.Actor, workID, note string) (*
 }
 
 func (s *Service) adminRestoreWorkLocked(actor identity.Actor, workID, note string) (*content.Work, error) {
+	actor, err := s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
+	note, noteErr := identity.AdministrationReason(note)
+	if noteErr != nil {
+		return nil, apperr.BadRequest(noteErr.Error())
+	}
 	work := s.works[workID]
 	if work == nil || work.DeletedAt != nil {
 		return nil, apperr.NotFound("作品不存在")
 	}
-	if work.Status == content.StatusPublished {
-		return nil, apperr.Conflict("作品已经是发布状态")
+	if work.Status != content.StatusDraft {
+		return nil, apperr.Conflict("仅可恢复下架后的草稿，待审或被驳回内容需重新审核")
 	}
-	var target *editor.Publication
-	for _, publication := range s.publications {
-		if publication.WorkID == workID && publication.Status == "unpublished" {
-			target = publication
-			break
-		}
-	}
+	target := s.restorablePublicationLocked(workID)
 	if target == nil {
 		return nil, apperr.Conflict("该作品没有可恢复的发布快照，请作者重新发布")
+	}
+	for _, publication := range s.publications {
+		if publication.WorkID == workID && publication.Status == content.StatusPending {
+			return nil, apperr.Conflict("作品有待审快照，不能恢复旧版本")
+		}
+	}
+	if target.AuthorID != work.OwnerID {
+		return nil, apperr.Conflict("快照归属与作品不一致")
+	}
+	if err := s.ensurePublicationAssetsApprovedLocked(&content.Work{CoverURL: target.CoverURL}, target.Pages); err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	before := map[string]any{"status": work.Status}
@@ -1113,6 +1079,12 @@ type AdminWorkBatchResult struct {
 // AdminBatchTakeDownWorks applies the same per-work domain rules as a single
 // take-down and reports partial failures instead of rolling back valid items.
 func (s *Service) AdminBatchTakeDownWorks(actor identity.Actor, input AdminWorkBatchInput) (*AdminWorkBatchResult, error) {
+	s.mu.RLock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "reviews.write")
+	s.mu.RUnlock()
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	ids, err := normalizeBatchWorkIDs(input.WorkIDs)
 	if err != nil {
 		return nil, err
@@ -1141,11 +1113,20 @@ func (s *Service) AdminBatchTakeDownWorks(actor identity.Actor, input AdminWorkB
 // publication snapshot. Works that never passed review must be re-published by
 // the author, so they are reported individually rather than silently skipped.
 func (s *Service) AdminBatchRestoreWorks(actor identity.Actor, input AdminWorkBatchInput) (*AdminWorkBatchResult, error) {
+	s.mu.RLock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "reviews.write")
+	s.mu.RUnlock()
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	ids, err := normalizeBatchWorkIDs(input.WorkIDs)
 	if err != nil {
 		return nil, err
 	}
-	note := firstNonEmpty(strings.TrimSpace(input.Note), "复核通过，批量恢复公开")
+	note, noteErr := identity.AdministrationReason(input.Note)
+	if noteErr != nil {
+		return nil, apperr.BadRequest(noteErr.Error())
+	}
 	result := &AdminWorkBatchResult{Requested: len(ids), Errors: make([]string, 0)}
 	for _, workID := range ids {
 		if _, appErr := s.AdminRestoreWork(actor, workID, note); appErr != nil {
@@ -1185,12 +1166,7 @@ func normalizeBatchWorkIDs(workIDs []string) ([]string, error) {
 	return result, nil
 }
 
-type AdminWorkPatch struct {
-	Tags     *[]string `json:"tags"`
-	Style    *string   `json:"style"`
-	AgeRange *string   `json:"ageRange"`
-	SeriesID *string   `json:"seriesId"`
-}
+type AdminWorkPatch = content.CurationPatch
 
 // AdminPatchWork edits platform-level metadata only. Title, pages and document
 // content stay with the author; operators can retag, reclassify or move a work
@@ -1198,38 +1174,43 @@ type AdminWorkPatch struct {
 func (s *Service) AdminPatchWork(actor identity.Actor, workID string, input AdminWorkPatch) (*content.Work, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "works.write")
+	if err != nil {
+		return nil, err
+	}
 	work := s.works[workID]
 	if work == nil || work.DeletedAt != nil {
 		return nil, apperr.NotFound("作品不存在")
+	}
+	if input.ExpectedUpdatedAt != nil && !input.ExpectedUpdatedAt.Equal(work.UpdatedAt) {
+		return nil, apperr.Conflict("作品资料已变化，请重新读取后核对")
+	}
+	next, err := content.PrepareCuration(*work, input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if next.SeriesID != "" {
+		series := s.series[next.SeriesID]
+		if series == nil || series.OwnerID != work.OwnerID {
+			return nil, apperr.BadRequest("只能加入同一作者的系列")
+		}
 	}
 	before := map[string]any{
 		"tags": append([]string(nil), work.Tags...), "style": work.Style,
 		"ageRange": work.AgeRange, "seriesId": work.SeriesID,
 	}
-	if input.Tags != nil {
-		work.Tags = sanitizeTags(*input.Tags)
+	oldSeries := work.SeriesID
+	next.UpdatedAt = time.Now().UTC()
+	if !next.UpdatedAt.After(work.UpdatedAt) {
+		next.UpdatedAt = work.UpdatedAt.Add(time.Nanosecond)
 	}
-	if input.Style != nil && strings.TrimSpace(*input.Style) != "" {
-		work.Style = truncateRunes(strings.TrimSpace(*input.Style), 40)
+	*work = next
+	if oldSeries != "" {
+		s.refreshSeriesCountLocked(oldSeries)
 	}
-	if input.AgeRange != nil && strings.TrimSpace(*input.AgeRange) != "" {
-		work.AgeRange = truncateRunes(strings.TrimSpace(*input.AgeRange), 20)
+	if work.SeriesID != "" {
+		s.refreshSeriesCountLocked(work.SeriesID)
 	}
-	if input.SeriesID != nil {
-		newSeries := strings.TrimSpace(*input.SeriesID)
-		if newSeries != "" && s.series[newSeries] == nil {
-			return nil, apperr.BadRequest("系列不存在")
-		}
-		oldSeries := work.SeriesID
-		work.SeriesID = newSeries
-		if oldSeries != "" {
-			s.refreshSeriesCountLocked(oldSeries)
-		}
-		if newSeries != "" {
-			s.refreshSeriesCountLocked(newSeries)
-		}
-	}
-	work.UpdatedAt = time.Now().UTC()
 	s.auditChangeLocked(actor, "admin.work.patch", "work", workID, "更新作品标签与分类",
 		before, map[string]any{
 			"tags": append([]string(nil), work.Tags...), "style": work.Style,
@@ -1250,7 +1231,7 @@ func (s *Service) AdminSeries() []AdminSeriesRow {
 			if work.SeriesID != series.ID || work.DeletedAt != nil {
 				continue
 			}
-			if work.Status == content.StatusPublished {
+			if s.workHasPublicSnapshotLocked(work) {
 				published++
 			} else {
 				drafts++
@@ -1267,11 +1248,7 @@ func (s *Service) AdminSeries() []AdminSeriesRow {
 	return rows
 }
 
-type AdminSeriesRow struct {
-	Series    content.Series `json:"series"`
-	Published int            `json:"published"`
-	Drafts    int            `json:"drafts"`
-}
+type AdminSeriesRow = content.AdministrationSeries
 
 type AdminSeriesPatch struct {
 	Title       *string   `json:"title"`
@@ -1285,10 +1262,16 @@ type AdminSeriesPatch struct {
 func (s *Service) AdminPatchSeries(actor identity.Actor, seriesID string, input AdminSeriesPatch) (*content.Series, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "works.write")
+	if err != nil {
+		return nil, err
+	}
 	series := s.series[seriesID]
 	if series == nil {
 		return nil, apperr.NotFound("系列不存在")
 	}
+	prepared := copyValue(*series)
+	series = &prepared
 	before := map[string]any{"title": series.Title, "status": series.Status, "tags": append([]string(nil), series.Tags...), "featured": series.Featured, "sort": series.Sort}
 	if input.Title != nil {
 		title := strings.TrimSpace(*input.Title)
@@ -1298,9 +1281,16 @@ func (s *Service) AdminPatchSeries(actor identity.Actor, seriesID string, input 
 		series.Title = title
 	}
 	if input.Description != nil {
-		series.Description = truncateRunes(strings.TrimSpace(*input.Description), 300)
+		description := strings.TrimSpace(*input.Description)
+		if len([]rune(description)) > 300 {
+			return nil, apperr.BadRequest("系列说明最多 300 字")
+		}
+		series.Description = description
 	}
 	if input.Tags != nil {
+		if len(*input.Tags) > 8 {
+			return nil, apperr.BadRequest("系列最多 8 个标签")
+		}
 		series.Tags = sanitizeTags(*input.Tags)
 	}
 	if input.Status != nil {
@@ -1320,6 +1310,7 @@ func (s *Service) AdminPatchSeries(actor identity.Actor, seriesID string, input 
 		series.Sort = *input.Sort
 	}
 	series.UpdatedAt = time.Now().UTC()
+	s.series[seriesID] = series
 	s.auditChangeLocked(actor, "admin.series.patch", "series", seriesID, "更新系列「"+series.Title+"」",
 		before, map[string]any{"title": series.Title, "status": series.Status, "tags": append([]string(nil), series.Tags...), "featured": series.Featured, "sort": series.Sort})
 	result := copyValue(*series)
@@ -1357,6 +1348,14 @@ func (s *Service) ModerationItems(status string) []admin.ModerationItem {
 func (s *Service) ApproveModeration(actor identity.Actor, itemID string, input ApproveModerationInput) (*admin.ModerationItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
+	note, noteErr := identity.AdministrationReason(input.Note)
+	if noteErr != nil {
+		return nil, apperr.BadRequest(noteErr.Error())
+	}
 	item := s.moderation[itemID]
 	if item == nil {
 		return nil, apperr.NotFound("素材审核记录不存在")
@@ -1365,14 +1364,11 @@ func (s *Service) ApproveModeration(actor identity.Actor, itemID string, input A
 		return nil, apperr.Conflict("该素材审核已处理")
 	}
 	asset := s.assets[item.AssetID]
-	if asset == nil {
+	if asset == nil || asset.Status == "deleted" || asset.OwnerID != item.OwnerID {
 		return nil, apperr.NotFound("素材不存在或已删除")
 	}
 	now := time.Now().UTC()
-	statusReason := strings.TrimSpace(input.Note)
-	if statusReason == "" {
-		statusReason = "素材类型、尺寸与基础安全策略检查通过。"
-	}
+	statusReason := note
 	item.Status = "approved"
 	item.Reason = statusReason
 	item.ReviewedAt = &now
@@ -1385,12 +1381,16 @@ func (s *Service) ApproveModeration(actor identity.Actor, itemID string, input A
 }
 
 func (s *Service) RejectModeration(actor identity.Actor, itemID string, input RejectModerationInput) (*admin.ModerationItem, error) {
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写素材驳回原因")
+	reason, err := identity.AdministrationReason(input.Reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
 	item := s.moderation[itemID]
 	if item == nil {
 		return nil, apperr.NotFound("素材审核记录不存在")
@@ -1399,7 +1399,7 @@ func (s *Service) RejectModeration(actor identity.Actor, itemID string, input Re
 		return nil, apperr.Conflict("该素材审核已处理")
 	}
 	asset := s.assets[item.AssetID]
-	if asset == nil {
+	if asset == nil || asset.Status == "deleted" || asset.OwnerID != item.OwnerID {
 		return nil, apperr.NotFound("素材不存在或已删除")
 	}
 	now := time.Now().UTC()
@@ -1417,6 +1417,14 @@ func (s *Service) RejectModeration(actor identity.Actor, itemID string, input Re
 func (s *Service) ApproveReview(actor identity.Actor, reviewID string, input ApproveReviewInput) (*admin.ReviewItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
+	note, err := identity.AdministrationReason(input.Note)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	review := s.reviews[reviewID]
 	if review == nil {
 		return nil, apperr.NotFound("审核记录不存在")
@@ -1424,15 +1432,23 @@ func (s *Service) ApproveReview(actor identity.Actor, reviewID string, input App
 	if review.Status != "pending" {
 		return nil, apperr.Conflict("该审核已处理")
 	}
-	publication := s.publications[review.PublicationID]
-	if publication == nil {
-		return nil, apperr.NotFound("发布快照不存在")
+	publication, work, err := s.reviewTargetLocked(review)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.ensurePublicationAssetsApprovedLocked(&content.Work{ID: publication.WorkID, OwnerID: publication.AuthorID, CoverURL: publication.CoverURL}, publication.Pages); err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
+	for _, old := range s.publications {
+		if old.WorkID == work.ID && old.ID != publication.ID && old.Status == content.StatusPublished {
+			old.Status = "superseded"
+		}
+	}
 	review.Status = "approved"
 	review.ReviewedAt = &now
 	review.ReviewerName = actor.DisplayName
-	review.Reason = strings.TrimSpace(input.Note)
+	review.Reason = note
 	publication.Status = content.StatusPublished
 	publication.PublishedAt = &now
 	publication.ReviewNote = review.Reason
@@ -1443,17 +1459,22 @@ func (s *Service) ApproveReview(actor identity.Actor, reviewID string, input App
 	}
 	s.addNotificationLocked(publication.AuthorID, "review", "作品审核通过", "《"+publication.Title+"》已经在广场发布。", "/read/"+publication.ID)
 	s.auditLocked(actor, "admin.review.approve", "publication", publication.ID, "审核通过《"+publication.Title+"》")
+	s.markDirtyLocked()
 	result := copyValue(*review)
 	return &result, nil
 }
 
 func (s *Service) RejectReview(actor identity.Actor, reviewID string, input RejectReviewInput) (*admin.ReviewItem, error) {
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写驳回原因")
+	reason, err := identity.AdministrationReason(input.Reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.contentAdminActorLocked(actor, "reviews.write")
+	if err != nil {
+		return nil, err
+	}
 	review := s.reviews[reviewID]
 	if review == nil {
 		return nil, apperr.NotFound("审核记录不存在")
@@ -1461,9 +1482,9 @@ func (s *Service) RejectReview(actor identity.Actor, reviewID string, input Reje
 	if review.Status != "pending" {
 		return nil, apperr.Conflict("该审核已处理")
 	}
-	publication := s.publications[review.PublicationID]
-	if publication == nil {
-		return nil, apperr.NotFound("发布快照不存在")
+	publication, _, err := s.reviewTargetLocked(review)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	review.Status = "rejected"
@@ -1478,6 +1499,7 @@ func (s *Service) RejectReview(actor identity.Actor, reviewID string, input Reje
 	}
 	s.addNotificationLocked(publication.AuthorID, "review", "作品审核未通过", "原因："+reason, "/works")
 	s.auditLocked(actor, "admin.review.reject", "publication", publication.ID, "驳回《"+publication.Title+"》："+reason)
+	s.markDirtyLocked()
 	result := copyValue(*review)
 	return &result, nil
 }
@@ -1498,17 +1520,37 @@ func (s *Service) AdminReports(status string) []community.Report {
 
 func (s *Service) ResolveReport(actor identity.Actor, reportID string, input ResolveReportInput) (*community.Report, error) {
 	action := strings.TrimSpace(input.Action)
-	if action == "" {
-		action = "resolve"
+	switch action {
+	case "processing", "resolve", "take_down", "reject":
+	default:
+		return nil, apperr.BadRequest("举报处置动作无效")
 	}
+	resolution, err := identity.AdministrationReason(input.Resolution)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	input.Resolution = resolution
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.contentAdminActorLocked(actor, "reports.write")
+	if err != nil {
+		return nil, err
+	}
 	report := s.reports[reportID]
 	if report == nil {
 		return nil, apperr.NotFound("举报记录不存在")
 	}
 	if report.Status == community.ReportResolved || report.Status == community.ReportRejected {
 		return nil, apperr.Conflict("举报已处理")
+	}
+	if action == "processing" && report.Status == community.ReportProcessing {
+		return nil, apperr.Conflict("举报已经受理")
+	}
+	if action == "take_down" {
+		publication := s.publications[report.PublicationID]
+		if publication == nil || publication.WorkID != report.WorkID || s.works[report.WorkID] == nil {
+			return nil, apperr.Conflict("举报关联作品或快照不存在，无法执行下架")
+		}
 	}
 	previousStatus := report.Status
 	now := time.Now().UTC()
@@ -1522,10 +1564,12 @@ func (s *Service) ResolveReport(actor identity.Actor, reportID string, input Res
 		s.addNotificationLocked(report.ReporterID, "report", "举报已受理", "我们正在核实你的举报："+report.Reason, "")
 		s.auditChangeLocked(actor, "admin.report.processing", "report", report.ID, "受理举报："+report.Reason,
 			map[string]any{"status": previousStatus}, map[string]any{"status": report.Status})
+		s.markDirtyLocked()
 		result := copyValue(*report)
 		return &result, nil
 	case "take_down":
 		report.Status = community.ReportResolved
+		s.removePublicationsLocked(report.WorkID, "removed", "举报核实下架："+resolution)
 		if publication := s.publications[report.PublicationID]; publication != nil {
 			publication.Status = "removed"
 			publication.ReviewNote = "举报核实下架：" + firstNonEmpty(strings.TrimSpace(input.Resolution), report.Reason)
@@ -1546,6 +1590,7 @@ func (s *Service) ResolveReport(actor identity.Actor, reportID string, input Res
 	s.auditChangeLocked(actor, "admin.report.resolve", "report", report.ID, "处理举报："+report.Reason,
 		map[string]any{"status": previousStatus},
 		map[string]any{"status": report.Status, "action": action, "resolution": report.Resolution})
+	s.markDirtyLocked()
 	result := copyValue(*report)
 	return &result, nil
 }
@@ -1567,6 +1612,12 @@ type BatchReportResolveResult struct {
 // report. A single invalid item is reported back without rolling back valid
 // decisions, and the batch itself leaves one aggregate audit entry.
 func (s *Service) BatchResolveReports(actor identity.Actor, input BatchReportResolveInput) (*BatchReportResolveResult, error) {
+	s.mu.RLock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "reports.write")
+	s.mu.RUnlock()
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	if len(input.ReportIDs) == 0 {
 		return nil, apperr.BadRequest("请选择至少一条举报")
 	}
@@ -1584,6 +1635,9 @@ func (s *Service) BatchResolveReports(actor identity.Actor, input BatchReportRes
 	}
 	if action != "reject" && strings.TrimSpace(input.Resolution) == "" {
 		return nil, apperr.BadRequest("请填写处理说明")
+	}
+	if _, err := identity.AdministrationReason(input.Resolution); err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	seen := make(map[string]struct{}, len(input.ReportIDs))
 	ids := make([]string, 0, len(input.ReportIDs))
@@ -1629,12 +1683,16 @@ func (s *Service) AdminOrders(status string) []billing.Order {
 }
 
 func (s *Service) RefundOrder(actor identity.Actor, orderID string, input RefundOrderInput) (*billing.Order, error) {
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写退款原因")
+	reason, err := identity.AdministrationReason(input.Reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
 	order := s.orders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("订单不存在")
@@ -1642,48 +1700,12 @@ func (s *Service) RefundOrder(actor identity.Actor, orderID string, input Refund
 	if order.Status != billing.OrderPaid {
 		return nil, apperr.Conflict("仅已支付订单可以退款")
 	}
-	if order.Kind == "physical_book" {
-		for _, printOrder := range s.printOrders {
-			if printOrder.BillingOrderID != order.ID {
-				continue
-			}
-			if printOrder.Status != "paid" {
-				return nil, apperr.Conflict("实体书已进入生产或发货，需走售后流程处理")
-			}
-		}
+	if err := s.validateAdminRefundLocked(order); err != nil {
+		return nil, err
 	}
-	now := time.Now().UTC()
-	order.Status = billing.OrderRefunded
-	order.RefundedAt = &now
-	order.RefundReason = reason
-	s.rollbackChannelOrderLocked(order, now)
-	s.appendLedgerLocked(billing.LedgerEntry{
-		UserID:       order.UserID,
-		Type:         billing.LedgerRefund,
-		Amount:       0,
-		BalanceAfter: s.accountLocked(order.UserID).Balance,
-		Scene:        "订单退款",
-		RefID:        order.ID,
-		Note:         reason,
-	})
-	if order.Kind == "points" {
-		account := s.accountLocked(order.UserID)
-		if account.Balance < order.Points {
-			return nil, apperr.Conflict("用户积分已消耗，需人工回收后再退款")
-		}
-		s.consumePointLotsLocked(account, order.Points)
-		account.Balance -= order.Points
-		account.UpdatedAt = now
+	if err := s.markOrderRefundedLocked(order, reason); err != nil {
+		return nil, err
 	}
-	if order.Kind == "physical_book" {
-		for _, printOrder := range s.printOrders {
-			if printOrder.BillingOrderID == order.ID {
-				printOrder.Status = "refunded"
-				printOrder.UpdatedAt = now
-			}
-		}
-	}
-	s.addNotificationLocked(order.UserID, "billing", "退款已处理", "订单 "+order.ID+" 已退款："+reason, "/billing")
 	s.auditChangeLocked(actor, "admin.order.refund", "order", order.ID, "退款 "+fmt.Sprintf("%.2f 元：%s", float64(order.AmountCents)/100, reason),
 		map[string]any{"status": billing.OrderPaid, "amountCents": order.AmountCents},
 		map[string]any{"status": order.Status, "reason": reason})
@@ -1703,42 +1725,51 @@ func (s *Service) AdminPlans() []billing.Plan {
 }
 
 func (s *Service) UpdatePlan(actor identity.Actor, input billing.Plan) (*billing.Plan, error) {
-	if input.ID == "" || strings.TrimSpace(input.Name) == "" {
-		return nil, apperr.BadRequest("套餐 ID 和名称不能为空")
+	next, err := billing.PreparePlan(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
 	plan := s.plans[input.ID]
 	if plan == nil {
-		plan = &billing.Plan{ID: input.ID}
+		return nil, apperr.NotFound("套餐不存在")
 	}
-	plan.Name = input.Name
-	plan.Tagline = input.Tagline
-	plan.PriceCents = input.PriceCents
-	plan.OriginalPriceCents = input.OriginalPriceCents
-	plan.Period = input.Period
-	plan.Level = input.Level
-	plan.Benefits = sanitizeTags(input.Benefits)
-	plan.Highlight = input.Highlight
-	plan.Enabled = input.Enabled
-	plan.Badge = input.Badge
+	before := copyValue(*plan)
+	*plan = next
 	s.plans[plan.ID] = plan
-	s.auditLocked(actor, "admin.plan.update", "plan", plan.ID, "更新套餐 "+plan.Name)
+	s.auditChangeLocked(actor, "admin.plan.update", "plan", plan.ID, "更新套餐 "+plan.Name, map[string]any{"plan": before}, map[string]any{"plan": copyValue(*plan)})
 	result := copyValue(*plan)
 	return &result, nil
 }
 
 func (s *Service) UpdatePricing(actor identity.Actor, input PricingUpdateInput) (*billing.PricingRule, error) {
-	if input.Points < 0 || input.MemberPoints < 0 {
-		return nil, apperr.BadRequest("价格不能为负数")
+	if input.Points < 0 || input.MemberPoints < 0 || input.Points > billing.MaxAdminAmount || input.MemberPoints > billing.MaxAdminAmount {
+		return nil, apperr.BadRequest("积分价格需在 0–1000000000 之间")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	note, err := identity.AdministrationReason(input.Note)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	input.Note = note
 	rule, ok := s.pricing[input.Capability]
 	if !ok {
 		return nil, apperr.NotFound("价格项不存在")
 	}
-	before := map[string]any{"points": rule.Points, "memberPoints": rule.MemberPoints, "version": rule.Version}
+	if input.ExpectedVersion != nil && *input.ExpectedVersion != rule.Version {
+		return nil, apperr.Conflict("价格已被修改，请重新读取后核对")
+	}
+	before := map[string]any{"points": rule.Points, "memberPoints": rule.MemberPoints, "version": rule.Version, "modelPrices": copyValue(rule.ModelPrices), "resolutionPrices": copyValue(rule.ResolutionPrices)}
 	modelPrices, err := s.normalizePricingVariantsLocked(input.ModelPrices, false)
 	if err != nil {
 		return nil, err
@@ -1768,11 +1799,12 @@ func (s *Service) UpdatePricing(actor identity.Actor, input PricingUpdateInput) 
 	s.pricingVersions = append([]*billing.PricingVersion{version}, s.pricingVersions...)
 	s.auditChangeLocked(actor, "admin.pricing.update", "pricing", input.Capability,
 		fmt.Sprintf("调整价格为 %d/%d（版本 %d）", input.Points, input.MemberPoints, rule.Version),
-		before, map[string]any{"points": rule.Points, "memberPoints": rule.MemberPoints, "version": rule.Version, "note": version.Note})
-	return &rule, nil
+		before, map[string]any{"points": rule.Points, "memberPoints": rule.MemberPoints, "version": rule.Version, "note": version.Note, "modelPrices": copyValue(rule.ModelPrices), "resolutionPrices": copyValue(rule.ResolutionPrices)})
+	result := copyValue(rule)
+	return &result, nil
 }
 
-func (s *Service) normalizePricingVariantsLocked(values map[string]billing.PriceVariant, resolution bool) (map[string]billing.PriceVariant, *apperr.Error) {
+func (s *Service) normalizePricingVariantsLocked(values map[string]billing.PriceVariant, resolution bool) (map[string]billing.PriceVariant, error) {
 	if values == nil {
 		return nil, nil
 	}
@@ -1782,8 +1814,11 @@ func (s *Service) normalizePricingVariantsLocked(values map[string]billing.Price
 		if key == "" {
 			return nil, apperr.BadRequest("价格维度键不能为空")
 		}
-		if variant.Points < 0 || variant.MemberPoints < 0 {
+		if variant.Points < 0 || variant.MemberPoints < 0 || variant.Points > billing.MaxAdminAmount || variant.MemberPoints > billing.MaxAdminAmount {
 			return nil, apperr.BadRequest("维度价格不能为负数")
+		}
+		if _, exists := result[key]; exists {
+			return nil, apperr.BadRequest("价格维度键重复：" + key)
 		}
 		if resolution {
 			switch key {
@@ -1819,17 +1854,30 @@ func (s *Service) AdminProviders() ([]ai.Provider, []ai.ModelInfo) {
 	for _, provider := range s.providers {
 		providers = append(providers, copyValue(*provider))
 	}
-	sort.SliceStable(providers, func(i, j int) bool { return providers[i].Priority < providers[j].Priority })
+	sort.Slice(providers, func(i, j int) bool {
+		if providers[i].Priority != providers[j].Priority {
+			return providers[i].Priority < providers[j].Priority
+		}
+		return providers[i].ID < providers[j].ID
+	})
 	models := make([]ai.ModelInfo, 0, len(s.models))
 	for _, model := range s.models {
 		models = append(models, copyValue(*model))
 	}
+	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	return providers, models
 }
 
 func (s *Service) UpdateProvider(actor identity.Actor, providerID string, input ProviderUpdateInput) (*ai.Provider, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "ai.write")
+	if err != nil {
+		return nil, err
+	}
+	if input.Priority < 0 || input.Priority > 1000 || input.Capacity < 0 || input.Capacity > 100000 {
+		return nil, apperr.BadRequest("优先级需为 1–1000，容量需为 1–100000；0 表示不修改")
+	}
 	provider := s.providers[providerID]
 	if provider == nil {
 		return nil, apperr.NotFound("供应商不存在")
@@ -1854,13 +1902,12 @@ func (s *Service) UpdateProvider(actor identity.Actor, providerID string, input 
 	if input.Capacity > 0 {
 		provider.Capacity = input.Capacity
 	}
-	if input.ResetCircuit || input.Status == "healthy" {
+	if input.ResetCircuit {
 		provider.CircuitState = "closed"
 		provider.CircuitFailures = 0
 		provider.CircuitOpenedAt = nil
 		provider.CircuitRetryAt = nil
 	}
-	provider.LastCheckedAt = time.Now().UTC()
 	s.auditChangeLocked(actor, "admin.ai.provider", "provider", providerID, "更新供应商配置",
 		before, map[string]any{
 			"status": provider.Status, "priority": provider.Priority, "capacity": provider.Capacity,
@@ -1871,14 +1918,7 @@ func (s *Service) UpdateProvider(actor identity.Actor, providerID string, input 
 	return &result, nil
 }
 
-type ModelUpdateInput struct {
-	Enabled            *bool     `json:"enabled"`
-	Weight             *int      `json:"weight"`
-	ProviderID         *string   `json:"providerId"`
-	Name               *string   `json:"name"`
-	Capabilities       *[]string `json:"capabilities"`
-	UpstreamCostMicros *int64    `json:"upstreamCostMicros"`
-}
+type ModelUpdateInput = ai.ModelPatch
 
 // UpdateModel lets operators re-weight or disable a model. Disabling the last
 // enabled model for a capability is rejected so routing never silently falls
@@ -1886,87 +1926,67 @@ type ModelUpdateInput struct {
 func (s *Service) UpdateModel(actor identity.Actor, modelID string, input ModelUpdateInput) (*ai.ModelInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "ai.write")
+	if err != nil {
+		return nil, err
+	}
 	model := s.models[modelID]
 	if model == nil {
 		return nil, apperr.NotFound("模型不存在")
+	}
+	next, err := ai.PrepareModel(*model, input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if s.providers[next.ProviderID] == nil {
+		return nil, apperr.BadRequest("目标供应商不存在")
+	}
+	if model.Enabled {
+		for _, capability := range model.Capabilities {
+			covered := false
+			if next.Enabled {
+				for _, value := range next.Capabilities {
+					if value == capability {
+						covered = true
+					}
+				}
+			}
+			for _, candidate := range s.models {
+				if candidate.ID != model.ID && candidate.Enabled {
+					for _, value := range candidate.Capabilities {
+						if value == capability {
+							covered = true
+						}
+					}
+				}
+			}
+			if !covered {
+				return nil, apperr.Conflict("能力 " + capability + " 仅由该模型提供，需先启用替代模型")
+			}
+		}
 	}
 	before := map[string]any{
 		"name": model.Name, "providerId": model.ProviderID, "weight": model.Weight,
 		"enabled": model.Enabled, "capabilities": append([]string(nil), model.Capabilities...),
 		"upstreamCostMicros": model.UpstreamCostMicros,
 	}
-	if input.ProviderID != nil {
-		providerID := strings.TrimSpace(*input.ProviderID)
-		if s.providers[providerID] == nil {
-			return nil, apperr.BadRequest("目标供应商不存在")
-		}
-		model.ProviderID = providerID
-	}
-	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		if name == "" || len([]rune(name)) > 40 {
-			return nil, apperr.BadRequest("模型名称需为 1-40 个字符")
-		}
-		model.Name = name
-	}
-	if input.Capabilities != nil {
-		capabilities := make([]string, 0, len(*input.Capabilities))
-		seen := map[string]bool{}
-		for _, capability := range *input.Capabilities {
-			capability = strings.TrimSpace(capability)
-			if capability == "" || seen[capability] {
-				continue
-			}
-			seen[capability] = true
-			capabilities = append(capabilities, capability)
-		}
-		if len(capabilities) == 0 {
-			return nil, apperr.BadRequest("模型至少需要一项能力")
-		}
-		model.Capabilities = capabilities
-	}
-	if input.Weight != nil {
-		if *input.Weight < 0 || *input.Weight > 1000 {
-			return nil, apperr.BadRequest("模型权重需在 0-1000 之间")
-		}
-		model.Weight = *input.Weight
-	}
-	if input.UpstreamCostMicros != nil {
-		if *input.UpstreamCostMicros < 0 || *input.UpstreamCostMicros > 100000000 {
-			return nil, apperr.BadRequest("单次上游成本需在 0-100 元之间")
-		}
-		model.UpstreamCostMicros = *input.UpstreamCostMicros
-	}
-	if input.Enabled != nil && !*input.Enabled && model.Enabled {
-		covered := make(map[string]bool, len(model.Capabilities))
-		for _, capability := range model.Capabilities {
-			covered[capability] = false
-		}
-		for _, candidate := range s.models {
-			if candidate.ID == model.ID || !candidate.Enabled {
-				continue
-			}
-			for _, capability := range candidate.Capabilities {
-				if _, ok := covered[capability]; ok {
-					covered[capability] = true
-				}
-			}
-		}
-		for _, capability := range model.Capabilities {
-			if !covered[capability] {
-				return nil, apperr.Conflict("能力 " + capability + " 仅由该模型提供，需先启用替代模型")
-			}
-		}
-		model.Enabled = false
-	} else if input.Enabled != nil {
-		model.Enabled = *input.Enabled
-	}
+	model = &next
 	s.auditChangeLocked(actor, "admin.ai.model", "model", modelID, "更新模型映射",
 		before, map[string]any{
 			"name": model.Name, "providerId": model.ProviderID, "weight": model.Weight,
 			"enabled": model.Enabled, "capabilities": append([]string(nil), model.Capabilities...),
 			"upstreamCostMicros": model.UpstreamCostMicros,
 		})
+	s.models[modelID] = model
+	for _, provider := range s.providers {
+		provider.Models = []string{}
+		for _, candidate := range s.models {
+			if candidate.ProviderID == provider.ID {
+				provider.Models = append(provider.Models, candidate.ID)
+			}
+		}
+		sort.Strings(provider.Models)
+	}
 	result := copyValue(*model)
 	return &result, nil
 }
@@ -1991,48 +2011,31 @@ func (s *Service) AdminJobs(status, capability string) []ai.Job {
 	return result
 }
 
-func (s *Service) AdminRetryJob(actor identity.Actor, jobID string) (*ai.Job, error) {
-	s.mu.RLock()
-	job := s.jobsByID[jobID]
-	if job == nil {
-		s.mu.RUnlock()
-		return nil, apperr.NotFound("任务不存在")
-	}
-	ownerID := job.OwnerID
-	input := ai.CreateJobInput{WorkID: job.WorkID, Capability: job.Capability, Provider: job.Provider, Model: job.Model}
-	if prompt, ok := job.Input["prompt"].(string); ok {
-		input.Prompt = prompt
-	}
-	if parameters, ok := job.Input["parameters"].(map[string]any); ok {
-		input.Parameters = copyMap(parameters)
-	}
-	s.mu.RUnlock()
-	created, err := s.CreateJob(ownerID, input)
+func (s *Service) AdminCancelJob(actor identity.Actor, jobID, reason string) (*ai.Job, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "jobs.write")
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	s.auditLocked(actor, "admin.job.retry", "job", jobID, "重试生成任务")
-	s.mu.Unlock()
-	return created, nil
-}
-
-func (s *Service) AdminCancelJob(actor identity.Actor, jobID string) (*ai.Job, error) {
-	s.mu.RLock()
+	reason, err = identity.AdministrationReason(reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	job := s.jobsByID[jobID]
 	if job == nil {
-		s.mu.RUnlock()
 		return nil, apperr.NotFound("任务不存在")
 	}
+	if job.Status == ai.JobCanceled {
+		value := copyValue(*job)
+		return &value, nil
+	}
 	ownerID := job.OwnerID
-	s.mu.RUnlock()
-	result, err := s.CancelJob(ownerID, jobID)
+	result, err := s.cancelJobLocked(ownerID, jobID)
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	s.auditLocked(actor, "admin.job.cancel", "job", jobID, "取消生成任务")
-	s.mu.Unlock()
+	s.auditLocked(actor, "admin.job.cancel", "job", jobID, "取消生成任务："+reason)
 	return result, nil
 }
 
@@ -2069,30 +2072,34 @@ func (s *Service) UpdateFeatureFlag(actor identity.Actor, key string, input Feat
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "system.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	flag := s.featureFlags[key]
 	if flag == nil {
 		return nil, apperr.NotFound("功能开关不存在")
+	}
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, flag.UpdatedAt) {
+		return nil, apperr.Conflict("功能开关已变化，请重新读取核对")
 	}
 	if err := s.normalizeFeatureFlagInputLocked(&input); err != nil {
 		return nil, err
 	}
 	before := featureFlagAuditValue(flag)
+	prepared := copyValue(*flag)
+	flag = &prepared
 	flag.Enabled = input.Enabled
 	flag.Scope = input.Scope
 	flag.TenantIDs = input.TenantIDs
 	flag.Environments = input.Environments
-	// 开启但灰度仍为 0 时按全量开放处理，避免运营“打开开关却没有任何效果”。
 	flag.Rollout = input.Rollout
-	if flag.Enabled && flag.Rollout == 0 {
-		flag.Rollout = 100
-	}
-	if !flag.Enabled {
-		flag.Rollout = 0
-	}
-	flag.UpdatedAt = time.Now().UTC()
-	flag.UpdatedBy = actor.DisplayName
+	flag.UpdatedAt = cms.NextSubmissionTime(flag.UpdatedAt, time.Now().UTC())
+	flag.UpdatedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
+	s.featureFlags[key] = flag
 	s.auditChangeLocked(actor, "admin.flag.update", "feature_flag", key, "更新功能开关 "+key,
 		before, featureFlagAuditValue(flag))
+	s.markDirtyLocked()
 	result := copyValue(*flag)
 	return &result, nil
 }
@@ -2124,20 +2131,35 @@ func (s *Service) ReplyFeedback(actor identity.Actor, feedbackID string, input F
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	feedback := s.feedbacks[feedbackID]
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	if len([]rune(input.Reply)) > 2000 {
+		return nil, apperr.BadRequest("回复最多 2000 字")
+	}
+	feedback, err := legacyRecord(s.feedbacks, feedbackID, func(value *cms.Feedback) string { return value.ID })
+	if err != nil {
+		return nil, err
+	}
 	if feedback == nil {
 		return nil, apperr.NotFound("反馈不存在")
 	}
+	previous := feedback.Status
+	if len(feedback.Replies) == 0 && feedback.Reply != "" {
+		feedback.Replies = append(feedback.Replies, cms.FeedbackReply{Body: feedback.Reply, ActorName: "历史回复", CreatedAt: feedback.UpdatedAt})
+	}
 	feedback.Reply = strings.TrimSpace(input.Reply)
 	feedback.Status = "resolved"
-	feedback.UpdatedAt = time.Now().UTC()
+	feedback.UpdatedAt = cms.NextSubmissionTime(feedback.UpdatedAt, time.Now().UTC())
 	feedback.Replies = append(feedback.Replies, cms.FeedbackReply{
 		Body: feedback.Reply, ActorName: firstNonEmpty(actor.DisplayName, actor.AdminID), CreatedAt: feedback.UpdatedAt,
 	})
 	s.addNotificationLocked(feedback.UserID, "feedback", "反馈已回复", feedback.Reply, "/profile")
 	s.auditChangeLocked(actor, "admin.feedback.reply", "feedback", feedbackID, "回复用户反馈",
-		map[string]any{"status": "pending", "replyCount": len(feedback.Replies) - 1},
+		map[string]any{"status": previous, "replyCount": len(feedback.Replies) - 1},
 		map[string]any{"status": feedback.Status, "replyCount": len(feedback.Replies)})
+	s.markDirtyLocked()
 	result := copyValue(*feedback)
 	return &result, nil
 }
@@ -2153,7 +2175,14 @@ func (s *Service) UpdateFeedbackStatus(actor identity.Actor, feedbackID, status 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	feedback := s.feedbacks[feedbackID]
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	feedback, err := legacyRecord(s.feedbacks, feedbackID, func(value *cms.Feedback) string { return value.ID })
+	if err != nil {
+		return nil, err
+	}
 	if feedback == nil {
 		return nil, apperr.NotFound("反馈不存在")
 	}
@@ -2163,11 +2192,12 @@ func (s *Service) UpdateFeedbackStatus(actor identity.Actor, feedbackID, status 
 		return &result, nil
 	}
 	feedback.Status = status
-	feedback.UpdatedAt = time.Now().UTC()
+	feedback.UpdatedAt = cms.NextSubmissionTime(feedback.UpdatedAt, time.Now().UTC())
 	label := map[string]string{"pending": "待处理", "processing": "处理中", "resolved": "已处理", "rejected": "不予受理"}[status]
 	s.addNotificationLocked(feedback.UserID, "feedback", "反馈状态更新", "你的反馈状态已更新为："+label, "/profile")
 	s.auditChangeLocked(actor, "admin.feedback.status", "feedback", feedbackID, "反馈状态调整为 "+label,
 		map[string]any{"status": previous}, map[string]any{"status": status})
+	s.markDirtyLocked()
 	result := copyValue(*feedback)
 	return &result, nil
 }
@@ -2208,17 +2238,26 @@ func (s *Service) AdminInvoices() []billing.Invoice {
 func (s *Service) IssueInvoice(actor identity.Actor, invoiceID string) (*billing.Invoice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
 	invoice := s.invoices[invoiceID]
 	if invoice == nil {
 		return nil, apperr.NotFound("发票不存在")
 	}
-	if invoice.Status == "issued" {
-		return nil, apperr.Conflict("发票已开具")
+	if invoice.Status != "processing" {
+		return nil, apperr.Conflict("仅待开具发票可开具")
+	}
+	order := s.orders[invoice.OrderID]
+	if order == nil || order.UserID != invoice.UserID || order.Status != billing.OrderPaid || order.AmountCents != invoice.AmountCents {
+		return nil, apperr.Conflict("关联订单不可开票或金额不一致")
 	}
 	now := time.Now().UTC()
 	invoice.Status = "issued"
 	invoice.IssuedAt = &now
-	invoice.FileURL = s.absoluteURL("/api/v1/invoices/" + invoice.ID + "/file")
+	// 开具记录尚未对接税务文件存储，不能返回不存在的下载地址。
+	invoice.FileURL = ""
 	s.auditLocked(actor, "admin.invoice.issue", "invoice", invoice.ID, "开具发票")
 	result := copyValue(*invoice)
 	return &result, nil
@@ -2227,9 +2266,13 @@ func (s *Service) IssueInvoice(actor identity.Actor, invoiceID string) (*billing
 // AdminDataExport returns a redacted snapshot. Bulk exports are high-risk, so
 // phone numbers are masked and the operation is written to the audit log; the
 // masked value still lets finance reconcile rows by suffix.
-func (s *Service) AdminDataExport(actor identity.Actor) map[string]any {
+func (s *Service) AdminDataExport(actor identity.Actor) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "data.export")
+	if err != nil {
+		return nil, err
+	}
 	users := make([]identity.User, 0, len(s.users))
 	for _, user := range s.users {
 		item := copyValue(*user)
@@ -2255,7 +2298,7 @@ func (s *Service) AdminDataExport(actor identity.Actor) map[string]any {
 		"ledger":       ledger,
 		"audits":       copyValue(s.audits),
 		"maskedFields": []string{"users[].phone"},
-	}
+	}, nil
 }
 
 // AdminExportCSV renders one export table as CSV so finance can work in a
@@ -2264,6 +2307,10 @@ func (s *Service) AdminExportCSV(actor identity.Actor, table string) ([]byte, st
 	normalized := strings.ToLower(strings.TrimSpace(table))
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "data.export")
+	if permissionErr != nil {
+		return nil, "", permissionErr
+	}
 	var header []string
 	var rows [][]string
 	switch normalized {
@@ -2368,18 +2415,24 @@ func (s *Service) AdminExportCSV(actor identity.Actor, table string) ([]byte, st
 		}
 		sort.SliceStable(feedbacks, func(i, j int) bool { return feedbacks[i].CreatedAt.After(feedbacks[j].CreatedAt) })
 		for _, feedback := range feedbacks {
-			latestReply := ""
+			firstReply := feedback.Reply
+			latestReply := feedback.Reply
 			if len(feedback.Replies) > 0 {
+				firstReply = feedback.Replies[0].Body
 				latest := feedback.Replies[len(feedback.Replies)-1]
 				latestReply = latest.CreatedAt.In(chinaNow().Location()).Format("2006-01-02 15:04") + " " + latest.ActorName + "：" + latest.Body
 			}
-			rows = append(rows, []string{
+			row := []string{
 				feedback.ID, feedback.UserID, feedback.UserName, feedback.Status, feedback.Contact,
-				feedback.Content, fmt.Sprintf("%d", len(feedback.Images)), feedback.Reply,
+				feedback.Content, fmt.Sprintf("%d", len(feedback.Images)), firstReply,
 				fmt.Sprintf("%d", len(feedback.Replies)), latestReply,
 				feedback.CreatedAt.In(chinaNow().Location()).Format("2006-01-02 15:04"),
 				feedback.UpdatedAt.In(chinaNow().Location()).Format("2006-01-02 15:04"),
-			})
+			}
+			for i := range row {
+				row[i] = csvLiteral(row[i])
+			}
+			rows = append(rows, row)
 		}
 	default:
 		return nil, "", apperr.BadRequest("不支持的导出表，可选 users、orders、ledger、audits、works、feedback")

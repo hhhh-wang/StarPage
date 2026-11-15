@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -22,8 +23,8 @@ type AdminTagInput struct {
 }
 
 func (s *Service) AdminTags() []admin.TagDefinition {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	result := make([]admin.TagDefinition, 0, len(s.tags))
 	for _, tag := range s.tags {
 		item := copyValue(*tag)
@@ -47,7 +48,10 @@ func (s *Service) UpsertAdminTag(actor identity.Actor, tagID string, input Admin
 	if name == "" || len([]rune(name)) > 20 {
 		return nil, apperr.BadRequest("标签名称需为 1-20 个字符")
 	}
-	category := truncateRunes(strings.TrimSpace(input.Category), 20)
+	category := strings.TrimSpace(input.Category)
+	if len([]rune(category)) > 20 {
+		return nil, apperr.BadRequest("标签分类最多 20 个字符")
+	}
 	if category == "" {
 		category = "主题"
 	}
@@ -55,11 +59,18 @@ func (s *Service) UpsertAdminTag(actor identity.Actor, tagID string, input Admin
 	if color == "" {
 		color = "#6D4C91"
 	}
-	if !strings.HasPrefix(color, "#") || len(color) != 7 {
+	if !regexp.MustCompile(`^#[0-9a-fA-F]{6}$`).MatchString(color) {
 		return nil, apperr.BadRequest("标签颜色需为 #RRGGBB")
+	}
+	if input.Sort < 0 || input.Sort > 9999 {
+		return nil, apperr.BadRequest("标签排序需为 0–9999")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
 	tag := s.tags[tagID]
 	if tagID != "" && tag == nil {
 		return nil, apperr.NotFound("标签不存在")
@@ -116,12 +127,21 @@ func (s *Service) UpsertAdminTag(actor identity.Actor, tagID string, input Admin
 func (s *Service) DeleteAdminTag(actor identity.Actor, tagID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return err
+	}
 	tag := s.tags[tagID]
 	if tag == nil {
 		return apperr.NotFound("标签不存在")
 	}
 	if usage := s.tagUsageLocked(tag.Name); usage > 0 {
 		return apperr.Conflict(fmt.Sprintf("标签仍被 %d 部作品使用，请先停用或改名", usage))
+	}
+	for _, series := range s.series {
+		if containsString(series.Tags, tag.Name) {
+			return apperr.Conflict("标签仍被系列使用，请先停用或修改引用")
+		}
 	}
 	delete(s.tags, tagID)
 	s.auditLocked(actor, "admin.tag.delete", "tag", tagID, "删除标签《"+tag.Name+"》")
@@ -140,11 +160,16 @@ func (s *Service) AdminTagSuggestedWorks(tagID string, limit int) ([]content.Wor
 		return nil, apperr.NotFound("标签不存在")
 	}
 	result := make([]content.Work, 0)
+	publications := s.latestPublicationsLocked()
 	for _, work := range s.works {
-		if work.DeletedAt != nil || work.Status != content.StatusPublished || !containsString(work.Tags, tag.Name) {
+		publication := publications[work.ID]
+		if work.DeletedAt != nil || publication == nil || publication.AuthorID != work.OwnerID || !containsString(work.Tags, tag.Name) {
 			continue
 		}
-		result = append(result, copyValue(*work))
+		item := copyValue(*work)
+		item.Status = content.StatusPublished
+		item.LikeCount, item.FavoriteCount, item.ViewCount = publication.LikeCount, publication.FavoriteCount, publication.ViewCount
+		result = append(result, item)
 	}
 	sort.SliceStable(result, func(i, j int) bool {
 		left := result[i].LikeCount*3 + result[i].FavoriteCount*4 + result[i].ViewCount

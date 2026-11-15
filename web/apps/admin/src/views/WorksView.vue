@@ -1,357 +1,59 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
-import { formatApiError } from "@starpage/api-client";
-
-import AdminIcon from "../components/AdminIcon.vue";
-import AdminModal from "../components/AdminModal.vue";
-import { api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { Work } from "../types";
-
-type WorkDetailResponse = {
-  work: Work;
-  book?: {
-    story: string;
-    synopsis: string;
-    characters: unknown[];
-    shots: unknown[];
-  };
-};
-
-const toast = useToast();
-const session = useAdminSession();
-const works = ref<Work[]>([]);
-const loading = ref(true);
-const query = ref("");
-const status = ref("all");
-const type = ref("all");
-const selected = ref<WorkDetailResponse | null>(null);
-const detailOpen = ref(false);
-const submitting = ref(false);
-const editOpen = ref(false);
-const editingWork = ref<Work | null>(null);
-const editForm = reactive({ tags: "", style: "", ageRange: "", seriesId: "" });
-const seriesOptions = ref<Array<{ series: { id: string; title: string } }>>([]);
-const view = ref<"active" | "trash">("active");
-const trash = ref<Work[]>([]);
-const trashLoading = ref(false);
-const selectedWorkIDs = ref<string[]>([]);
-const batchOpen = ref(false);
-const batchAction = ref<"takedown" | "restore">("takedown");
-const batchForm = reactive({ reason: "", note: "" });
-const batchResult = ref<{ requested: number; succeeded: number; failed: number; errors: string[] } | null>(null);
-let searchTimer: number | undefined;
-
-async function load() {
-  loading.value = true;
-  selectedWorkIDs.value = [];
-  try {
-    if (view.value === "trash") {
-      works.value = [];
-      await loadTrash();
-      return;
-    }
-    works.value = await api.get<Work[]>("/api/admin/v1/works", {
-      q: query.value.trim(),
-      status: status.value,
-      type: type.value,
-    });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
-}
-
-const selectableWorks = computed(() =>
-  works.value.filter((work) =>
-    batchAction.value === "takedown" ? work.status === "published" : work.status === "draft",
-  ),
-);
-const allSelectableSelected = computed(() =>
-  selectableWorks.value.length > 0 &&
-  selectableWorks.value.every((work) => selectedWorkIDs.value.includes(work.id)),
-);
-
-function isSelectable(work: Work) {
-  return batchAction.value === "takedown" ? work.status === "published" : work.status === "draft";
-}
-
-function toggleWorkSelection(work: Work) {
-  if (!isSelectable(work)) return;
-  selectedWorkIDs.value = selectedWorkIDs.value.includes(work.id)
-    ? selectedWorkIDs.value.filter((id) => id !== work.id)
-    : [...selectedWorkIDs.value, work.id];
-}
-
-function toggleSelectAll() {
-  selectedWorkIDs.value = allSelectableSelected.value ? [] : selectableWorks.value.map((work) => work.id);
-}
-
-function openBatch(action: "takedown" | "restore") {
-  batchAction.value = action;
-  batchResult.value = null;
-  batchForm.reason = "";
-  batchForm.note = "复核通过，批量恢复公开";
-  selectedWorkIDs.value = [];
-  batchOpen.value = true;
-}
-
-async function submitBatch() {
-  if (!selectedWorkIDs.value.length) {
-    toast.error("请先选择作品");
-    return;
-  }
-  if (batchAction.value === "takedown" && !batchForm.reason.trim()) {
-    toast.error("请填写批量下架原因");
-    return;
-  }
-  const actionLabel = batchAction.value === "takedown" ? "下架" : "恢复公开";
-  if (!window.confirm(`确认批量${actionLabel} ${selectedWorkIDs.value.length} 个作品？`)) return;
-  submitting.value = true;
-  try {
-    batchResult.value = await api.post<typeof batchResult.value>(
-      `/api/admin/v1/works/batch/${batchAction.value}`,
-      {
-        workIds: selectedWorkIDs.value,
-        reason: batchForm.reason.trim(),
-        note: batchForm.note.trim(),
-      },
-    );
-    toast.success(`批量${actionLabel}完成：成功 ${batchResult.value?.succeeded ?? 0} 个`);
-    selectedWorkIDs.value = [];
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function loadTrash() {
-  trashLoading.value = true;
-  try {
-    trash.value = await api.get<Work[]>("/api/admin/v1/works/trash", { q: query.value.trim() });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    trashLoading.value = false;
-  }
-}
-
-async function restoreTrash(work: Work) {
-  if (!window.confirm(`确认将《${work.title}》恢复到草稿？`)) return;
-  try {
-    await api.post(`/api/admin/v1/works/${work.id}/trash/restore`);
-    toast.success("作品已恢复为草稿");
-    await loadTrash();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function purgeTrash(work: Work) {
-  if (!window.confirm(`彻底删除《${work.title}》？该操作不可撤销。`)) return;
-  try {
-    await api.delete(`/api/admin/v1/works/${work.id}/trash`);
-    toast.success("作品已彻底删除");
-    await loadTrash();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function switchView(next: "active" | "trash") {
-  view.value = next;
-  void load();
-}
-
-function scheduleSearch() {
-  if (searchTimer) window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(load, 300);
-}
-
-async function openDetail(work: Work) {
-  try {
-    selected.value = await api.get<WorkDetailResponse>(`/api/admin/v1/works/${work.id}`);
-    detailOpen.value = true;
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function takeDown() {
-  if (!selected.value) return;
-  const reason = window.prompt("请输入下架原因（会通知作者并写入审计日志）", "内容不符合公开规范");
-  if (!reason || !reason.trim()) return;
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/works/${selected.value.work.id}/takedown`, { reason: reason.trim() });
-    toast.success("作品已下架");
-    detailOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function restore() {
-  if (!selected.value) return;
-  if (!window.confirm(`确认恢复《${selected.value.work.title}》公开？恢复后读者可立即访问。`)) return;
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/works/${selected.value.work.id}/restore`, { note: "复核通过，恢复公开" });
-    toast.success("作品已恢复公开");
-    detailOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function loadSeriesOptions() {
-  try {
-    seriesOptions.value = await api.get<typeof seriesOptions.value>("/api/admin/v1/series");
-  } catch {
-    seriesOptions.value = [];
-  }
-}
-
-function openEdit(work: Work) {
-  editingWork.value = work;
-  editForm.tags = (work.tags || []).join("、");
-  editForm.style = work.style || "";
-  editForm.ageRange = work.ageRange || "";
-  editForm.seriesId = (work as Work & { seriesId?: string }).seriesId || "";
-  editOpen.value = true;
-}
-
-async function saveEdit() {
-  if (!editingWork.value) return;
-  submitting.value = true;
-  try {
-    await api.patch(`/api/admin/v1/works/${editingWork.value.id}`, {
-      tags: editForm.tags.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-      style: editForm.style,
-      ageRange: editForm.ageRange,
-      seriesId: editForm.seriesId,
-    });
-    toast.success("作品标签与分类已更新");
-    editOpen.value = false;
-    detailOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-function date(value?: string) {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function statusLabel(value: string) {
-  return { draft: "草稿", pending: "审核中", published: "已发布", rejected: "已驳回", archived: "已归档" }[value] || value;
-}
-
-function openPublic(title: string) {
-  window.open(`http://localhost:3000/square?q=${encodeURIComponent(title)}`, "_blank", "noopener");
-}
-
-watch([status, type], () => {
-  if (view.value === "active") void load();
-});
-onMounted(() => {
-  void load();
-  void loadSeriesOptions();
-});
+import { computed,onBeforeUnmount,onMounted,reactive,ref,watch } from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
+import { ApiError,formatApiError } from '@starpage/api-client';
+import AdminModal from '../components/AdminModal.vue';
+import ContentPreview from '../components/ContentPreview.vue';
+import { api,SITE_BASE_URL } from '../lib/api';
+import { useAdminSession } from '../stores/session';
+import type { Work,AdminWorkDetail } from '../types';
+import './content/operations.css';
+type Action='takedown'|'restore'|'edit'|'trash-restore'|'purge'|'batch-takedown'|'batch-restore';
+const session=useAdminSession();
+const rows=ref<Work[]>([]),loading=ref(false),loaded=ref(false),error=ref(''),message=ref('');
+const view=ref<'active'|'trash'>('active'),query=ref(''),search=ref(''),status=ref('all'),type=ref('all'),page=ref(1),selection=ref<string[]>([]);
+const pages=computed(()=>Math.max(1,Math.ceil(rows.value.length/20))),visible=computed(()=>rows.value.slice((page.value-1)*20,page.value*20));
+const detailOpen=ref(false),detail=ref<AdminWorkDetail|null>(null),detailID=ref(''),detailLoading=ref(false),detailError=ref(''),previewMode=ref('draft');
+const actionOpen=ref(false),action=ref<Action>('takedown'),targets=ref<Work[]>([]),saving=ref(false),checking=ref(false),needsCheck=ref(false),checked=ref(false),confirmed=ref(false),actionError=ref('');
+const form=reactive({reason:'',tags:'',style:'',ageRange:'',seriesId:'',confirmTitle:''});
+const series=ref<Array<{series:{id:string;title:string;ownerId:string}}>>([]),seriesLoading=ref(false),seriesError=ref('');
+const batch=ref<{requested:number;succeeded:number;failed:number;errors:string[]}|null>(null),inspection=ref<string[]>([]);
+let disposed=false,listVersion=0,detailVersion=0,seriesVersion=0;
+const actionTitle=computed(()=>({takedown:'下架作品',restore:'恢复公开',edit:'标签与分类','trash-restore':'从回收站恢复',purge:'彻底删除作品','batch-takedown':'批量下架作品','batch-restore':'批量恢复公开'}[action.value]));
+const ownedSeries=computed(()=>series.value.filter(row=>row.series.ownerId===targets.value[0]?.ownerId));
+function permission(kind:Action){return ['edit','trash-restore','purge'].includes(kind)?'works.write':'reviews.write';}
+function label(value:string){return ({book:'星页',video:'视频',card:'卡牌',image:'图片',audio:'音频',draft:'草稿',pending:'审核中',published:'已发布',rejected:'已驳回',archived:'已归档',unpublished:'已撤回',superseded:'已替代',removed:'举报下架'} as Record<string,string>)[value]||value;}
+function date(value?:string){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'—';}
+async function load(){if(saving.value)return;const version=++listVersion;loading.value=true;error.value='';try{const value=await api.get<Work[]>(view.value==='trash'?'/api/admin/v1/works/trash':'/api/admin/v1/works',{q:search.value,status:status.value,type:type.value});if(disposed||version!==listVersion)return;rows.value=value;loaded.value=true;page.value=Math.min(page.value,pages.value);selection.value=selection.value.filter(id=>value.some(row=>row.id===id));}catch(failure){if(!disposed&&version===listVersion)error.value=formatApiError(failure);}finally{if(version===listVersion)loading.value=false;}}
+function submitSearch(){search.value=query.value.trim();page.value=1;selection.value=[];void load();}
+function toggle(id:string){selection.value=selection.value.includes(id)?selection.value.filter(value=>value!==id):[...selection.value,id].slice(0,50);}
+function togglePage(){const ids=visible.value.map(row=>row.id);selection.value=ids.every(id=>selection.value.includes(id))?selection.value.filter(id=>!ids.includes(id)):[...new Set([...selection.value,...ids])].slice(0,50);}
+async function openDetail(work:Work){if(saving.value||checking.value)return;detailID.value=work.id;detailOpen.value=true;detail.value=null;previewMode.value='draft';await loadDetail();}
+async function loadDetail(){const id=detailID.value,version=++detailVersion;detailLoading.value=true;detailError.value='';try{const value=await api.get<AdminWorkDetail>(`/api/admin/v1/works/${encodeURIComponent(id)}`);if(!disposed&&version===detailVersion)detail.value=value;}catch(failure){if(!disposed&&version===detailVersion)detailError.value=formatApiError(failure);}finally{if(version===detailVersion)detailLoading.value=false;}}
+async function loadSeries(){const version=++seriesVersion;seriesLoading.value=true;seriesError.value='';try{const value=await api.get<typeof series.value>('/api/admin/v1/series');if(!disposed&&version===seriesVersion)series.value=value;}catch(failure){if(!disposed&&version===seriesVersion)seriesError.value=formatApiError(failure);}finally{if(version===seriesVersion)seriesLoading.value=false;}}
+function openAction(kind:Action,work?:Work){if(saving.value||checking.value||!session.can(permission(kind)))return;if(needsCheck.value){actionOpen.value=true;return;}targets.value=work?[{...work}]:rows.value.filter(row=>selection.value.includes(row.id)).map(row=>({...row}));if(!targets.value.length)return;action.value=kind;Object.assign(form,{reason:'',tags:(work?.tags||[]).join('、'),style:work?.style||'',ageRange:work?.ageRange||'',seriesId:work?.seriesId||'',confirmTitle:''});confirmed.value=false;actionError.value='';batch.value=null;checked.value=false;inspection.value=[];actionOpen.value=true;if(kind==='edit')void loadSeries();}
+async function execute(){if(saving.value||needsCheck.value||checking.value||!session.can(permission(action.value)))return;if(!confirmed.value){actionError.value='请先核对受影响作品并勾选确认。';return;}if(!['edit','purge','trash-restore'].includes(action.value)&&(!form.reason.trim()||[...form.reason.trim()].length>200)){actionError.value='请填写 1–200 字的操作说明。';return;}if(action.value==='purge'&&form.confirmTitle!==targets.value[0]?.title){actionError.value='请输入作品完整标题确认彻底删除。';return;}
+ const kind=action.value,target=targets.value[0],ids=targets.value.map(row=>row.id),reason=form.reason.trim();
+ const payload={tags:form.tags.split(/[、,，]/).map(v=>v.trim()).filter(Boolean),style:form.style.trim(),ageRange:form.ageRange.trim(),seriesId:form.seriesId,expectedUpdatedAt:target?.updatedAt};
+ if(kind==='edit'&&(seriesLoading.value||seriesError.value)){actionError.value='系列信息尚未成功读取，请重试后保存。';return;}
+ saving.value=true;actionError.value='';listVersion++;detailVersion++;loading.value=false;detailLoading.value=false;
+ try{const base=`/api/admin/v1/works/${encodeURIComponent(target.id)}`;if(kind==='edit')await api.patch(base,payload);else if(kind.startsWith('batch-'))batch.value=await api.post(`/api/admin/v1/works/batch/${kind.slice(6)}`,{workIds:ids,reason,note:reason});else if(kind==='purge')await api.delete(base+'/trash');else await api.post(base+(kind==='trash-restore'?'/trash/restore':'/'+kind),{reason,note:reason});if(disposed)return;message.value=batch.value?`批量完成：成功 ${batch.value.succeeded}，失败 ${batch.value.failed}。`:'操作已完成，正在更新列表。';selection.value=[];if(!batch.value)actionOpen.value=false;}catch(failure){if(disposed)return;needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500||failure.status===409;actionError.value=needsCheck.value?'结果未确认或状态已变化，请先查询核对，不要重复提交。':formatApiError(failure);}finally{saving.value=false;}
+ if(!disposed&&!needsCheck.value&&!actionError.value){await load();if(detailOpen.value&&kind!=='purge')await loadDetail();if(kind==='purge')detailOpen.value=false;}}
+async function inspect(){if(checking.value||saving.value)return;checking.value=true;checked.value=false;inspection.value=[];try{const results=await Promise.all(targets.value.map(async work=>{try{const value=await api.get<AdminWorkDetail>(`/api/admin/v1/works/${encodeURIComponent(work.id)}`);return `${value.work.title}：${value.work.deletedAt?'在回收站':label(value.work.status)}，更新于 ${date(value.work.updatedAt)}`;}catch(failure){if(failure instanceof ApiError&&failure.status===404)return `${work.title}：服务器未找到该作品，请结合审计核对。`;throw failure;}}));if(!disposed){inspection.value=results;checked.value=true;}}catch(failure){if(!disposed)actionError.value=`查询失败：${formatApiError(failure)}`;}finally{checking.value=false;}}
+function accept(){if(!checked.value||checking.value)return;needsCheck.value=false;actionOpen.value=false;void load();if(detailOpen.value)void loadDetail();}
+watch([view,status,type],()=>{page.value=1;selection.value=[];rows.value=[];loaded.value=false;void load();});watch(()=>JSON.stringify(form),()=>confirmed.value=false,{flush:'sync'});
+onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value&&!needsCheck.value);onMounted(load);onBeforeUnmount(()=>{disposed=true;listVersion++;detailVersion++;seriesVersion++;});
 </script>
-
-<template>
-  <div class="works-admin-view">
-    <div class="admin-page-head"><div><p class="admin-eyebrow">CONTENT INVENTORY</p><h2>作品管理</h2><p>检查平台作品状态、内容结构与公开信息。管理操作不直接改写创作草稿。</p></div><div class="admin-head-actions"><span class="admin-result-count">{{ works.length }} 个作品</span><button class="admin-secondary" @click="load"><AdminIcon name="refresh" :size="15" /> 刷新</button></div></div>
-    <div class="admin-main-tabs"><button :class="{ active: view === 'active' }" @click="switchView('active')">作品列表</button><button :class="{ active: view === 'trash' }" @click="switchView('trash')">回收站</button></div>
-    <div v-if="view === 'trash'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">RECYCLE BIN</p><h3>回收站</h3><p>软删除的作品在这里保留，可恢复为草稿或彻底删除。</p></div><span class="admin-result-count">{{ trash.length }} 个作品</span></div>
-      <div v-if="trashLoading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else-if="trash.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>作品</th><th>作者</th><th>类型</th><th>删除时间</th><th>操作</th></tr></thead><tbody><tr v-for="work in trash" :key="work.id"><td><div class="table-stack"><strong>{{ work.title }}</strong><small>{{ work.id }}</small></div></td><td>{{ work.ownerName }}</td><td>{{ work.type }}</td><td>{{ date(work.deletedAt || work.updatedAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('works.write')" class="admin-text-btn" @click="restoreTrash(work)">恢复</button><button v-if="session.can('works.write')" class="admin-text-btn danger" @click="purgeTrash(work)">彻底删除</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="book" :size="26" /><strong>回收站为空</strong><p>被作者删除的作品会出现在这里。</p></div>
-    </div>
-    <div v-show="view === 'active'" class="admin-filter-bar">
-      <label class="admin-search"><AdminIcon name="search" :size="16" /><input v-model="query" placeholder="搜索书名、作者或作品 ID" @input="scheduleSearch" /></label>
-      <label class="admin-select"><AdminIcon name="filter" :size="15" /><select v-model="status"><option value="all">全部状态</option><option value="draft">草稿</option><option value="pending">审核中</option><option value="published">已发布</option><option value="rejected">已驳回</option></select></label>
-      <label class="admin-select"><AdminIcon name="book" :size="15" /><select v-model="type"><option value="all">全部类型</option><option value="book">绘本</option><option value="video">视频</option><option value="card">卡牌</option><option value="image">图片</option></select></label>
-      <div class="admin-batch-tools">
-        <span>{{ selectedWorkIDs.length }} 个已选</span>
-        <button v-if="session.can('reviews.write')" class="admin-secondary" @click="openBatch('takedown')">批量下架</button>
-        <button v-if="session.can('reviews.write')" class="admin-secondary" @click="openBatch('restore')">批量恢复</button>
-      </div>
-    </div>
-
-    <div v-if="loading" class="works-admin-grid"><div v-for="i in 6" :key="i" class="admin-work-card skeleton-card"><div class="skeleton" /></div></div>
-    <div v-else-if="works.length" class="works-admin-grid">
-      <article v-for="work in works" :key="work.id" class="admin-work-card" :class="{ selected: selectedWorkIDs.includes(work.id) }" @click="openDetail(work)">
-        <label v-if="session.can('reviews.write')" class="admin-work-select" :class="{ disabled: !isSelectable(work) }" @click.stop>
-          <input
-            type="checkbox"
-            :checked="selectedWorkIDs.includes(work.id)"
-            :disabled="!isSelectable(work)"
-            :aria-label="`选择《${work.title}》`"
-            @change="toggleWorkSelection(work)"
-          />
-        </label>
-        <div class="admin-work-cover" :style="{ backgroundImage: `url(${work.coverUrl})` }"><span class="admin-status" :class="work.status">{{ statusLabel(work.status) }}</span><span class="work-type-tag">{{ work.type }}</span></div>
-        <div class="admin-work-copy"><div><h3>{{ work.title }}</h3><p>{{ work.ownerName }} · {{ work.pageCount }} 页 · {{ work.style }}</p></div><button class="admin-icon-btn" @click.stop="openDetail(work)"><AdminIcon name="more" :size="16" /></button></div>
-        <div class="admin-work-stats"><span><AdminIcon name="heart" :size="12" /> {{ work.likeCount }}</span><span><AdminIcon name="eye" :size="12" /> {{ work.viewCount }}</span><span>{{ date(work.updatedAt) }}</span></div>
-      </article>
-    </div>
-    <div v-else class="admin-empty"><AdminIcon name="book" :size="26" /><strong>没有匹配的作品</strong><p>调整筛选条件后再试。</p></div>
-
-    <AdminModal :open="detailOpen" title="作品详情" subtitle="CONTENT REVIEW" width="760px" @close="detailOpen = false">
-      <template v-if="selected">
-        <div class="work-detail-head"><div class="work-detail-cover" :style="{ backgroundImage: `url(${selected.work.coverUrl})` }" /><div><div class="detail-badges"><span class="admin-status" :class="selected.work.status">{{ statusLabel(selected.work.status) }}</span><span class="role-badge">{{ selected.work.type }}</span></div><h3>{{ selected.work.title }}</h3><p>{{ selected.work.ownerName }} · {{ selected.work.ageRange }} · {{ selected.work.ratio }}</p><small>{{ selected.work.id }}</small></div></div>
-        <div class="detail-stat-grid"><div><span>页面</span><strong>{{ selected.work.pageCount }}</strong></div><div><span>喜欢</span><strong>{{ selected.work.likeCount }}</strong></div><div><span>收藏</span><strong>{{ selected.work.favoriteCount }}</strong></div><div><span>阅读</span><strong>{{ selected.work.viewCount }}</strong></div></div>
-        <div class="detail-section"><h4>内容摘要</h4><p class="work-synopsis">{{ selected.book?.synopsis || "暂无摘要" }}</p><div class="tag-row"><span v-for="tag in selected.work.tags || []" :key="tag">{{ tag }}</span></div></div>
-        <div class="detail-section"><h4>创作结构</h4><div class="structure-row"><span><strong>{{ selected.book?.characters.length || 0 }}</strong> 个角色</span><span><strong>{{ selected.book?.shots.length || 0 }}</strong> 组分镜</span><span><strong>{{ selected.work.pageCount }}</strong> 个页面</span><span><strong>{{ date(selected.work.createdAt) }}</strong> 创建</span></div></div>
-      </template>
-      <template #footer><button class="admin-secondary" @click="detailOpen = false">关闭</button><button v-if="selected && session.can('works.write')" class="admin-secondary" @click="openEdit(selected.work)">标签与分类</button><button v-if="selected?.work.status === 'published' && session.can('reviews.write')" class="admin-secondary danger" :disabled="submitting" @click="takeDown">下架作品</button><button v-if="selected?.work.status === 'draft' && session.can('reviews.write')" class="admin-secondary" :disabled="submitting" @click="restore">恢复公开</button><button v-if="selected?.work.status === 'published'" class="admin-primary" @click="openPublic(selected.work.title)"><AdminIcon name="external" :size="15" /> 查看公开作品</button></template>
-    </AdminModal>
-
-    <AdminModal :open="editOpen" :title="editingWork ? `编辑《${editingWork.title}》` : '标签与分类'" subtitle="WORK CURATION" width="560px" @close="editOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>标签（逗号分隔）</span><input v-model="editForm.tags" placeholder="平台推荐、精选、成长" /></label><label class="admin-field"><span>风格</span><input v-model="editForm.style" maxlength="40" /></label><label class="admin-field"><span>适龄</span><input v-model="editForm.ageRange" maxlength="20" /></label><label class="admin-field full"><span>所属系列</span><select v-model="editForm.seriesId"><option value="">不加入系列</option><option v-for="item in seriesOptions" :key="item.series.id" :value="item.series.id">{{ item.series.title }}</option></select></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>仅调整平台策展元数据，不会修改作者的标题、页面或文档内容。</span></div>
-      <template #footer><button class="admin-secondary" @click="editOpen = false">取消</button><button class="admin-primary" :disabled="submitting" @click="saveEdit">{{ submitting ? "保存中…" : "保存" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="batchOpen" :title="batchAction === 'takedown' ? '批量下架作品' : '批量恢复作品'" subtitle="BATCH OPERATION" width="620px" @close="batchOpen = false">
-      <div class="admin-batch-summary">
-        <div><span>待选作品</span><strong>{{ selectableWorks.length }}</strong></div>
-        <div><span>已选</span><strong>{{ selectedWorkIDs.length }}</strong></div>
-        <button class="admin-secondary" :disabled="!selectableWorks.length" @click="toggleSelectAll">{{ allSelectableSelected ? "取消全选" : "全选当前结果" }}</button>
-      </div>
-      <div v-if="selectableWorks.length" class="admin-batch-list">
-        <label v-for="work in selectableWorks" :key="work.id" class="admin-batch-item">
-          <input type="checkbox" :checked="selectedWorkIDs.includes(work.id)" @change="toggleWorkSelection(work)" />
-          <img :src="work.coverUrl" :alt="work.title" />
-          <span><strong>{{ work.title }}</strong><small>{{ work.ownerName }} · {{ statusLabel(work.status) }} · {{ work.id }}</small></span>
-        </label>
-      </div>
-      <div v-else class="admin-empty compact"><AdminIcon name="book" :size="23" /><strong>没有可操作的作品</strong><p>{{ batchAction === 'takedown' ? "仅已发布作品可批量下架。" : "仅带下架快照的草稿可批量恢复。" }}</p></div>
-      <label v-if="batchAction === 'takedown'" class="admin-field"><span>下架原因（会通知作者并写入审计日志）</span><textarea v-model="batchForm.reason" rows="3" maxlength="200" placeholder="说明违规内容与处理依据" /></label>
-      <label v-else class="admin-field"><span>恢复备注</span><input v-model="batchForm.note" maxlength="200" placeholder="复核通过，批量恢复公开" /></label>
-      <div v-if="batchResult" class="admin-warning" :class="{ success: !batchResult.failed, danger: batchResult.failed }">
-        <AdminIcon name="shield" :size="15" />
-        <span>已处理 {{ batchResult.requested }} 个：成功 {{ batchResult.succeeded }}，失败 {{ batchResult.failed }}。<template v-if="batchResult.errors.length"><br />{{ batchResult.errors.slice(0, 5).join("；") }}</template></span>
-      </div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>批量操作逐个复用单作品领域规则；失败项不会阻断其他作品，结果会完整记入审计日志。</span></div>
-      <template #footer><button class="admin-secondary" @click="batchOpen = false">关闭</button><button class="admin-primary" :disabled="submitting || !selectedWorkIDs.length" @click="submitBatch">{{ submitting ? "处理中…" : `确认${batchAction === 'takedown' ? '下架' : '恢复'} ${selectedWorkIDs.length} 个` }}</button></template>
-    </AdminModal>
-  </div>
-</template>
+<template><div class="content-admin">
+<header class="admin-page-head"><div><p class="admin-eyebrow">CONTENT INVENTORY</p><h2>作品管理</h2><p>查看创作内容与发布快照，按权限管理公开状态和分类。</p></div><button class="admin-secondary" :disabled="loading||saving" @click="load">刷新作品</button></header>
+<div class="content-tabs"><button :aria-pressed="view==='active'" :disabled="saving" @click="view='active'">作品列表</button><button :aria-pressed="view==='trash'" :disabled="saving" @click="view='trash'">回收站</button></div>
+<form class="console-filters" @submit.prevent="submitSearch"><label>搜索作品<input v-model="query" type="search" placeholder="标题、作者或 ID" /></label><template v-if="view==='active'"><label>作品状态<select v-model="status" :disabled="saving"><option value="all">全部状态</option><option v-for="state in ['draft','pending','published','rejected']" :key="state" :value="state">{{ label(state) }}</option></select></label><label>作品类型<select v-model="type" :disabled="saving"><option value="all">全部类型</option><option v-for="kind in ['book','video','card','image','audio']" :key="kind" :value="kind">{{ label(kind) }}</option></select></label></template><button class="admin-primary" :disabled="saving">搜索</button><span>{{ rows.length }} 个结果</span></form>
+<div v-if="error" class="console-error" role="alert">{{ error }}<button @click="load">重试作品列表</button></div><div v-if="message" class="console-message" role="status">{{ message }}</div><div v-if="needsCheck" class="console-error" role="alert">有作品操作结果待核对。<button @click="actionOpen=true">核对操作结果</button></div>
+<div v-if="selection.length&&view==='active'" class="console-selection"><span>已选 {{ selection.length }} / 50 个</span><button class="admin-secondary" :disabled="saving" @click="openAction('batch-takedown')">批量下架</button><button class="admin-secondary" :disabled="saving" @click="openAction('batch-restore')">批量恢复公开</button><button @click="selection=[]">清除选择</button></div>
+<section class="admin-panel"><p v-if="loading&&!loaded" class="console-empty" role="status">正在读取作品…</p><div v-else-if="visible.length" class="console-table-wrap" tabindex="0" role="region" aria-label="作品列表"><table class="admin-table content-admin-table"><thead><tr><th><input v-if="view==='active'&&session.can('reviews.write')" type="checkbox" class="content-checkbox" aria-label="选择本页作品" :checked="visible.every(row=>selection.includes(row.id))" :disabled="saving" @change="togglePage" />作品</th><th>作者 / 类型</th><th>状态</th><th>{{ view==='trash'?'删除时间':'更新时间' }}</th><th>操作</th></tr></thead><tbody><tr v-for="work in visible" :key="work.id"><td><input v-if="view==='active'&&session.can('reviews.write')" type="checkbox" class="content-checkbox" :aria-label="`选择${work.title}`" :checked="selection.includes(work.id)" :disabled="saving" @change="toggle(work.id)" /><strong>{{ work.title }}</strong><code>{{ work.id }}</code></td><td>{{ work.ownerName }}<small>{{ label(work.type) }} · {{ work.pageCount }} 页</small></td><td>{{ label(work.status) }}</td><td>{{ date(view==='trash'?work.deletedAt:work.updatedAt) }}</td><td><div class="content-actions"><button class="admin-text-btn" @click="openDetail(work)">查看详情</button><template v-if="session.can('works.write')"><button v-if="view==='active'" class="admin-text-btn" :disabled="saving" @click="openAction('edit',work)">标签与分类</button><template v-else><button class="admin-text-btn" @click="openAction('trash-restore',work)">恢复草稿</button><button class="admin-text-btn danger" @click="openAction('purge',work)">彻底删除</button></template></template></div></td></tr></tbody></table></div><p v-else-if="!error" class="console-empty">{{ view==='trash'?'回收站暂无匹配作品。':'暂无匹配作品，请调整搜索条件。' }}</p></section>
+<nav v-if="pages>1" class="console-pagination" aria-label="作品分页"><button class="admin-secondary" :disabled="page<=1" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages" @click="page++">下一页</button></nav>
+<AdminModal :open="detailOpen" title="作品详情" width="980px" :busy="saving" @close="detailOpen=false"><div class="content-detail"><p v-if="detailLoading" role="status">读取作品详情…</p><div v-if="detailError" class="console-error" role="alert">{{ detailError }}<button @click="loadDetail">重试详情</button></div><template v-if="detail"><h3>{{ detail.work.title }}</h3><dl><dt>作者</dt><dd>{{ detail.work.ownerName }} · {{ detail.work.ownerId }}</dd><dt>状态 / 类型</dt><dd>{{ label(detail.work.status) }} · {{ label(detail.work.type) }}</dd><dt>互动统计</dt><dd>{{ detail.work.viewCount }} 阅读 · {{ detail.work.likeCount }} 喜欢 · {{ detail.work.favoriteCount }} 收藏</dd></dl>
+<template v-if="session.can('works.preview')"><div class="content-tabs"><button :aria-pressed="previewMode==='draft'" @click="previewMode='draft'">当前创作内容</button><button :disabled="!detail.publication" :aria-pressed="previewMode==='snapshot'" @click="previewMode='snapshot'">最新发布快照</button></div><template v-if="previewMode==='snapshot'&&detail.publication"><p>快照 {{ detail.publication.id }} · {{ label(detail.publication.status) }} · 版本 {{ detail.publication.revision }}</p><ContentPreview :pages="detail.publication.pages||[]" label="发布快照" /></template><template v-else><ContentPreview v-if="detail.document" :pages="detail.document.pages" label="创作草稿" /><template v-else-if="detail.video"><p class="content-text">{{ detail.video.script }}</p><article v-for="shot in detail.video.shots" :key="shot.id"><img v-if="shot.imageUrl" class="content-media" v-media-src="shot.imageUrl" alt="视频镜头" /><p>{{ shot.narration }} · {{ shot.duration }} 秒</p></article></template><template v-else-if="detail.cardSet"><article v-for="card in detail.cardSet.cards" :key="card.id"><h3>{{ card.name }}</h3><img v-if="card.imageUrl" class="content-media" v-media-src="card.imageUrl" :alt="card.name" /><p>{{ card.backstory }}</p></article></template><p v-else>尚无结构化页面。</p><details v-if="detail.book"><summary>查看故事与创作结构</summary><p>{{ detail.book.synopsis }}</p><p>{{ detail.book.story }}</p><span>{{ detail.book.characters?.length||0 }} 个角色 · {{ detail.book.shots?.length||0 }} 组分镜</span></details></template></template><p v-else class="content-notice">当前角色可查看作品资料，内容预览需要相应权限。</p></template></div><template #footer><button class="admin-secondary" @click="detailOpen=false">关闭</button><template v-if="detail&&!detail.work.deletedAt"><button v-if="detail.publicPublicationId&&session.can('reviews.write')" class="admin-secondary danger" :disabled="saving" @click="openAction('takedown',detail.work)">下架作品</button><button v-if="detail.restorablePublicationId&&session.can('reviews.write')" class="admin-secondary" :disabled="saving" @click="openAction('restore',detail.work)">恢复公开</button><a v-if="detail.publicPublicationId" class="admin-primary" :href="`${SITE_BASE_URL}/read/${encodeURIComponent(detail.publicPublicationId)}`" target="_blank" rel="noopener">查看公开作品</a></template></template></AdminModal>
+<AdminModal :open="actionOpen" :title="actionTitle" width="720px" :busy="saving||checking" @close="actionOpen=false"><div class="content-detail"><ul class="content-targets"><li v-for="work in targets" :key="work.id">{{ work.title }} · {{ work.id }}</li></ul><div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div><template v-if="needsCheck"><button class="admin-secondary" :disabled="checking" @click="inspect">查询受影响作品</button><ul><li v-for="line in inspection" :key="line">{{ line }}</li></ul><button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，更新显示</button></template><template v-else-if="batch"><strong>{{ message }}</strong><ul><li v-for="line in batch.errors" :key="line">{{ line }}</li></ul></template><template v-else><fieldset class="content-fields" :disabled="saving"><template v-if="action==='edit'"><p class="content-notice">仅修改作品分类。已发布快照保持原内容，新的分类随后续发布生效。</p><label class="admin-field"><span>标签，最多 12 个</span><input v-model="form.tags" placeholder="用逗号分隔" /></label><label class="admin-field"><span>风格</span><input v-model="form.style" maxlength="40" /></label><label class="admin-field"><span>适龄说明</span><input v-model="form.ageRange" maxlength="20" /></label><label class="admin-field"><span>同作者系列</span><select v-model="form.seriesId" :disabled="seriesLoading||!!seriesError"><option value="">不加入系列</option><option v-for="row in ownedSeries" :key="row.series.id" :value="row.series.id">{{ row.series.title }}</option></select></label><div v-if="seriesError" class="console-error" role="alert">{{ seriesError }}<button @click="loadSeries">重试系列</button></div></template><template v-else><p class="content-notice">{{ action.includes('restore')? '从回收站恢复不会公开作品；恢复公开只使用曾经审核通过的撤回快照。':action==='purge'?'彻底删除不可撤销。关联实体订单、存证或执行中任务时服务器会拒绝删除。':'下架会停止该作品全部公开快照，并撤销尚未完成的发布审核。' }}</p>
+<label v-if="!['purge','trash-restore'].includes(action)" class="admin-field"><span>操作说明</span><textarea v-model="form.reason" rows="3" maxlength="200" /></label><label v-if="action==='purge'" class="admin-field"><span>输入完整作品标题</span><input v-model="form.confirmTitle" /></label></template><label class="console-check"><input v-model="confirmed" type="checkbox" /><span>已核对上述作品和操作内容，确认执行。</span></label></fieldset></template></div><template #footer><button class="admin-secondary" :disabled="saving||checking" @click="actionOpen=false">关闭</button><button v-if="!needsCheck&&!batch" class="admin-primary" :disabled="saving||!confirmed" @click="execute">{{ saving?'处理中…':'确认执行' }}</button></template></AdminModal>
+</div></template>

@@ -64,7 +64,7 @@ func generateStory(prompt string, book *content.Book, style string) storyResult 
 			Gender:     "不限定",
 			Appearance: "圆脸、明亮的眼睛，背着旧帆布小包，围巾一角缝着一颗小星星",
 			Style:      style,
-			Prompt:     "温柔勇敢的孩子，东方手绘绘本角色，暖色光影，清晰轮廓",
+			Prompt:     "温柔勇敢的孩子，东方手绘故事角色，暖色光影，清晰轮廓",
 			Status:     "ready",
 			CreatedAt:  now,
 		},
@@ -77,7 +77,7 @@ func generateStory(prompt string, book *content.Book, style string) storyResult 
 			Gender:     "不限定",
 			Appearance: "小巧灵动，身上有会发光的纹路，情绪变化时纹路会改变颜色",
 			Style:      style,
-			Prompt:     "可爱的幻想伙伴，半透明光效，治愈童话绘本风格",
+			Prompt:     "可爱的幻想伙伴，半透明光效，治愈童话插画风格",
 			Status:     "ready",
 			CreatedAt:  now,
 		},
@@ -90,7 +90,7 @@ func generateStory(prompt string, book *content.Book, style string) storyResult 
 			Gender:     "不限定",
 			Appearance: "披着深蓝斗篷，手持一盏旧提灯，笑容安静",
 			Style:      style,
-			Prompt:     "温和的守灯人，星光、旧提灯、蓝金色调，故事绘本角色",
+			Prompt:     "温和的守灯人，星光、旧提灯、蓝金色调，故事插画角色",
 			Status:     "draft",
 			CreatedAt:  now,
 		},
@@ -113,7 +113,7 @@ func generateStory(prompt string, book *content.Book, style string) storyResult 
 			Title:       fmt.Sprintf("镜头 %d · %s", i+1, []string{"信来了", "同行", "星光之路", "重新点亮", "种子花园"}[i]),
 			Description: description,
 			Narration:   truncateRunes(storyParagraph(story, i), 120),
-			Visual:      fmt.Sprintf("%s，%s，%s风格，柔和光影，儿童绘本跨页构图，无水印", place, object, style),
+			Visual:      fmt.Sprintf("%s，%s，%s风格，柔和光影，儿童故事跨页构图，无水印", place, object, style),
 			Status:      "ready",
 		})
 	}
@@ -171,7 +171,7 @@ func generateChatReply(prompt string) string {
 可以直接使用的开场：
 “那天清晨，%s悄悄出现在门口，像一件被风送来的礼物。”
 
-如果你愿意，我还可以继续把它扩写成 6 页绘本分镜，或生成角色设定。`, subject, choiceFromPrompt(prompt))
+如果你愿意，我还可以继续把它扩写成 6 页星页分镜，或生成角色设定。`, subject, choiceFromPrompt(prompt))
 }
 
 func splitStoryParagraphs(story string) []string {

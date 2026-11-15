@@ -6,6 +6,11 @@ export default defineNuxtConfig({
     "~/assets/css/home.css",
     "~/assets/css/pages.css",
     "~/assets/css/reader.css",
+    "~/assets/css/public-refresh.css",
+    "~/assets/css/reading-refresh.css",
+    "~/assets/css/editorial-refresh.css",
+    "~/assets/css/academy-refresh.css",
+    "~/assets/css/information-refresh.css",
   ],
   runtimeConfig: {
     public: {
@@ -21,7 +26,7 @@ export default defineNuxtConfig({
       meta: [
         {
           name: "description",
-          content: "AI 绘本创作、阅读社区与 AIGC 教育平台。",
+          content: "AI 故事创作、阅读社区与 AIGC 教育平台。",
         },
       ],
     },

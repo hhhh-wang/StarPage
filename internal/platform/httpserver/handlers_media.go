@@ -1,21 +1,33 @@
 package httpserver
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
 
+	"github.com/hhhh-wang/starpage/internal/media"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) mediaAssets(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Assets(userID(r)))
+	assets, err := s.service.Assets(userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, assets)
 }
 
 func (s *server) favoriteAssets(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.FavoriteAssets(userID(r)))
+	assets, err := s.service.FavoriteAssets(userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, assets)
 }
 
 func (s *server) toggleAssetFavorite(w http.ResponseWriter, r *http.Request) {
@@ -156,21 +168,13 @@ func (s *server) assetContent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	asset, body, err := s.service.AssetContent(assetID)
+	asset, body, err := s.service.AssetContentContext(r.Context(), mediaPrincipal(r), assetID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", asset.MimeType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
-	if asset.Status == "pending" {
-		w.Header().Set("Cache-Control", "private, no-store")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(asset.Name)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	serveAssetBytes(w, r, asset, body)
 }
 
 func (s *server) assetThumbnail(w http.ResponseWriter, r *http.Request) {
@@ -179,20 +183,19 @@ func (s *server) assetThumbnail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	asset, body, err := s.service.AssetThumbnail(assetID)
+	asset, body, err := s.service.AssetThumbnailContext(r.Context(), mediaPrincipal(r), assetID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	serveAssetBytes(w, r, asset, body)
+}
+
+func serveAssetBytes(w http.ResponseWriter, r *http.Request, asset *media.Asset, body []byte) {
 	w.Header().Set("Content-Type", asset.MimeType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
-	if asset.Status == "pending" {
-		w.Header().Set("Cache-Control", "private, no-store")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	w.Header().Set("Cache-Control", "private, no-store")
+	// 标准 Range/HEAD 响应用于音视频拖动与断点下载，避免每次播放都重复返回整个文件。
+	http.ServeContent(w, r, asset.Name, asset.CreatedAt, bytes.NewReader(body))
 }
 
 func (s *server) artwork(w http.ResponseWriter, r *http.Request) {
@@ -202,16 +205,25 @@ func (s *server) artwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSuffix(filename, ".svg")
-	artwork, ok := s.service.Artwork(id)
-	if !ok {
-		writeError(w, r, apperr.NotFound("图片不存在"))
+	asset, body, err := s.service.ArtworkContext(r.Context(), mediaPrincipal(r), id)
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", artwork.MimeType)
-	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(artwork.Body)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(artwork.Body)
+	serveAssetBytes(w, r, asset, body)
+}
+
+func mediaPrincipal(r *http.Request) media.AccessPrincipal {
+	principal := media.AccessPrincipal{Kind: media.AccessPublic}
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/api/admin/v1/media/"):
+		principal.Kind, principal.Actor = media.AccessAdmin, actorFrom(r)
+	case strings.HasPrefix(r.URL.Path, "/api/org/v1/media/"):
+		principal.Kind, principal.Actor = media.AccessOrg, actorFrom(r)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/media/"):
+		principal.Kind, principal.Actor = media.AccessUser, actorFrom(r)
+	}
+	return principal
 }
 
 func (s *server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
@@ -220,13 +232,9 @@ func (s *server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	artifact, body, ok := s.service.Artifact(artifactID)
-	if !ok {
-		writeError(w, r, apperr.NotFound("导出文件不存在或已过期"))
-		return
-	}
-	if artifact.OwnerID != actorFrom(r).UserID {
-		writeError(w, r, apperr.Forbidden("无权下载该导出文件"))
+	artifact, body, err := s.service.ArtifactContext(r.Context(), actorFrom(r).UserID, artifactID)
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", artifact.MimeType)

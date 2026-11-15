@@ -77,6 +77,9 @@ func (s *Service) normalizeFeatureFlagInputLocked(input *FeatureFlagInput) *appe
 }
 
 func (s *Service) normalizeTenantIDsLocked(values []string) ([]string, *apperr.Error) {
+	if len(values) > 500 {
+		return nil, apperr.BadRequest("租户白名单最多 500 个机构")
+	}
 	result := make([]string, 0, len(values))
 	seen := map[string]bool{}
 	for _, value := range values {
@@ -84,7 +87,7 @@ func (s *Service) normalizeTenantIDsLocked(values []string) ([]string, *apperr.E
 		if id == "" || seen[id] {
 			continue
 		}
-		if s.organizations[id] == nil {
+		if s.organizations[id] == nil || s.organizations[id].Status != identity.StatusActive {
 			return nil, apperr.BadRequest("租户不存在：" + id)
 		}
 		seen[id] = true
@@ -97,6 +100,9 @@ func (s *Service) normalizeTenantIDsLocked(values []string) ([]string, *apperr.E
 }
 
 func normalizeEnvironments(values []string, current string) ([]string, *apperr.Error) {
+	if len(values) > 20 {
+		return nil, apperr.BadRequest("环境白名单最多 20 项")
+	}
 	allowed := map[string]bool{
 		"development": true, "test": true, "staging": true, "production": true, "demo": true,
 	}

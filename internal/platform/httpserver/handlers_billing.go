@@ -5,10 +5,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/billing"
 )
 
 func (s *server) billingOverview(w http.ResponseWriter, r *http.Request) {
-	overview, err := s.service.BillingOverview(userID(r))
+	overview, err := s.service.BillingOverviewContext(r.Context(), userID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -17,7 +18,7 @@ func (s *server) billingOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) billingAccount(w http.ResponseWriter, r *http.Request) {
-	overview, err := s.service.BillingOverview(userID(r))
+	overview, err := s.service.BillingOverviewContext(r.Context(), userID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -26,23 +27,53 @@ func (s *server) billingAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) billingLedger(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Ledger(userID(r), queryString(r, "type", "all")))
+	ledger, err := s.service.LedgerContext(r.Context(), actorFrom(r), queryString(r, "type", "all"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, ledger)
 }
 
 func (s *server) billingPlans(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Plans())
+	items, err := s.service.PlansContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
+}
+
+func (s *server) billingPointPackages(w http.ResponseWriter, r *http.Request) {
+	writeSuccess(w, r, http.StatusOK, billing.PointPackages())
 }
 
 func (s *server) billingPricing(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Pricing())
+	items, err := s.service.PricingContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) billingSubscription(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Subscription(userID(r)))
+	overview, err := s.service.BillingOverviewContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, overview.Subscription)
 }
 
 func (s *server) billingOrders(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Orders(userID(r)))
+	items, err := s.service.OrdersContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) billingOrder(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +82,7 @@ func (s *server) billingOrder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	order, appErr := s.service.BillingOrder(userID(r), orderID)
+	order, appErr := s.service.BillingOrderContext(r.Context(), userID(r), orderID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -121,7 +152,12 @@ func (s *server) requestRefund(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) billingInvoices(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Invoices(userID(r)))
+	items, err := s.service.InvoicesContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) createInvoice(w http.ResponseWriter, r *http.Request) {
@@ -139,11 +175,22 @@ func (s *server) createInvoice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) billingInvites(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.InviteSummary(userID(r)))
+	result, err := s.service.InviteSummaryContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) adminCoupons(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminCoupons())
+	items, err := s.service.AdminCouponsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminUpsertCoupon(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +209,12 @@ func (s *server) adminUpsertCoupon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminChannels(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminChannels())
+	items, err := s.service.AdminChannelsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminUpsertChannel(w http.ResponseWriter, r *http.Request) {

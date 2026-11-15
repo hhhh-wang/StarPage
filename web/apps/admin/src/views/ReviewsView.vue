@@ -1,361 +1,49 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
-import { formatApiError } from "@starpage/api-client";
-
-import AdminIcon from "../components/AdminIcon.vue";
-import AdminModal from "../components/AdminModal.vue";
-import { api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { ModerationItem, Report, ReviewItem } from "../types";
-
-const session = useAdminSession();
-const toast = useToast();
-const activeTab = ref<"reviews" | "moderation" | "reports">("reviews");
-const reviews = ref<ReviewItem[]>([]);
-const moderation = ref<ModerationItem[]>([]);
-const reports = ref<Report[]>([]);
-const reviewStatus = ref("pending");
-const moderationStatus = ref("pending");
-const reportStatus = ref("pending");
-const loading = ref(true);
-const selectedReview = ref<ReviewItem | null>(null);
-const selectedReport = ref<Report | null>(null);
-const selectedModeration = ref<ModerationItem | null>(null);
-const reviewModal = ref(false);
-const rejectModal = ref(false);
-const reportModal = ref(false);
-const moderationApproveModal = ref(false);
-const moderationRejectModal = ref(false);
-const actionForm = reactive({ note: "", reason: "", resolution: "" });
-const submitting = ref(false);
-const selectedReportIDs = ref<string[]>([]);
-const reportBatchModal = ref(false);
-const reportBatchAction = ref<"processing" | "resolve" | "take_down" | "reject">("resolve");
-const reportBatchResolution = ref("");
-const reportBatchResult = ref<{ requested: number; succeeded: number; failed: number; errors: string[] } | null>(null);
-
-const pendingReviews = computed(() => reviews.value.filter((item) => item.status === "pending").length);
-const pendingModeration = computed(() => moderation.value.filter((item) => item.status === "pending").length);
-const riskLabel = computed(() => ({ low: "低风险", medium: "中风险", high: "高风险" } as Record<string, string>));
-const statuses = [
-  { value: "pending", label: "待处理" },
-  { value: "approved", label: "已通过" },
-  { value: "rejected", label: "已驳回" },
-  { value: "all", label: "全部" },
-];
-const reportStatuses = [
-  { value: "pending", label: "待处理" },
-  { value: "resolved", label: "已解决" },
-  { value: "rejected", label: "已驳回" },
-  { value: "all", label: "全部" },
-];
-
-async function loadReviews() {
-  try {
-    reviews.value = await api.get<ReviewItem[]>("/api/admin/v1/reviews", { status: reviewStatus.value });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function loadReports() {
-  selectedReportIDs.value = [];
-  try {
-    reports.value = await api.get<Report[]>("/api/admin/v1/reports", { status: reportStatus.value });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function toggleReport(report: Report) {
-  if (report.status !== "pending") return;
-  selectedReportIDs.value = selectedReportIDs.value.includes(report.id)
-    ? selectedReportIDs.value.filter((id) => id !== report.id)
-    : [...selectedReportIDs.value, report.id];
-}
-
-function toggleAllReports() {
-  const selectable = reports.value.filter((report) => report.status === "pending").map((report) => report.id);
-  selectedReportIDs.value = selectable.length > 0 && selectable.every((id) => selectedReportIDs.value.includes(id)) ? [] : selectable;
-}
-
-function openReportBatch(action: "processing" | "resolve" | "take_down" | "reject") {
-  reportBatchAction.value = action;
-  reportBatchResolution.value = "";
-  reportBatchResult.value = null;
-  reportBatchModal.value = true;
-}
-
-async function submitReportBatch() {
-  if (!selectedReportIDs.value.length) {
-    toast.error("请先选择举报");
-    return;
-  }
-  if (reportBatchAction.value !== "reject" && !reportBatchResolution.value.trim()) {
-    toast.error("请填写处理说明");
-    return;
-  }
-  const labels = { processing: "受理", resolve: "标记已解决", take_down: "下架内容", reject: "驳回" };
-  if (!window.confirm(`确认批量${labels[reportBatchAction.value]} ${selectedReportIDs.value.length} 条举报？`)) return;
-  submitting.value = true;
-  try {
-    reportBatchResult.value = await api.post<typeof reportBatchResult.value>("/api/admin/v1/reports/batch", {
-      reportIds: selectedReportIDs.value,
-      action: reportBatchAction.value,
-      resolution: reportBatchResolution.value.trim(),
-    });
-    toast.success(`批量处理完成：成功 ${reportBatchResult.value?.succeeded ?? 0} 条`);
-    await Promise.all([loadReports(), loadReviews()]);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function loadModeration() {
-  try {
-    moderation.value = await api.get<ModerationItem[]>("/api/admin/v1/moderation", { status: moderationStatus.value });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function load() {
-  loading.value = true;
-  await Promise.all([loadReviews(), loadModeration(), loadReports()]);
-  loading.value = false;
-}
-
-function openApprove(review: ReviewItem) {
-  selectedReview.value = review;
-  actionForm.note = "内容结构与安全性符合发布规范。";
-  reviewModal.value = true;
-}
-
-function openReject(review: ReviewItem) {
-  selectedReview.value = review;
-  actionForm.reason = "";
-  rejectModal.value = true;
-}
-
-async function approveReview() {
-  if (!selectedReview.value || submitting.value) return;
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/reviews/${selectedReview.value.id}/approve`, { note: actionForm.note });
-    toast.success("审核已通过，作品已发布");
-    reviewModal.value = false;
-    await Promise.all([loadReviews(), loadReports()]);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function rejectReview() {
-  if (!selectedReview.value || !actionForm.reason.trim() || submitting.value) {
-    toast.error("请填写驳回原因");
-    return;
-  }
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/reviews/${selectedReview.value.id}/reject`, { reason: actionForm.reason });
-    toast.success("审核已驳回，作者会收到通知");
-    rejectModal.value = false;
-    await loadReviews();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-function openReport(report: Report) {
-  selectedReport.value = report;
-  actionForm.resolution = "";
-  reportModal.value = true;
-}
-
-function openModerationApprove(item: ModerationItem) {
-  selectedModeration.value = item;
-  actionForm.note = "素材类型、尺寸与基础安全策略检查通过。";
-  moderationApproveModal.value = true;
-}
-
-function openModerationReject(item: ModerationItem) {
-  selectedModeration.value = item;
-  actionForm.reason = "";
-  moderationRejectModal.value = true;
-}
-
-async function approveModeration() {
-  if (!selectedModeration.value || submitting.value) return;
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/moderation/${selectedModeration.value.id}/approve`, { note: actionForm.note });
-    toast.success("素材审核通过，可用于公开作品");
-    moderationApproveModal.value = false;
-    await loadModeration();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function rejectModeration() {
-  if (!selectedModeration.value || !actionForm.reason.trim() || submitting.value) {
-    toast.error("请填写素材驳回原因");
-    return;
-  }
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/moderation/${selectedModeration.value.id}/reject`, { reason: actionForm.reason });
-    toast.success("素材已驳回，作者会收到通知");
-    moderationRejectModal.value = false;
-    await loadModeration();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function resolveReport(action: "processing" | "resolve" | "take_down" | "reject") {
-  if (!selectedReport.value || !actionForm.resolution.trim() || submitting.value) {
-    toast.error("请填写处理说明");
-    return;
-  }
-  submitting.value = true;
-  try {
-    await api.post(`/api/admin/v1/reports/${selectedReport.value.id}/resolve`, { action, resolution: actionForm.resolution });
-    toast.success(action === "take_down" ? "内容已下架并归档举报" : action === "processing" ? "举报已受理" : "举报已处理");
-    reportModal.value = false;
-    await Promise.all([loadReports(), loadReviews()]);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    submitting.value = false;
-  }
-}
-
-function date(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function statusLabel(status: string) {
-  return { pending: "待处理", approved: "已通过", rejected: "已驳回", resolved: "已解决", processing: "处理中" }[status] || status;
-}
-
-function kindLabel(kind: string) {
-  return { image: "图片", audio: "音频", video: "视频", file: "文件" }[kind] || kind;
-}
-
-function fileSize(value: number) {
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(value / 1024))} KB`;
-}
-
-onMounted(load);
+import { computed,onBeforeUnmount,onMounted,reactive,ref,watch } from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
+import { ApiError,formatApiError } from '@starpage/api-client';
+import AdminModal from '../components/AdminModal.vue';
+import ContentPreview from '../components/ContentPreview.vue';
+import { api } from '../lib/api';
+import { useAdminSession } from '../stores/session';
+import type { ReviewItem,ModerationItem,Report,AdminPublication } from '../types';
+import './content/operations.css';
+type Queue='reviews'|'moderation'|'reports';
+type Row={id:string;title:string;person:string;status:string;time:string;risk?:string;reason?:string;review?:ReviewItem;report?:Report;asset?:ModerationItem};
+const session=useAdminSession();
+const tabs=computed(()=>[{key:'reviews' as Queue,label:'发布审核',permission:'reviews.read'},{key:'moderation' as Queue,label:'素材审核',permission:'reviews.read'},{key:'reports' as Queue,label:'举报管理',permission:'reports.read'}].filter(tab=>session.can(tab.permission)));
+const active=ref<Queue>('reviews'),status=reactive<Record<Queue,string>>({reviews:'pending',moderation:'pending',reports:'pending'}),query=ref(''),page=ref(1);
+const rows=reactive<Record<Queue,Row[]>>({reviews:[],moderation:[],reports:[]}),loading=reactive<Record<Queue,boolean>>({reviews:false,moderation:false,reports:false}),loaded=reactive<Record<Queue,boolean>>({reviews:false,moderation:false,reports:false}),errors=reactive<Record<Queue,string>>({reviews:'',moderation:'',reports:''});
+const selection=ref<string[]>([]),message=ref(''),modalOpen=ref(false),selected=ref<Row|null>(null),snapshot=ref<AdminPublication|null>(null),previewLoading=ref(false),previewError=ref('');
+const action=ref(''),note=ref(''),confirmed=ref(false),saving=ref(false),checking=ref(false),needsCheck=ref(false),checked=ref(false),actionError=ref('');
+const batchMode=ref(false),targets=ref<Row[]>([]),result=ref<{requested:number;succeeded:number;failed:number;errors:string[]}|null>(null),inspection=ref<Row[]>([]),targetQueue=ref<Queue>('reviews');
+let disposed=false,previewVersion=0;const versions={reviews:0,moderation:0,reports:0};
+const statuses=computed(()=>active.value==='reports'?['pending','processing','resolved','rejected','all']:['pending','approved','rejected','superseded','canceled','all']);
+const filtered=computed(()=>rows[active.value].filter(row=>`${row.title} ${row.person} ${row.id} ${row.reason||''}`.toLowerCase().includes(query.value.toLowerCase().trim())));
+const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/20))),visible=computed(()=>filtered.value.slice((page.value-1)*20,page.value*20));
+const writable=computed(()=>session.can(targetQueue.value==='reports'?'reports.write':'reviews.write'));
+const actions=computed(()=>targetQueue.value==='reports'?[{value:'processing',label:'受理调查'},{value:'resolve',label:'标记已解决'},{value:'take_down',label:'下架作品并解决'},{value:'reject',label:'驳回举报'}]:[{value:'approve',label:'审核通过'},{value:'reject',label:'审核驳回'}]);
+function label(value:string){return ({pending:'待处理',processing:'处理中',approved:'已通过',rejected:'已驳回',resolved:'已解决',superseded:'已被新版本替代',canceled:'已撤回',all:'全部状态',low:'低风险',medium:'中风险',high:'高风险',blocked:'拦截',image:'图片',audio:'音频',video:'视频',file:'文件'} as Record<string,string>)[value]||value;}
+function date(value?:string){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'—';}
+function actionable(row:Row){return row.status==='pending'||!!row.report&&row.status==='processing';}
+function normalize(queue:Queue,data:Array<ReviewItem|ModerationItem|Report>):Row[]{return data.map(item=>queue==='reviews'?{id:item.id,title:(item as ReviewItem).title,person:(item as ReviewItem).authorName,status:item.status,time:(item as ReviewItem).submittedAt,risk:(item as ReviewItem).risk,reason:item.reason,review:item as ReviewItem}:queue==='moderation'?{id:item.id,title:(item as ModerationItem).name,person:(item as ModerationItem).ownerName,status:item.status,time:(item as ModerationItem).createdAt,risk:(item as ModerationItem).risk,reason:item.reason,asset:item as ModerationItem}:{id:item.id,title:(item as Report).publicationTitle,person:(item as Report).reporterName,status:item.status,time:(item as Report).createdAt,reason:item.reason,report:item as Report});}
+async function load(queue=active.value){if(saving.value||!tabs.value.some(tab=>tab.key===queue))return;const version=++versions[queue];loading[queue]=true;errors[queue]='';try{const data=await api.get<Array<ReviewItem|ModerationItem|Report>>(`/api/admin/v1/${queue}`,{status:status[queue]});if(disposed||version!==versions[queue])return;rows[queue]=normalize(queue,data);loaded[queue]=true;page.value=Math.min(page.value,pages.value);selection.value=selection.value.filter(id=>rows.reports.some(row=>row.id===id&&actionable(row)));}catch(failure){if(!disposed&&version===versions[queue])errors[queue]=formatApiError(failure);}finally{if(version===versions[queue])loading[queue]=false;}}
+function toggle(id:string){selection.value=selection.value.includes(id)?selection.value.filter(value=>value!==id):[...selection.value,id].slice(0,100);}
+function togglePage(){const ids=visible.value.filter(actionable).map(row=>row.id);selection.value=ids.every(id=>selection.value.includes(id))?selection.value.filter(id=>!ids.includes(id)):[...new Set([...selection.value,...ids])].slice(0,100);}
+async function loadPreview(){const id=selected.value?.review?.publicationId||selected.value?.report?.publicationId;const version=++previewVersion;snapshot.value=null;previewError.value='';if(!id||!session.can('works.preview')){previewLoading.value=false;return;}previewLoading.value=true;try{const data=await api.get<AdminPublication>(`/api/admin/v1/publications/${encodeURIComponent(id)}`);if(!disposed&&version===previewVersion)snapshot.value=data;}catch(failure){if(!disposed&&version===previewVersion)previewError.value=formatApiError(failure);}finally{if(version===previewVersion)previewLoading.value=false;}}
+function resetAction(){action.value='';note.value='';confirmed.value=false;actionError.value='';result.value=null;inspection.value=[];checked.value=false;}
+async function open(row:Row){if(saving.value||checking.value)return;if(needsCheck.value){modalOpen.value=true;return;}targetQueue.value=active.value;selected.value={...row};targets.value=[{...row}];batchMode.value=false;resetAction();modalOpen.value=true;await loadPreview();}
+function openBatch(){if(saving.value||checking.value||!session.can('reports.write'))return;if(needsCheck.value){modalOpen.value=true;return;}targets.value=rows.reports.filter(row=>selection.value.includes(row.id)&&actionable(row)).map(row=>({...row}));if(!targets.value.length)return;targetQueue.value='reports';selected.value=null;batchMode.value=true;resetAction();modalOpen.value=true;}
+async function submit(){if(saving.value||checking.value||needsCheck.value||!writable.value)return;if(!action.value||!confirmed.value||!note.value.trim()||[...note.value.trim()].length>200){actionError.value='请选择操作，填写 1–200 字说明并确认。';return;}if(!batchMode.value&&targetQueue.value==='reviews'&&(!snapshot.value||previewLoading.value||previewError.value)){actionError.value='请先成功读取本次审核的发布快照。';return;}
+ const queue=targetQueue.value,kind=action.value,ids=targets.value.map(row=>row.id),explanation=note.value.trim();saving.value=true;actionError.value='';versions[queue]++;loading[queue]=false;
+ try{if(batchMode.value)result.value=await api.post('/api/admin/v1/reports/batch',{reportIds:ids,action:kind,resolution:explanation});else await api.post(`/api/admin/v1/${queue}/${encodeURIComponent(ids[0])}/${queue==='reports'?'resolve':kind}`,queue==='reports'?{action:kind,resolution:explanation}:kind==='approve'?{note:explanation}:{reason:explanation});if(disposed)return;message.value=result.value?`批量完成：成功 ${result.value.succeeded}，失败 ${result.value.failed}。`:'处理完成，队列已更新。';selection.value=[];if(!result.value)modalOpen.value=false;}catch(failure){if(disposed)return;needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500||failure.status===409;actionError.value=needsCheck.value?'结果未确认或记录已变化，请先查询核对，当前操作不会自动重放。':formatApiError(failure);}finally{saving.value=false;}if(!needsCheck.value&&!disposed&&!actionError.value)await load(queue);}
+async function inspect(){if(checking.value||saving.value)return;checking.value=true;checked.value=false;actionError.value='';try{const values=normalize(targetQueue.value,await api.get<Array<ReviewItem|ModerationItem|Report>>(`/api/admin/v1/${targetQueue.value}`,{status:'all'}));if(disposed)return;inspection.value=values.filter(row=>targets.value.some(target=>target.id===row.id));checked.value=true;}catch(failure){if(!disposed)actionError.value=`查询失败：${formatApiError(failure)}`;}finally{checking.value=false;}}
+function accept(){if(!checked.value||checking.value)return;needsCheck.value=false;modalOpen.value=false;void load(targetQueue.value);}
+watch(active,()=>{page.value=1;query.value='';selection.value=[];void load();});watch(()=>status[active.value],()=>{page.value=1;selection.value=[];void load();});watch(query,()=>page.value=1);watch([action,note],()=>confirmed.value=false,{flush:'sync'});
+onMounted(()=>{if(!tabs.value.some(tab=>tab.key===active.value)&&tabs.value[0])active.value=tabs.value[0].key;else void load();});onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value&&!needsCheck.value);onBeforeUnmount(()=>{disposed=true;previewVersion++;versions.reviews++;versions.moderation++;versions.reports++;});
 </script>
-
-<template>
-  <div class="reviews-view">
-    <div class="admin-page-head"><div><p class="admin-eyebrow">TRUST & SAFETY</p><h2>审核与举报</h2><p>公开作品、上传素材和社区举报都需要可追溯的人工复核。风险标记不等于处罚结论。</p></div><div class="admin-head-actions"><span class="review-pending-pill">{{ pendingReviews + pendingModeration }} 个待审核</span><button class="admin-secondary" @click="load"><AdminIcon name="refresh" :size="15" /> 刷新队列</button></div></div>
-    <div class="review-tabs"><button :class="{ active: activeTab === 'reviews' }" @click="activeTab = 'reviews'"><AdminIcon name="shield" :size="16" /> 发布审核 <span>{{ pendingReviews }}</span></button><button :class="{ active: activeTab === 'moderation' }" @click="activeTab = 'moderation'"><AdminIcon name="image" :size="16" /> 素材审核 <span>{{ pendingModeration }}</span></button><button :class="{ active: activeTab === 'reports' }" @click="activeTab = 'reports'"><AdminIcon name="flag" :size="16" /> 举报管理 <span>{{ reports.filter((item) => item.status === 'pending').length }}</span></button></div>
-
-    <template v-if="activeTab === 'reviews'">
-      <div class="admin-inline-tabs"><button v-for="item in statuses" :key="item.value" :class="{ active: reviewStatus === item.value }" @click="reviewStatus = item.value; loadReviews()">{{ item.label }}</button></div>
-      <div v-if="loading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else-if="reviews.length" class="review-queue">
-        <article v-for="review in reviews" :key="review.id" class="review-card">
-          <div class="review-cover" :style="{ backgroundImage: `url(${review.coverUrl})` }"><span class="admin-status" :class="review.status">{{ statusLabel(review.status) }}</span></div>
-          <div class="review-content"><div class="review-title-row"><div><h3>{{ review.title }}</h3><p>{{ review.authorName }} · 提交于 {{ date(review.submittedAt) }}</p></div><span class="risk-badge" :class="review.risk"><i /> {{ riskLabel[review.risk] || review.risk }}</span></div><div class="review-flags"><span><AdminIcon name="book" :size="13" /> 原创声明已提交</span><span><AdminIcon name="shield" :size="13" /> 自动审核通过</span><span><AdminIcon name="file" :size="13" /> 快照可追溯</span></div><p v-if="review.reason" class="review-reason">{{ review.reason }}</p><div v-if="review.status === 'pending' && session.can('reviews.write')" class="review-actions"><button class="admin-primary small" @click="openApprove(review)"><AdminIcon name="check" :size="14" /> 通过并发布</button><button class="admin-secondary small" @click="openReject(review)"><AdminIcon name="x" :size="14" /> 驳回</button></div></div>
-        </article>
-      </div>
-      <div v-else class="admin-empty"><AdminIcon name="shield" :size="26" /><strong>当前没有待处理审核</strong><p>新的发布提交会自动进入这个队列。</p></div>
-    </template>
-
-    <template v-else-if="activeTab === 'moderation'">
-      <div class="admin-inline-tabs"><button v-for="item in statuses" :key="item.value" :class="{ active: moderationStatus === item.value }" @click="moderationStatus = item.value; loadModeration()">{{ item.label }}</button></div>
-      <div v-if="moderation.length" class="admin-panel">
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead><tr><th>素材</th><th>类型 / 大小</th><th>作者</th><th>风险</th><th>状态</th><th>提交时间</th><th></th></tr></thead>
-            <tbody>
-              <tr v-for="item in moderation" :key="item.id">
-                <td><div class="moderation-asset"><span class="moderation-thumb" :class="item.kind" :style="item.kind === 'image' ? { backgroundImage: `url(${item.url})` } : undefined"><AdminIcon :name="item.kind === 'audio' ? 'audio' : item.kind === 'video' ? 'video' : item.kind === 'image' ? 'image' : 'file'" :size="18" /></span><div><strong>{{ item.name }}</strong><small>{{ item.mimeType }}</small></div></div></td>
-                <td>{{ kindLabel(item.kind) }} · {{ fileSize(item.size) }}</td>
-                <td>{{ item.ownerName }}</td>
-                <td><span class="risk-badge" :class="item.risk"><i /> {{ riskLabel[item.risk] || item.risk }}</span></td>
-                <td><span class="admin-status" :class="item.status">{{ statusLabel(item.status) }}</span></td>
-                <td>{{ date(item.createdAt) }}</td>
-                <td><div v-if="item.status === 'pending' && session.can('reviews.write')" class="moderation-actions"><button class="admin-text-btn" @click="openModerationApprove(item)">通过</button><button class="admin-text-btn danger" @click="openModerationReject(item)">驳回</button></div><span v-else-if="item.reviewerName" class="moderation-reviewer">{{ item.reviewerName }}</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-      <div v-else class="admin-empty"><AdminIcon name="image" :size="26" /><strong>当前没有待审核素材</strong><p>用户上传的图片、音频、视频和文件会先进入这个队列。</p></div>
-    </template>
-
-    <template v-else>
-      <div class="admin-inline-tabs"><button v-for="item in reportStatuses" :key="item.value" :class="{ active: reportStatus === item.value }" @click="reportStatus = item.value; loadReports()">{{ item.label }}</button></div>
-      <div v-if="selectedReportIDs.length || reports.some((report) => report.status === 'pending')" class="report-batch-toolbar">
-        <label class="admin-check"><input type="checkbox" :checked="selectedReportIDs.length > 0 && reports.filter((report) => report.status === 'pending').every((report) => selectedReportIDs.includes(report.id))" @change="toggleAllReports" /> 全选待处理</label>
-        <span>{{ selectedReportIDs.length }} 条已选</span>
-        <template v-if="session.can('reviews.write')">
-          <button class="admin-secondary small" :disabled="!selectedReportIDs.length" @click="openReportBatch('processing')">批量受理</button>
-          <button class="admin-secondary small" :disabled="!selectedReportIDs.length" @click="openReportBatch('resolve')">批量解决</button>
-          <button class="admin-secondary small danger" :disabled="!selectedReportIDs.length" @click="openReportBatch('take_down')">批量下架</button>
-          <button class="admin-secondary small" :disabled="!selectedReportIDs.length" @click="openReportBatch('reject')">批量驳回</button>
-        </template>
-      </div>
-      <div v-if="reports.length" class="admin-panel"><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th></th><th>举报内容</th><th>作品</th><th>原因</th><th>状态</th><th>提交时间</th><th></th></tr></thead><tbody><tr v-for="report in reports" :key="report.id"><td><input v-if="report.status === 'pending'" class="report-select" type="checkbox" :checked="selectedReportIDs.includes(report.id)" @change="toggleReport(report)" /></td><td>{{ report.detail || report.reason }}</td><td>{{ report.publicationTitle }}</td><td><span class="risk-badge medium"><i /> {{ report.reason }}</span></td><td><span class="admin-status" :class="report.status">{{ statusLabel(report.status) }}</span></td><td>{{ date(report.createdAt) }}</td><td><button v-if="report.status === 'pending' && session.can('reviews.write')" class="admin-text-btn" @click="openReport(report)">处理</button></td></tr></tbody></table></div></div>
-      <div v-else class="admin-empty"><AdminIcon name="flag" :size="26" /><strong>当前没有举报</strong><p>社区内容举报会出现在这里。</p></div>
-    </template>
-
-    <AdminModal :open="reviewModal" title="审核通过" subtitle="APPROVE PUBLICATION" width="560px" @close="reviewModal = false">
-      <div v-if="selectedReview" class="modal-review-summary"><div class="review-cover" :style="{ backgroundImage: `url(${selectedReview.coverUrl})` }" /><div><h3>{{ selectedReview.title }}</h3><p>{{ selectedReview.authorName }}</p></div></div>
-      <label class="admin-field"><span>审核备注 <small>会展示在作品审核记录中</small></span><textarea v-model="actionForm.note" rows="4" /></label>
-      <div class="admin-warning success"><AdminIcon name="check" :size="15" /><span>通过后将生成不可变公开快照并立即在广场展示。</span></div>
-      <template #footer><button class="admin-secondary" @click="reviewModal = false">取消</button><button class="admin-primary" :disabled="submitting" @click="approveReview">{{ submitting ? "提交中…" : "确认通过" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="rejectModal" title="驳回发布" subtitle="REJECT PUBLICATION" width="560px" @close="rejectModal = false">
-      <label class="admin-field"><span>驳回原因 <small>作者会收到明确说明</small></span><textarea v-model="actionForm.reason" rows="5" placeholder="例如：第 4 页文字包含不适合儿童的表达，请修改后重新提交。" /></label>
-      <template #footer><button class="admin-secondary" @click="rejectModal = false">取消</button><button class="admin-primary danger" :disabled="submitting" @click="rejectReview">{{ submitting ? "提交中…" : "确认驳回" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="reportModal" title="处理举报" subtitle="RESOLVE REPORT" width="600px" @close="reportModal = false">
-        <div v-if="selectedReport" class="report-detail-box"><div><span>作品</span><strong>{{ selectedReport.publicationTitle }}</strong></div><div><span>举报原因</span><strong>{{ selectedReport.reason }}</strong></div><p>{{ selectedReport.detail }}</p><div v-if="selectedReport.evidence?.length" class="report-evidence-gallery"><a v-for="url in selectedReport.evidence" :key="url" :href="url" target="_blank"><img :src="url" alt="举报证据" /></a></div></div>
-      <label class="admin-field"><span>处理说明</span><textarea v-model="actionForm.resolution" rows="4" placeholder="说明核查结果和采取的动作。" /></label>
-      <template #footer><button v-if="selectedReport?.status === 'pending'" class="admin-secondary" @click="selectedReport && resolveReport('processing')">开始核实</button><button class="admin-secondary" @click="selectedReport && resolveReport('reject')">驳回举报</button><button class="admin-secondary" @click="selectedReport && resolveReport('resolve')">标记已解决</button><button class="admin-primary danger" @click="selectedReport && resolveReport('take_down')">下架内容</button></template>
-    </AdminModal>
-
-    <AdminModal :open="reportBatchModal" title="批量处理举报" subtitle="BATCH REPORT REVIEW" width="580px" @close="reportBatchModal = false">
-      <div class="admin-warning danger"><AdminIcon name="shield" :size="15" /><span>将处理 {{ selectedReportIDs.length }} 条举报：{{ { processing: '受理', resolve: '标记已解决', take_down: '下架内容', reject: '驳回' }[reportBatchAction] }}。下架会归档对应发布快照并通知作者。</span></div>
-      <label class="admin-field"><span>处理说明</span><textarea v-model="reportBatchResolution" rows="4" placeholder="说明核查结论和采取的动作。" /></label>
-      <div v-if="reportBatchResult" class="admin-warning" :class="{ success: !reportBatchResult.failed, danger: reportBatchResult.failed }">
-        <AdminIcon name="shield" :size="15" />
-        <span>已处理 {{ reportBatchResult.requested }} 条：成功 {{ reportBatchResult.succeeded }}，失败 {{ reportBatchResult.failed }}。<template v-if="reportBatchResult.errors.length"><br />{{ reportBatchResult.errors.slice(0, 5).join("；") }}</template></span>
-      </div>
-      <template #footer><button class="admin-secondary" @click="reportBatchModal = false">关闭</button><button class="admin-primary" :class="{ danger: reportBatchAction === 'take_down' || reportBatchAction === 'reject' }" :disabled="submitting || !selectedReportIDs.length" @click="submitReportBatch">{{ submitting ? "处理中…" : "确认批量处理" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="moderationApproveModal" title="素材审核通过" subtitle="APPROVE ASSET" width="520px" @close="moderationApproveModal = false">
-      <div v-if="selectedModeration" class="moderation-modal-summary"><span class="moderation-thumb large" :style="selectedModeration.kind === 'image' ? { backgroundImage: `url(${selectedModeration.url})` } : undefined"><AdminIcon :name="selectedModeration.kind === 'audio' ? 'audio' : selectedModeration.kind === 'video' ? 'video' : 'image'" :size="22" /></span><div><strong>{{ selectedModeration.name }}</strong><p>{{ selectedModeration.ownerName }} · {{ selectedModeration.mimeType }} · {{ fileSize(selectedModeration.size) }}</p></div></div>
-      <label class="admin-field"><span>审核备注 <small>记录在素材审核日志中</small></span><textarea v-model="actionForm.note" rows="4" /></label>
-      <div class="admin-warning success"><AdminIcon name="check" :size="15" /><span>通过后素材可被作品引用并进入公开发布流程；作品本身仍需单独审核。</span></div>
-      <template #footer><button class="admin-secondary" @click="moderationApproveModal = false">取消</button><button class="admin-primary" :disabled="submitting" @click="approveModeration">{{ submitting ? "提交中…" : "确认通过" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="moderationRejectModal" title="驳回素材" subtitle="REJECT ASSET" width="520px" @close="moderationRejectModal = false">
-      <label class="admin-field"><span>驳回原因 <small>作者会收到明确说明</small></span><textarea v-model="actionForm.reason" rows="5" placeholder="例如：图片包含真实姓名和学校信息，请裁剪或替换后重新上传。" /></label>
-      <template #footer><button class="admin-secondary" @click="moderationRejectModal = false">取消</button><button class="admin-primary danger" :disabled="submitting" @click="rejectModeration">{{ submitting ? "提交中…" : "确认驳回" }}</button></template>
-    </AdminModal>
-  </div>
-</template>
+<template><div class="content-admin"><header class="admin-page-head"><div><p class="admin-eyebrow">CONTENT REVIEW</p><h2>审核与举报</h2><p>查看具体内容和证据后处理，风险提示仅供复核参考。</p></div><button class="admin-secondary" :disabled="loading[active]||saving" @click="load()">刷新当前队列</button></header><div class="content-tabs"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active===tab.key" :disabled="saving" @click="active=tab.key">{{ tab.label }}</button></div><form class="console-filters" @submit.prevent><label>搜索当前队列<input v-model="query" type="search" placeholder="标题、姓名、原因或 ID" /></label><label>处理状态<select v-model="status[active]" :disabled="saving"><option v-for="value in statuses" :key="value" :value="value">{{ label(value) }}</option></select></label><span>{{ filtered.length }} 个匹配结果</span></form><div v-if="errors[active]" class="console-error" role="alert">{{ errors[active] }}<button @click="load()">重试当前队列</button></div><div v-if="message" class="console-message" role="status">{{ message }}</div><div v-if="needsCheck" class="console-error" role="alert">有处理结果待核对。<button @click="modalOpen=true">打开待核对操作</button></div><div v-if="active==='reports'&&selection.length" class="console-selection">已选 {{ selection.length }} / 100 条<button class="admin-primary" :disabled="saving" @click="openBatch">批量处理举报</button><button @click="selection=[]">清除选择</button></div>
+<section class="admin-panel"><p v-if="loading[active]&&!loaded[active]" class="console-empty" role="status">正在读取队列…</p><div v-else-if="visible.length" class="console-table-wrap" tabindex="0" role="region" aria-label="审核队列"><table class="admin-table content-admin-table"><thead><tr><th><input v-if="active==='reports'&&session.can('reports.write')" class="content-checkbox" type="checkbox" aria-label="选择本页可处理举报" :disabled="saving" @change="togglePage" />内容</th><th>{{ active==='reports'?'举报人':'作者' }}</th><th>状态 / 风险</th><th>提交时间</th><th>操作</th></tr></thead><tbody><tr v-for="row in visible" :key="row.id"><td><input v-if="active==='reports'&&session.can('reports.write')&&actionable(row)" class="content-checkbox" type="checkbox" :aria-label="`选择举报${row.id}`" :checked="selection.includes(row.id)" :disabled="saving" @change="toggle(row.id)" /><strong>{{ row.title }}</strong><code>{{ row.id }}</code><small>{{ row.reason }}</small></td><td>{{ row.person }}</td><td>{{ label(row.status) }}<small v-if="row.risk">{{ label(row.risk) }}</small></td><td>{{ date(row.time) }}</td><td><button class="admin-text-btn" :disabled="saving||checking" @click="open(row)">{{ actionable(row)?'查看并处理':'查看记录' }}</button></td></tr></tbody></table></div><p v-else-if="!errors[active]" class="console-empty">当前条件下没有记录。</p></section><nav v-if="pages>1" class="console-pagination" aria-label="审核分页"><button class="admin-secondary" :disabled="page<=1" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages" @click="page++">下一页</button></nav>
+<AdminModal :open="modalOpen" :title="batchMode?'批量处理举报':'内容复核'" width="980px" :busy="saving||checking" @close="modalOpen=false"><div class="content-detail"><ul class="content-targets"><li v-for="row in targets" :key="row.id">{{ row.title }} · {{ row.id }} · {{ label(row.status) }}</li></ul><div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div><template v-if="needsCheck"><button class="admin-secondary" :disabled="checking" @click="inspect">查询最新处理状态</button><ul><li v-for="row in inspection" :key="row.id">{{ row.title }}：{{ label(row.status) }} · {{ row.report?.resolution||row.reason }}</li></ul><p v-if="checked&&inspection.length!==targets.length">部分记录未在本次查询中返回，请结合审计进一步核对。</p><button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，更新队列</button></template><template v-else-if="result"><strong>{{ message }}</strong><ul><li v-for="line in result.errors" :key="line">{{ line }}</li></ul></template><template v-else><template v-if="selected"><dl><dt>提交人</dt><dd>{{ selected.person }}</dd><dt>提交时间</dt><dd>{{ date(selected.time) }}</dd><dt>风险 / 原因</dt><dd>{{ selected.risk?label(selected.risk):'未提供风险标记' }} · {{ selected.reason||'未填写' }}</dd></dl><template v-if="selected.report"><p>举报说明：{{ selected.report.detail||'未填写' }}</p><div class="content-evidence"><a v-for="url in selected.report.evidence||[]" :key="url" v-media-href="url" target="_blank" rel="noopener"><img v-media-src="url" alt="举报证据，点击查看原图" /></a></div><p v-if="selected.report.resolution">处理结果：{{ selected.report.resolution }}</p></template><template v-if="selected.asset"><p>{{ label(selected.asset.kind) }} · {{ selected.asset.mimeType }} · {{ (selected.asset.size/1024).toFixed(1) }} KB</p><img v-if="selected.asset.kind==='image'" v-media-src="selected.asset.url" :alt="selected.asset.name" class="content-media" /><audio v-else-if="selected.asset.kind==='audio'" v-media-src="selected.asset.url" controls preload="none" /><video v-else-if="selected.asset.kind==='video'" v-media-src="selected.asset.url" controls preload="none" class="content-media" /><a v-media-href="selected.asset.url" target="_blank" rel="noopener">打开素材原文件</a><p>审核人：{{ selected.asset.reviewerName||'尚未处理' }} · {{ date(selected.asset.reviewedAt) }}</p></template><template v-else><p v-if="previewLoading" role="status">读取对应发布快照…</p><div v-if="previewError" class="console-error" role="alert">{{ previewError }}<button @click="loadPreview">重试快照预览</button></div><template v-if="snapshot"><p>本次记录对应快照：{{ snapshot.id }} · 版本 {{ snapshot.revision }} · {{ snapshot.status }}</p><ContentPreview :pages="snapshot.pages||[]" label="复核快照" /></template><p v-else-if="!session.can('works.preview')">当前角色没有内容预览权限。</p><p v-if="selected.review">审核人：{{ selected.review.reviewerName||'尚未处理' }} · {{ date(selected.review.reviewedAt) }}</p></template></template>
+<fieldset v-if="writable&&(batchMode||selected&&actionable(selected))" class="content-fields" :disabled="saving"><label class="admin-field"><span>处理动作</span><select v-model="action"><option value="">请选择</option><option v-for="option in actions" :key="option.value" :value="option.value" :disabled="option.value==='processing'&&selected?.status==='processing'">{{ option.label }}</option></select></label><p v-if="action==='take_down'" class="content-notice">会停止该作品的全部公开快照，并取消尚未完成的发布审核。</p><label class="admin-field"><span>处理说明</span><textarea v-model="note" maxlength="200" rows="3" placeholder="填写检查结果或处置依据" /></label><label class="console-check"><input v-model="confirmed" type="checkbox" /><span>已查看对应内容或证据，并核对处理动作和说明。</span></label></fieldset></template></div><template #footer><button class="admin-secondary" :disabled="saving||checking" @click="modalOpen=false">关闭</button><button v-if="writable&&!needsCheck&&!result&&(batchMode||selected&&actionable(selected))" class="admin-primary" :disabled="saving||!confirmed||previewLoading" @click="submit">{{ saving?'处理中…':'确认处理' }}</button></template></AdminModal>
+</div></template>

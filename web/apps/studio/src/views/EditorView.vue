@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
-import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { ApiError, formatApiError } from "@starpage/api-client";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
+import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
+import { loadDocumentFonts } from "@starpage/ui/document-fonts";
 import {
   RATIO_SIZES,
   createEmptyPage,
@@ -20,7 +21,7 @@ import { api, downloadPrivateFile } from "../lib/api";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
-import type { Artifact, Job, Music, Voice, WorkDetail } from "../types";
+import type { Artifact, Job, JobEstimate, JobList, Music, Voice, WorkDetail } from "../types";
 
 type SaveStatus = "saved" | "dirty" | "saving" | "conflict";
 type Gesture = {
@@ -43,6 +44,19 @@ const toast = useToastStore();
 const workDetail = ref<WorkDetail | null>(null);
 const doc = ref<BookDocument | null>(null);
 const loading = ref(true);
+const loadError = ref("");
+const saveError = ref("");
+const saveUnconfirmed = ref(false);
+const catalogError = ref("");
+const exportError = ref("");
+const aiError = ref("");
+const actionError = ref("");
+const pickerError = ref("");
+const versionsError = ref("");
+const versionsLoading = ref(false);
+const versionRestoring = ref(false);
+const publishing = ref(false);
+const downloading = ref(false);
 const saveStatus = ref<SaveStatus>("saved");
 const lastSavedAt = ref<Date | null>(null);
 const selectedPageIndex = ref(0);
@@ -50,6 +64,15 @@ const selectedObjectID = ref("");
 const rightTab = ref<"page" | "layers" | "style">("page");
 const zoomPercent = ref(100);
 const viewportWidth = ref(900);
+const viewportHeight = ref(680);
+const windowWidth = ref(window.innerWidth);
+const windowHeight = ref(window.innerHeight);
+const narrowEditor = computed(() => windowWidth.value <= 1120);
+const pagesPanelOpen = ref(true);
+const propertiesPanelOpen = ref(true);
+const uploadInput = ref<HTMLInputElement | null>(null);
+const backgroundInput = ref<HTMLInputElement | null>(null);
+const replaceInput = ref<HTMLInputElement | null>(null);
 const canvasViewport = ref<HTMLElement | null>(null);
 const gesture = ref<Gesture | null>(null);
 const history = ref<string[]>([]);
@@ -72,6 +95,9 @@ const aiPrompt = ref("");
 const aiStyle = ref("");
 const aiJob = ref<Job | null>(null);
 const aiGenerating = ref(false);
+const sceneEstimate = ref<JobEstimate | null>(null);
+const sceneEstimateLoading = ref(false);
+const sceneEstimateError = ref("");
 const batchEstimate = ref<{ pageCount: number; costPerPage: number; totalCost: number; originalCost: number; discountPercent: number; balance: number; canRun: boolean; blockedReason?: string } | null>(null);
 const batchLoading = ref(false);
 const batchGenerating = ref(false);
@@ -85,6 +111,12 @@ const exportWatermark = ref(false);
 const exportJob = ref<Job | null>(null);
 const exportArtifact = ref<Artifact | null>(null);
 const exportGenerating = ref(false);
+const exportNeedsCheck = ref(false);
+const exportChecking = ref(false);
+const exportRequestKey = ref("");
+const exportEstimate = ref<JobEstimate | null>(null);
+const exportEstimateLoading = ref(false);
+const exportEstimateError = ref("");
 const versions = ref<Array<{ id: string; revision: number; label: string; automatic: boolean; createdAt: string }>>([]);
 const versionDiffOpen = ref(false);
 const versionDiff = ref<{
@@ -109,16 +141,25 @@ const pickerAssets = ref<Array<{ id: string; name: string; url: string; thumbUrl
 const pickerLoading = ref(false);
 
 let saveTimer: number | undefined;
-let changeVersion = 0;
 let suppressed = false;
 let jobWatcher: JobWatcher | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let saveFlight: Promise<boolean> | null = null;
+let savedSnapshot = "";
+let disposed = false;
+let loadVersion = 0;
+let exportEstimateVersion = 0;
+let sceneEstimateVersion = 0;
+const batchWatchers = new Set<JobWatcher>();
+const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value);
+const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : versionRestoring.value ? "正在恢复版本…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
+const hasDialog = computed(() => previewOpen.value || exportOpen.value || versionsOpen.value || versionDiffOpen.value || publishOpen.value || assetPickerOpen.value || conflictOpen.value);
 
 const work = computed(() => workDetail.value?.work);
 const pages = computed(() => doc.value?.pages ?? []);
 const activePage = computed<BookPage | undefined>(() => pages.value[selectedPageIndex.value]);
 const pageSize = computed(() => RATIO_SIZES[activePage.value?.ratio ?? "4:3"]);
-const fitScale = computed(() => Math.min(1.1, Math.max(0.3, (viewportWidth.value - 64) / pageSize.value.width)));
+const fitScale = computed(() => Math.max(0.05, Math.min(1, (viewportWidth.value - 80) / pageSize.value.width, (viewportHeight.value - 96) / pageSize.value.height)));
 const displayScale = computed(() => fitScale.value * (zoomPercent.value / 100));
 const canvasWidth = computed(() => pageSize.value.width * displayScale.value);
 const canvasHeight = computed(() => pageSize.value.height * displayScale.value);
@@ -135,6 +176,7 @@ const canUndo = computed(() => historyIndex.value > 0);
 const canRedo = computed(() => historyIndex.value < history.value.length - 1);
 const saveLabel = computed(() => {
   if (saveStatus.value === "saving") return "保存中…";
+  if (saveError.value && saveStatus.value !== "conflict") return "保存失败，可重试";
   if (saveStatus.value === "dirty") return "有未保存的修改";
   if (saveStatus.value === "conflict") return "版本冲突";
   if (!lastSavedAt.value) return "已保存";
@@ -157,20 +199,16 @@ const previewRatio = ref<PageRatio | "">("");
 const activePreviewRatio = computed<PageRatio>(() => previewRatio.value || previewPageData.value?.ratio || "4:3");
 const previewPageSize = computed(() => RATIO_SIZES[activePreviewRatio.value]);
 const previewRatioChanged = computed(() => Boolean(previewRatio.value && previewPageData.value && previewRatio.value !== previewPageData.value.ratio));
-const previewWidth = computed(() => {
-  if (typeof window === "undefined") return 760;
-  return Math.min(window.innerWidth * 0.78, 1100);
-});
+const previewWidth = computed(() => Math.max(80, Math.min(1100, windowWidth.value - (windowWidth.value < 600 ? 88 : 180), (windowHeight.value - 250) * previewPageSize.value.width / previewPageSize.value.height)));
 const previewObjects = computed(() => previewPageData.value?.objects.filter((object) => object.visible) ?? []);
 const exportFormats = [
-  { value: "pdf", label: "PDF 绘本", detail: "保留排版，适合阅读与打印", icon: "book", level: 0 },
+  { value: "pdf", label: "PDF 星页", detail: "保留排版，适合阅读与打印", icon: "book", level: 0 },
   { value: "png", label: "PNG 图片包", detail: "逐页高清图片，ZIP 下载", icon: "image", level: 0 },
-  { value: "ppt", label: "PowerPoint", detail: "逐页画布，可继续演示编辑", icon: "layers", level: 2 },
-  { value: "saddle", label: "骑马钉 PDF", detail: "含出血与页码的印刷版本", icon: "printer", level: 2 },
-  { value: "capcut", label: "剪映草稿", detail: "页面时间线，导入剪映继续制作", icon: "video", level: 3 },
+  { value: "ppt", label: "PowerPoint", detail: "逐页完整画布图片，保留比例用于演示", icon: "layers", level: 2 },
+  { value: "saddle", label: "骑马钉 PDF", detail: "按折页顺序拼版，含出血及必要空白页", icon: "printer", level: 2 },
+  { value: "capcut", label: "剪映草稿", detail: "包含页面图片和已生成音轨的时间线", icon: "video", level: 3 },
 ];
 const memberLevel = computed(() => session.plan?.level ?? 0);
-const aiPrices: Record<string, number> = { story: 2, storyboard: 1, image: 2, page_image: 5, character: 3, tts: 1, export: 2 };
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -209,9 +247,8 @@ function loadHistory() {
 }
 
 function scheduleSave() {
-  if (!doc.value || saveStatus.value === "conflict") return;
-  changeVersion++;
-  saveStatus.value = "dirty";
+  if (!doc.value || disposed || saveStatus.value === "conflict") return;
+  if (!saveFlight) saveStatus.value = "dirty";
   if (saveTimer) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => void saveDocument(), 900);
 }
@@ -268,7 +305,7 @@ function readOfflineDraft() {
 function restoreOfflineDraft() {
   const draft = readOfflineDraft();
   if (!draft || !doc.value) return;
-  if (draft.document.revision === doc.value.revision && draft.document.updatedAt === doc.value.updatedAt) {
+  if (JSON.stringify({ meta: draft.document.meta, pages: draft.document.pages, musicId: draft.document.musicId, musicTitle: draft.document.musicTitle }) === snapshot()) {
     clearOfflineDraft();
     return;
   }
@@ -303,58 +340,59 @@ function scheduleSaveRetry() {
   }, delay);
 }
 
-async function saveDocument(manual = false) {
-  if (!doc.value || !work.value) return;
-  if (saveStatus.value === "saving") {
-    if (saveTimer) window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => void saveDocument(false), 400);
-    return;
-  }
+async function saveDocument(manual = false): Promise<boolean> {
+  if (!doc.value || !work.value || disposed) return false;
   if (saveStatus.value === "conflict") {
     conflictOpen.value = true;
-    return;
+    return false;
   }
   if (saveTimer) window.clearTimeout(saveTimer);
   saveTimer = undefined;
-  const versionAtStart = changeVersion;
-  const payload = clone(doc.value);
-  saveStatus.value = "saving";
-  try {
-    const result = await api.put<{ revision: number; updatedAt: string }>(
-      `/api/v1/works/${work.value.id}/editor`,
-      payload,
-    );
-    if (!doc.value) return;
-    suppressed = true;
-    doc.value.revision = result.revision;
-    doc.value.updatedAt = result.updatedAt;
-    currentServerRevision.value = result.revision;
-    nextTick(() => {
-      suppressed = false;
-    });
-    lastSavedAt.value = new Date();
-    saveAttempts = 0;
-    if (saveRetryTimer) window.clearTimeout(saveRetryTimer);
-    saveRetryTimer = undefined;
-    if (changeVersion === versionAtStart) {
+  if (!saveFlight) {
+    const workID = work.value.id;
+    saveStatus.value = "saving";
+    saveError.value = "";
+    saveFlight = (async () => {
+      // 同一文档只允许一个写请求，持续补存请求期间的新编辑后再放行后续操作。
+      while (!disposed && doc.value && work.value?.id === workID) {
+        const state = snapshot();
+        if (state === savedSnapshot) break;
+        const payload = clone(doc.value);
+        const result = await api.put<{ revision: number; updatedAt: string }>(`/api/v1/works/${workID}/editor`, payload);
+        if (disposed || !doc.value || work.value?.id !== workID) return false;
+        doc.value.revision = result.revision;
+        doc.value.updatedAt = result.updatedAt;
+        currentServerRevision.value = result.revision;
+        savedSnapshot = state;
+        lastSavedAt.value = new Date(result.updatedAt);
+      }
+      if (disposed) return false;
       saveStatus.value = "saved";
+      saveError.value = "";
+      saveUnconfirmed.value = false;
+      saveAttempts = 0;
+      if (saveRetryTimer) window.clearTimeout(saveRetryTimer);
+      saveRetryTimer = undefined;
       clearOfflineDraft();
-      if (manual) toast.success("已保存到云端");
-    } else {
+      return true;
+    })().catch((error) => {
+      if (disposed) return false;
       persistOfflineDraft();
-      scheduleSave();
-    }
-  } catch (error) {
-    persistOfflineDraft();
-    if (error instanceof ApiError && error.status === 409) {
-      saveStatus.value = "conflict";
-      conflictOpen.value = true;
-    } else {
-      saveStatus.value = "dirty";
-      if (saveAttempts === 0) toast.error(formatApiError(error) + "，已保存本地草稿并自动重试");
-      scheduleSaveRetry();
-    }
+      saveError.value = formatApiError(error);
+      if (error instanceof ApiError && (error.status === 409 || error.commitUnconfirmed)) {
+        saveUnconfirmed.value = error.commitUnconfirmed;
+        saveStatus.value = "conflict";
+        conflictOpen.value = true;
+      } else {
+        saveStatus.value = "dirty";
+        scheduleSaveRetry();
+      }
+      return false;
+    }).finally(() => { saveFlight = null; });
   }
+  const success = await saveFlight;
+  if (success && manual) toast.success("已保存到云端");
+  return success;
 }
 
 function markChanged() {
@@ -378,7 +416,7 @@ watch(
     }
     markChanged();
   },
-  { deep: true },
+  { deep: true, flush: "sync" },
 );
 
 function undo() {
@@ -394,26 +432,27 @@ function redo() {
 }
 
 async function loadEditor() {
+  const version = ++loadVersion;
   const workID = String(route.params.id || "");
   if (!workID) {
     await router.replace("/works");
     return;
   }
   loading.value = true;
+  loadError.value = "";
   try {
-    const [detail, voiceList, musicList] = await Promise.all([
-      api.get<WorkDetail>(`/api/v1/works/${workID}`),
-      api.get<Voice[]>("/api/v1/catalog/voices"),
-      api.get<Music[]>("/api/v1/catalog/music"),
-    ]);
+    const detail = await api.get<WorkDetail>(`/api/v1/works/${workID}`);
+    if (disposed || version !== loadVersion) return;
     if (!detail.document) throw new Error("这本作品还没有可编辑的文档");
     workDetail.value = detail;
-    voices.value = voiceList;
-    music.value = musicList;
+    void loadAudioCatalog();
     suppressed = true;
     doc.value = clone(detail.document);
+    savedSnapshot = snapshot();
+    saveError.value = "";
+    saveUnconfirmed.value = false;
     currentServerRevision.value = doc.value.revision;
-    aiStyle.value = ["柔光水彩","东方绘本","暖色手绘","剪影拼贴","电影感插画","蜡笔童话"].includes(detail.work.style) ? detail.work.style : "柔光水彩";
+    aiStyle.value = detail.work.style || "柔光水彩";
     selectedPageIndex.value = 0;
     rightTab.value = "page";
     nextTick(() => {
@@ -428,27 +467,61 @@ async function loadEditor() {
       }
     });
   } catch (error) {
-    toast.error(formatApiError(error));
-    await router.replace("/works");
+    if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
-    loading.value = false;
+    if (!disposed && version === loadVersion) loading.value = false;
   }
 }
 
-function updateViewport() {
-  if (canvasViewport.value) viewportWidth.value = canvasViewport.value.clientWidth;
+async function loadAudioCatalog() {
+  catalogError.value = "";
+  const [voiceResult, musicResult] = await Promise.allSettled([api.get<Voice[]>("/api/v1/catalog/voices"), api.get<Music[]>("/api/v1/catalog/music")]);
+  if (disposed) return;
+  if (voiceResult.status === "fulfilled") voices.value = voiceResult.value;
+  if (musicResult.status === "fulfilled") music.value = musicResult.value;
+  if (voiceResult.status === "rejected" || musicResult.status === "rejected") catalogError.value = "部分音色或音乐暂未加载，可继续编辑画布，稍后重试声音列表。";
 }
 
+function updateViewport() {
+  windowWidth.value = window.innerWidth;
+  windowHeight.value = window.innerHeight;
+  if (canvasViewport.value) {
+    viewportWidth.value = canvasViewport.value.clientWidth;
+    viewportHeight.value = canvasViewport.value.clientHeight;
+  }
+}
+
+function togglePanel(panel: "pages" | "properties") {
+  if (panel === "pages") {
+    pagesPanelOpen.value = !pagesPanelOpen.value;
+    if (narrowEditor.value && pagesPanelOpen.value) propertiesPanelOpen.value = false;
+  } else {
+    propertiesPanelOpen.value = !propertiesPanelOpen.value;
+    if (narrowEditor.value && propertiesPanelOpen.value) pagesPanelOpen.value = false;
+  }
+}
+
+function showProperties(tab: typeof rightTab.value) {
+  rightTab.value = tab;
+  propertiesPanelOpen.value = true;
+  if (narrowEditor.value) pagesPanelOpen.value = false;
+}
+
+function setZoom(value: number) { zoomPercent.value = Math.max(25, Math.min(250, value)); }
+
 function selectPage(index: number) {
+  if (busy.value) return;
+  endGesture();
   selectedPageIndex.value = Math.max(0, Math.min(pages.value.length - 1, index));
   selectedObjectID.value = "";
+  if (narrowEditor.value) pagesPanelOpen.value = false;
   if (saveStatus.value !== "saved" && saveStatus.value !== "saving") persistOfflineDraft();
 }
 
 function selectObject(object: CanvasObject) {
-  if (object.locked) return;
+  if (object.locked || busy.value) return;
   selectedObjectID.value = object.id;
-  rightTab.value = "style";
+  showProperties("style");
 }
 
 function clearSelection() {
@@ -493,6 +566,9 @@ function textObjectStyle(object: CanvasObject): CSSProperties {
     color: objectColor(object),
     fontSize: `${objectFontSize(object)}px`,
     fontFamily: objectFontFamily(object),
+    fontWeight: String(object.props.fontWeight ?? 400),
+    letterSpacing: `${Number(object.props.letterSpacing ?? 0) * displayScale.value}px`,
+    writingMode: object.props.vertical ? "vertical-rl" : "horizontal-tb",
     textAlign: objectAlign(object) as CSSProperties["textAlign"],
     lineHeight: String(object.props.lineHeight ?? 1.35),
     whiteSpace: "pre-wrap",
@@ -504,6 +580,9 @@ function previewTextObjectStyle(object: CanvasObject): CSSProperties {
     color: objectColor(object),
     fontSize: previewFontSize(object),
     fontFamily: objectFontFamily(object),
+    fontWeight: String(object.props.fontWeight ?? 400),
+    letterSpacing: `${Number(object.props.letterSpacing ?? 0) * previewWidth.value / previewPageSize.value.width}px`,
+    writingMode: object.props.vertical ? "vertical-rl" : "horizontal-tb",
     textAlign: objectAlign(object) as CSSProperties["textAlign"],
     lineHeight: String(object.props.lineHeight ?? 1.35),
     whiteSpace: "pre-wrap",
@@ -652,21 +731,31 @@ function addStickerObject() {
   rightTab.value = "style";
 }
 
-async function uploadImage(file: File, target: "object" | "background") {
+async function uploadImage(file: File, target: "object" | "background" | "replace") {
   if (!file || !activePage.value) return;
+  if (busy.value) return;
+  const targetPage = activePage.value;
+  const targetObject = target === "replace" ? selectedObject.value : undefined;
+  if (target === "replace" && (!targetObject || targetObject.type !== "image" || targetObject.locked)) return;
+  const targetSize = RATIO_SIZES[targetPage.ratio];
   filesUploading.value = true;
+  actionError.value = "";
   try {
     const asset = await api.upload<{ url: string; name: string }>("/api/v1/media/uploads", file);
+    if (disposed || !pages.value.includes(targetPage)) return;
     if (target === "background") {
-      activePage.value.background = asset.url;
+      targetPage.background = asset.url;
+    } else if (targetObject) {
+      targetObject.props.src = asset.url;
+      targetObject.props.alt = asset.name;
     } else {
       const object: CanvasObject = {
         id: createId("obj"),
         type: "image",
-        x: Math.round(pageSize.value.width * 0.14),
-        y: Math.round(pageSize.value.height * 0.14),
-        width: Math.round(pageSize.value.width * 0.4),
-        height: Math.round(pageSize.value.height * 0.36),
+        x: Math.round(targetSize.width * 0.14),
+        y: Math.round(targetSize.height * 0.14),
+        width: Math.round(targetSize.width * 0.4),
+        height: Math.round(targetSize.height * 0.36),
         rotation: 0,
         zIndex: Math.max(0, ...activePage.value.objects.map((item) => item.zIndex)) + 1,
         visible: true,
@@ -674,25 +763,27 @@ async function uploadImage(file: File, target: "object" | "background") {
         name: asset.name || "图片",
         props: { src: asset.url, alt: asset.name || "" },
       };
-      activePage.value.objects.push(object);
+      targetPage.objects.push(object);
       selectedObjectID.value = object.id;
     }
-    toast.success(target === "background" ? "页面背景已替换" : "图片已加入画布");
+    toast.success(target === "background" ? "页面背景已替换" : targetObject ? "图片已替换，位置和大小保持不变" : "图片已加入画布");
   } catch (error) {
-    toast.error(formatApiError(error));
+    actionError.value = formatApiError(error);
   } finally {
     filesUploading.value = false;
   }
 }
 
 async function openAssetPicker(target: "object" | "background") {
+  if (busy.value) return;
   assetPickerTarget.value = target;
   assetPickerOpen.value = true;
   pickerLoading.value = true;
+  pickerError.value = "";
   try {
     pickerAssets.value = await api.get<typeof pickerAssets.value>("/api/v1/media/assets");
   } catch (error) {
-    toast.error(formatApiError(error));
+    pickerError.value = formatApiError(error);
   } finally {
     pickerLoading.value = false;
   }
@@ -736,6 +827,13 @@ function onBackgroundUpload(event: Event) {
   (event.target as HTMLInputElement).value = "";
 }
 
+function onReplaceImage(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) void uploadImage(file, "replace");
+  input.value = "";
+}
+
 function addPage(kind: BookPage["kind"] = "page") {
   if (!doc.value) return;
   if (pageLimitReached.value) {
@@ -750,28 +848,32 @@ function addPage(kind: BookPage["kind"] = "page") {
 }
 
 function duplicatePage() {
-  if (!activePage.value || !doc.value) return;
+  if (!activePage.value || !doc.value || busy.value) return;
+  if (pageLimitReached.value) { toast.info(`当前会员权益最多支持 ${pageLimit.value} 页`); return; }
   const copy = clone(activePage.value);
   copy.id = createId("pg");
   copy.objects = copy.objects.map((object) => ({ ...object, id: createId("obj") }));
   doc.value.pages.splice(selectedPageIndex.value + 1, 0, copy);
   selectedPageIndex.value++;
+  selectedObjectID.value = "";
+  doc.value.pages.forEach((page, index) => { page.index = index; });
 }
 
 function deletePage() {
   if (!doc.value) return;
   if (doc.value.pages.length <= 1) {
-    toast.info("绘本至少需要保留一页");
+    toast.info("星页至少需要保留一页");
     return;
   }
   if (!window.confirm("删除当前页面？这个操作可以撤销。")) return;
   doc.value.pages.splice(selectedPageIndex.value, 1);
   selectedPageIndex.value = Math.max(0, selectedPageIndex.value - 1);
   selectedObjectID.value = "";
+  doc.value.pages.forEach((page, index) => { page.index = index; });
 }
 
 function deleteSelectedObject() {
-  if (!activePage.value || !selectedObject.value) return;
+  if (!activePage.value || !selectedObject.value || selectedObject.value.locked || busy.value) return;
   activePage.value.objects = activePage.value.objects.filter((object) => object.id !== selectedObjectID.value);
   selectedObjectID.value = "";
 }
@@ -794,6 +896,7 @@ function toggleLocked(object: CanvasObject) {
 }
 
 function moveLayer(object: CanvasObject, direction: number) {
+  if (object.locked || busy.value) return;
   const next = object.zIndex + direction;
   const collision = activePage.value?.objects.find((item) => item.id !== object.id && item.zIndex === next);
   if (collision) collision.zIndex = object.zIndex;
@@ -813,7 +916,7 @@ function changePageRatio(ratio: PageRatio) {
 }
 
 function updateObjectProp(key: string, value: unknown) {
-  if (selectedObject.value) selectedObject.value.props[key] = value;
+  if (selectedObject.value && !selectedObject.value.locked && !busy.value) selectedObject.value.props[key] = value;
 }
 
 function inputValue(event: Event): string {
@@ -835,12 +938,17 @@ function numberProp(object: CanvasObject, key: string, fallback = 0): number {
 }
 
 function setSelectedNumber(key: "x" | "y" | "width" | "height" | "rotation" | "zIndex", event: Event) {
-  if (selectedObject.value) selectedObject.value[key] = inputNumber(event);
+  if (!selectedObject.value || selectedObject.value.locked || busy.value) return;
+  const value = inputNumber(event);
+  if (!Number.isFinite(value)) return;
+  selectedObject.value[key] = key === "width" || key === "height" ? Math.max(1, value) : key === "zIndex" ? Math.max(0, Math.round(value)) : value;
 }
 
-function copyLocalDocument() {
-  void navigator.clipboard.writeText(JSON.stringify(doc.value, null, 2));
-  toast.success("本地内容已复制到剪贴板");
+async function copyLocalDocument() {
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(doc.value, null, 2));
+    toast.success("本地内容已复制到剪贴板");
+  } catch (error) { actionError.value = `复制失败：${formatApiError(error)}`; }
 }
 
 function speak(text: string) {
@@ -903,20 +1011,54 @@ function previewObjectStyle(object: CanvasObject) {
   };
 }
 
+function turnPreview(direction: number) {
+  stopSpeaking();
+  previewIndex.value = Math.max(0, Math.min(pages.value.length - 1, previewIndex.value + direction));
+}
+
+function onPreviewKeydown(event: KeyboardEvent) {
+  if ((event.target as HTMLElement).matches("input, select, textarea")) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    turnPreview(event.key === "ArrowLeft" ? -1 : 1);
+  }
+}
+
+async function refreshSceneEstimate() {
+  if (!work.value || !activePage.value || !aiPanelOpen.value || busy.value) return;
+  const version = ++sceneEstimateVersion;
+  sceneEstimateLoading.value = true;
+  sceneEstimateError.value = "";
+  sceneEstimate.value = null;
+  try {
+    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", {
+      workId: work.value.id, capability: "page_image", prompt: aiPrompt.value,
+      parameters: { pageId: activePage.value.id, style: aiStyle.value, ratio: activePage.value.ratio },
+    });
+    if (!disposed && version === sceneEstimateVersion) sceneEstimate.value = result;
+  } catch (error) {
+    if (!disposed && version === sceneEstimateVersion) sceneEstimateError.value = formatApiError(error);
+  } finally {
+    if (!disposed && version === sceneEstimateVersion) sceneEstimateLoading.value = false;
+  }
+}
+
 function previewFontSize(object: CanvasObject) {
   const scale = previewWidth.value / previewPageSize.value.width;
   return `${Number(object.props.fontSize ?? 36) * scale}px`;
 }
 
 async function generateScene() {
-  if (!work.value || !activePage.value || aiGenerating.value) return;
+  if (!work.value || !activePage.value || busy.value || sceneEstimateLoading.value || !sceneEstimate.value?.canRun) return;
   if (!aiPrompt.value.trim()) {
     toast.info("先描述你想要的画面");
     return;
   }
-  await saveDocument(true);
+  if (activePage.value.background && !window.confirm(`本次生成预计 ${sceneEstimate.value.cost} 积分，将替换当前页面背景。继续生成？`)) return;
   aiGenerating.value = true;
+  aiError.value = "";
   try {
+    if (!await saveDocument()) { aiError.value = "请先解决保存问题，再生成画面。"; return; }
     const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${activePage.value.id}/generate`, {
       // 角色一致性由服务端统一注入，避免前端重复拼接造成漂移。
       prompt: aiPrompt.value,
@@ -933,7 +1075,7 @@ async function generateScene() {
     toast.success("场景画面已生成并应用");
     aiPanelOpen.value = false;
   } catch (error) {
-    toast.error(formatApiError(error));
+    aiError.value = formatApiError(error);
   } finally {
     aiGenerating.value = false;
     aiJob.value = null;
@@ -942,25 +1084,30 @@ async function generateScene() {
 }
 
 async function openBatchPanel() {
-  if (!work.value) return;
+  if (!work.value || busy.value) return;
   aiPanelOpen.value = true;
   batchLoading.value = true;
+  batchEstimate.value = null;
+  aiError.value = "";
   try {
+    if (!await saveDocument()) { aiError.value = "保存完成后才能计算最新页面的积分。"; return; }
     batchEstimate.value = await api.get(`/api/v1/works/${work.value.id}/pages/generation-estimate`);
   } catch (error) {
-    toast.error(formatApiError(error));
+    aiError.value = formatApiError(error);
   } finally {
     batchLoading.value = false;
   }
 }
 
 async function generateAllPages() {
-  if (!work.value || batchGenerating.value || !batchEstimate.value?.canRun) return;
-  await saveDocument(true);
+  if (!work.value || busy.value || !batchEstimate.value?.canRun) return;
+  if (!window.confirm(`生成全部 ${batchEstimate.value.pageCount} 页，预计 ${batchEstimate.value.totalCost} 积分。已有页面背景会被替换，是否继续？`)) return;
   batchGenerating.value = true;
+  aiError.value = "";
   batchProgress.value = { done: 0, total: batchEstimate.value.pageCount, failed: 0 };
   const runID = ++batchRunID;
   try {
+    if (!await saveDocument()) { aiError.value = "保存失败，尚未提交批量生成。"; return; }
     const result = await api.post<{ jobs: Job[]; totalCost: number; pageCount: number }>(
       `/api/v1/works/${work.value.id}/pages/generate-all`,
     );
@@ -969,11 +1116,14 @@ async function generateAllPages() {
     for (const job of result.jobs) {
       if (runID !== batchRunID) break;
       const watcher = watchJob(job.id, () => undefined);
+      batchWatchers.add(watcher);
       try {
         await watcher.promise;
         if (runID === batchRunID) batchProgress.value.done += 1;
       } catch {
         if (runID === batchRunID) batchProgress.value.failed += 1;
+      } finally {
+        batchWatchers.delete(watcher);
       }
     }
     if (runID !== batchRunID) return;
@@ -983,7 +1133,7 @@ async function generateAllPages() {
     if (batchProgress.value.failed) toast.info(`已完成 ${batchProgress.value.done} 页，${batchProgress.value.failed} 页失败，失败积分已退回`);
     else toast.success(`已生成全部 ${batchProgress.value.done} 页场景`);
   } catch (error) {
-    toast.error(formatApiError(error));
+    aiError.value = formatApiError(error);
   } finally {
     if (runID === batchRunID) {
       batchGenerating.value = false;
@@ -1000,8 +1150,11 @@ async function cancelBatchGeneration() {
       `/api/v1/works/${work.value.id}/pages/generation-cancel`,
     );
     batchRunID += 1;
+    batchWatchers.forEach((watcher) => watcher.cancel());
+    batchWatchers.clear();
     batchGenerating.value = false;
     batchJobIDs.value = [];
+    await reloadDocument();
     await session.refreshProfile();
     toast.info(`已取消 ${result.canceled} 个生成任务，冻结积分已退回`);
   } catch (error) {
@@ -1017,6 +1170,10 @@ async function reloadDocument() {
   suppressed = true;
   const pageID = activePage.value?.id;
   doc.value = clone(next);
+  savedSnapshot = snapshot();
+  currentServerRevision.value = next.revision;
+  saveError.value = "";
+  saveUnconfirmed.value = false;
   const index = doc.value.pages.findIndex((page) => page.id === pageID);
   selectedPageIndex.value = index >= 0 ? index : Math.min(selectedPageIndex.value, doc.value.pages.length - 1);
   selectedObjectID.value = "";
@@ -1029,15 +1186,20 @@ async function reloadDocument() {
 }
 
 async function generateNarration() {
-  if (!work.value || !activePage.value || narrating.value) return;
+  if (!work.value || !activePage.value || busy.value) return;
+  const page = activePage.value;
   const text = activePage.value.narration.trim();
   if (!text) {
     toast.info("先写下这一页的旁白");
     return;
   }
-  await saveDocument(true);
   narrating.value = true;
+  actionError.value = "";
   try {
+    const estimate = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "tts", prompt: text, parameters: { voice: page.audioVoiceId || "star-gentle", speed: 0.92 } });
+    if (!estimate.canRun) { actionError.value = estimate.blockedReason || "当前积分不足，无法生成旁白。"; return; }
+    if (!window.confirm(`为当前页生成旁白，预计 ${estimate.cost} 积分，是否继续？`)) return;
+    if (!await saveDocument()) { actionError.value = "保存失败，尚未提交旁白生成。"; return; }
     const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${activePage.value.id}/tts`, {
       text,
       voice: activePage.value.audioVoiceId || "star-gentle",
@@ -1045,15 +1207,13 @@ async function generateNarration() {
     });
     jobWatcher?.cancel();
     jobWatcher = watchJob(job.id);
-    const finished = await jobWatcher.promise;
-    if (activePage.value) {
-      activePage.value.audioStatus = "ready";
-      const audioUrl = finished.output?.audioUrl;
-      if (typeof audioUrl === "string") activePage.value.audioUrl = audioUrl;
-    }
+    await jobWatcher.promise;
+    if (disposed) return;
+    // TTS 在服务端更新页面和文档版本，必须一起取回，避免后续保存误报版本冲突。
+    await reloadDocument();
     toast.success("旁白已准备好，可在预览中朗读");
   } catch (error) {
-    toast.error(formatApiError(error));
+    actionError.value = formatApiError(error);
   } finally {
     narrating.value = false;
     jobWatcher = null;
@@ -1071,25 +1231,34 @@ function selectMusic(item: Music) {
 }
 
 async function openVersions() {
-  if (!work.value) return;
+  if (!work.value || busy.value) return;
+  versionsOpen.value = true;
+  versionsLoading.value = true;
+  versionsError.value = "";
   try {
     versions.value = await api.get<typeof versions.value>(`/api/v1/works/${work.value.id}/versions`);
-    versionsOpen.value = true;
   } catch (error) {
-    toast.error(formatApiError(error));
+    versionsError.value = formatApiError(error);
+  } finally {
+    versionsLoading.value = false;
   }
 }
 
 async function restoreVersion(versionID: string) {
-  if (!work.value) return;
+  if (!work.value || busy.value) return;
   if (!window.confirm("恢复这个版本？当前内容会作为一个新版本保留。")) return;
+  versionRestoring.value = true;
+  versionsError.value = "";
   try {
+    if (!await saveDocument()) { versionsError.value = "当前修改未保存，请先处理保存问题。"; return; }
     await api.post(`/api/v1/works/${work.value.id}/versions/${versionID}/restore`);
     await reloadDocument();
     versionsOpen.value = false;
     toast.success("已恢复所选版本");
   } catch (error) {
-    toast.error(formatApiError(error));
+    versionsError.value = formatApiError(error);
+  } finally {
+    versionRestoring.value = false;
   }
 }
 
@@ -1097,69 +1266,118 @@ async function compareVersion(versionID: string) {
   if (!work.value) return;
   versionDiffLoading.value = true;
   try {
+    if (!await saveDocument()) { versionsError.value = "当前修改未保存，尚不能与最新草稿对比。"; return; }
     versionDiff.value = await api.get<typeof versionDiff.value>(`/api/v1/works/${work.value.id}/versions/${versionID}/diff`);
     versionDiffOpen.value = true;
   } catch (error) {
-    toast.error(formatApiError(error));
+    versionsError.value = formatApiError(error);
   } finally {
     versionDiffLoading.value = false;
   }
 }
 
 async function publish() {
-  if (!work.value) return;
+  if (!work.value || busy.value) return;
+  publishing.value = true;
+  actionError.value = "";
   try {
-    await saveDocument(true);
+    if (!await saveDocument()) { actionError.value = "保存失败，尚未提交发布。"; return; }
     const result = await api.post<{ message: string }>(`/api/v1/works/${work.value.id}/publish`);
     work.value.status = "pending";
     publishOpen.value = false;
     toast.success(result.message || "作品已提交审核");
   } catch (error) {
-    toast.error(formatApiError(error));
+    actionError.value = formatApiError(error);
+  } finally {
+    publishing.value = false;
   }
 }
 
+function exportScope() { return `${session.user?.id || work.value?.ownerId || ''}:${work.value?.id || ''}`; }
+function exportStorageKey(scope = exportScope()) { return `starpage.editor.export.${scope}`; }
+function rememberExport(scope:string,value:{requestKey:string;jobId?:string}|null) { try { if(value)sessionStorage.setItem(exportStorageKey(scope),JSON.stringify(value));else sessionStorage.removeItem(exportStorageKey(scope)); } catch {} }
+function restoreExport() {
+  exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;
+  try { const pending=JSON.parse(sessionStorage.getItem(exportStorageKey())||'null');if(!pending||typeof pending.requestKey!=='string'||pending.requestKey.length>100||!pending.requestKey)return;if(pending.jobId!==undefined&&(typeof pending.jobId!=='string'||pending.jobId.length>200))return;exportRequestKey.value=pending.requestKey;exportNeedsCheck.value=true;exportOpen.value=true;exportError.value='上次导出结果尚未确认，请查询原任务继续核对。'; } catch {}
+}
+
+async function observeExport(job:Job,scope:string,confirmedRead=false) {
+  if(!job?.id)throw new ApiError('导出响应缺少任务标识，请查询原请求',0,1504);
+  exportJob.value=job;rememberExport(scope,{requestKey:exportRequestKey.value,jobId:job.id});
+  let finished=job;
+  if(!['succeeded','failed','canceled'].includes(job.status)) {
+    jobWatcher?.cancel();jobWatcher=watchJob(job.id,progress=>{if(!disposed&&scope===exportScope())exportJob.value=progress;});
+    try { finished=await jobWatcher.promise; }
+    catch(error) { if(exportJob.value?.id===job.id&&['failed','canceled'].includes(exportJob.value.status))finished=exportJob.value;else throw error; }
+  }
+  if(disposed||scope!==exportScope())return;
+  exportJob.value=finished;
+  if(finished.status==='failed'||finished.status==='canceled') { exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);throw new Error(finished.error||'导出未完成，已结束原任务。'); }
+  const artifact=finished.output?.artifact as Artifact|undefined;
+  if(!artifact?.url){if(confirmedRead){exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);}throw new Error('导出任务未返回可下载文件，已保留原任务供核对后显式重新导出。');}
+  exportArtifact.value=artifact;exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);toast.success('导出完成，原版本文件已生成');
+}
+
+async function inspectExport() {
+  if(!work.value||busy.value||exportChecking.value||exportGenerating.value||!exportRequestKey.value)return;
+  const scope=exportScope();exportChecking.value=true;exportError.value='';
+  try {
+    const result=await api.get<JobList>('/api/v1/jobs',{requestKey:exportRequestKey.value,capability:'export',page:1,pageSize:20});
+    if(disposed||scope!==exportScope())return;
+    const original=result.items.find(job=>job.requestKey===exportRequestKey.value&&job.workId===work.value?.id);
+    if(!original){exportError.value='尚未找到原任务，请继续查询核对；当前不会重复创建导出。';return;}
+    exportGenerating.value=true;await observeExport(original,scope,true);
+  } catch(error) { if(!disposed&&scope===exportScope())exportError.value=formatApiError(error); }
+  finally { if(!disposed&&scope===exportScope()){exportChecking.value=false;exportGenerating.value=false;}jobWatcher=null; }
+}
+
 async function startExport() {
-  if (!work.value || exportGenerating.value) return;
-  await saveDocument(true);
+  if (!work.value || busy.value || exportNeedsCheck.value || exportChecking.value || exportEstimateLoading.value || !exportEstimate.value?.canRun) return;
+  const scope=exportScope();
   exportGenerating.value = true;
   exportArtifact.value = null;
+  exportJob.value = null;
+  exportError.value = "";
   try {
+    if (!await saveDocument()) { exportError.value = "保存失败，尚未创建导出任务。请返回编辑器处理保存问题。"; return; }
+    exportRequestKey.value=createRequestKey();exportNeedsCheck.value=true;rememberExport(scope,{requestKey:exportRequestKey.value});
     const job = await api.post<Job>("/api/v1/exports", {
       workId: work.value.id,
       format: exportFormat.value,
       resolution: exportResolution.value,
       watermark: exportWatermark.value,
       bleed: exportFormat.value === "saddle",
-      includeAudio: true,
+      includeAudio: exportFormat.value === 'capcut',
+      requestKey: exportRequestKey.value,
     });
-    exportJob.value = job;
-    jobWatcher?.cancel();
-    jobWatcher = watchJob(job.id, (progress) => {
-      exportJob.value = progress;
-    });
-    const finished = await jobWatcher.promise;
-    const artifact = finished.output?.artifact as Artifact | undefined;
-    if (artifact) exportArtifact.value = artifact;
-    toast.success("导出完成，文件已生成");
+    if(disposed||scope!==exportScope())return;
+    await observeExport(job,scope);
   } catch (error) {
-    toast.error(formatApiError(error));
+    if(!disposed&&scope===exportScope()){
+      exportError.value = formatApiError(error);
+      if(error instanceof ApiError && !error.commitUnconfirmed && !exportJob.value){exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);}
+    }
   } finally {
-    exportGenerating.value = false;
+    if(!disposed&&scope===exportScope())exportGenerating.value = false;
     jobWatcher = null;
   }
 }
 
 async function downloadArtifact() {
-  if (!exportArtifact.value) return;
+  if (!exportArtifact.value || downloading.value) return;
+  downloading.value = true;
+  exportError.value = "";
   try {
     await downloadPrivateFile(exportArtifact.value.url, exportArtifact.value.name);
   } catch (error) {
-    toast.error(formatApiError(error));
+    exportError.value = formatApiError(error);
+  } finally {
+    downloading.value = false;
   }
 }
 
 function openExport() {
+  if (busy.value) return;
   if (memberLevel.value < 2 && exportFormat.value !== "pdf" && exportFormat.value !== "png") {
     exportFormat.value = "pdf";
   }
@@ -1168,9 +1386,37 @@ function openExport() {
     exportResolution.value = "1080p";
   }
   exportOpen.value = true;
+  void refreshExportEstimate();
+}
+
+async function refreshExportEstimate() {
+  if (!work.value || !exportOpen.value || exportGenerating.value || exportNeedsCheck.value) return;
+  const version = ++exportEstimateVersion;
+  exportEstimateLoading.value = true;
+  exportEstimateError.value = "";
+  exportEstimate.value = null;
+  try {
+    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "export", parameters: { format: exportFormat.value, resolution: exportResolution.value } });
+    if (version === exportEstimateVersion && !disposed) exportEstimate.value = result;
+  } catch (error) {
+    if (version === exportEstimateVersion && !disposed) exportEstimateError.value = formatApiError(error);
+  } finally {
+    if (version === exportEstimateVersion && !disposed) exportEstimateLoading.value = false;
+  }
+}
+
+async function loadCloudVersion() {
+  if (busy.value) return;
+  if (!window.confirm("载入云端内容将替换当前未保存的编辑，请先复制需要保留的内容。继续载入？")) return;
+  try {
+    await reloadDocument();
+    clearOfflineDraft();
+    conflictOpen.value = false;
+  } catch (error) { saveError.value = formatApiError(error); }
 }
 
 function chooseExportFormat(format: (typeof exportFormats)[number]) {
+  if(exportNeedsCheck.value||exportChecking.value||exportGenerating.value)return;
   if (memberLevel.value < format.level) {
     toast.info(format.level >= 3 ? "剪映草稿需要全能版会员权益" : "该格式需要畅享版或更高会员权益");
     return;
@@ -1180,18 +1426,13 @@ function chooseExportFormat(format: (typeof exportFormats)[number]) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || busy.value || hasDialog.value) return;
   const tag = (event.target as HTMLElement)?.tagName?.toLowerCase();
   const editing = ["input", "textarea", "select"].includes(tag) || (event.target as HTMLElement)?.isContentEditable;
   const command = event.ctrlKey || event.metaKey;
   if (command && event.key.toLowerCase() === "s") {
     event.preventDefault();
     void saveDocument(true);
-    return;
-  }
-  if (previewOpen.value) {
-    if (event.key === "ArrowRight") previewIndex.value = Math.min(pages.value.length - 1, previewIndex.value + 1);
-    if (event.key === "ArrowLeft") previewIndex.value = Math.max(0, previewIndex.value - 1);
-    if (event.key === "Escape") closePreview();
     return;
   }
   if (editing) return;
@@ -1203,12 +1444,12 @@ function onKeydown(event: KeyboardEvent) {
   }
   if (command && (event.key === "=" || event.key === "+")) {
     event.preventDefault();
-    zoomPercent.value = Math.min(200, zoomPercent.value + 10);
+    setZoom(zoomPercent.value + 10);
     return;
   }
   if (command && event.key === "-") {
     event.preventDefault();
-    zoomPercent.value = Math.max(50, zoomPercent.value - 10);
+    setZoom(zoomPercent.value - 10);
     return;
   }
   if (command && event.key === "0") {
@@ -1230,7 +1471,7 @@ function onKeydown(event: KeyboardEvent) {
     selectedObjectID.value = "";
     aiPanelOpen.value = false;
   }
-  if (selectedObject.value && event.key.startsWith("Arrow")) {
+  if (selectedObject.value && !selectedObject.value.locked && event.key.startsWith("Arrow")) {
     const step = event.shiftKey ? 10 : 1;
     if (event.key === "ArrowLeft") selectedObject.value.x -= step;
     if (event.key === "ArrowRight") selectedObject.value.x += step;
@@ -1241,93 +1482,122 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 
-function flushDraftBeforeExit() {
-  if (saveStatus.value === "saved" || saveStatus.value === "saving") return;
+function flushDraftBeforeExit(event?: BeforeUnloadEvent) {
+  if (saveStatus.value === "saved" && snapshot() === savedSnapshot) return;
   persistOfflineDraft();
+  if (event) { event.preventDefault(); event.returnValue = ""; }
 }
 
-if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", flushDraftBeforeExit);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") flushDraftBeforeExit();
-  });
-}
+function onVisibilityChange() { if (document.visibilityState === "hidden") flushDraftBeforeExit(); }
+
+watch(canvasViewport, (element) => {
+  resizeObserver?.disconnect();
+  if (!element) return;
+  updateViewport();
+  resizeObserver = new ResizeObserver(updateViewport);
+  resizeObserver.observe(element);
+});
+watch(narrowEditor, (narrow) => { pagesPanelOpen.value = !narrow; propertiesPanelOpen.value = !narrow; }, { immediate: true });
+watch([exportFormat, exportResolution], () => { if (exportOpen.value && !exportNeedsCheck.value && !exportGenerating.value) { exportArtifact.value = null; exportJob.value = null; void refreshExportEstimate(); } });
+watch([aiPanelOpen, aiStyle, () => activePage.value?.id, () => activePage.value?.ratio], () => void refreshSceneEstimate());
 
 onMounted(async () => {
+  void loadDocumentFonts();
   await loadEditor();
+  restoreExport();
   await nextTick();
   updateViewport();
-  if (canvasViewport.value) {
-    resizeObserver = new ResizeObserver(updateViewport);
-    resizeObserver.observe(canvasViewport.value);
-  }
   window.addEventListener("keydown", onKeydown);
+  window.addEventListener("resize", updateViewport);
+  window.addEventListener("beforeunload", flushDraftBeforeExit);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  loadVersion += 1;
+  exportEstimateVersion += 1;
+  sceneEstimateVersion += 1;
+  batchRunID += 1;
   window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("resize", updateViewport);
+  window.removeEventListener("beforeunload", flushDraftBeforeExit);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
   resizeObserver?.disconnect();
   jobWatcher?.cancel();
+  batchWatchers.forEach((watcher) => watcher.cancel());
+  batchWatchers.clear();
   if (saveTimer) window.clearTimeout(saveTimer);
+  if (saveRetryTimer) window.clearTimeout(saveRetryTimer);
   stopSpeaking();
 });
 
-onBeforeRouteLeave(async () => {
-  if (saveStatus.value === "dirty" || saveStatus.value === "saving") {
-    await saveDocument(false);
-  }
-  return saveStatus.value !== "conflict";
-});
+async function beforeNavigate() {
+  if (!doc.value || !work.value) return true;
+  if (busy.value) { actionError.value = "当前操作尚未完成，请完成后再离开编辑器。"; return false; }
+  return await saveDocument(false);
+}
+onBeforeRouteLeave(beforeNavigate);
+onBeforeRouteUpdate(beforeNavigate);
+watch(() => route.params.id, async () => { jobWatcher?.cancel();await loadEditor();restoreExport(); });
+watch(() => session.user?.id, (next,previous) => { if(!previous&&next===work.value?.ownerId)return;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false; });
 </script>
 
 <template>
-  <div v-if="loading" class="editor-loading">
+  <div v-if="loading" class="editor-loading" role="status" aria-label="正在加载编辑器" aria-busy="true">
     <div class="skeleton editor-loading-head" />
     <div class="editor-loading-body"><div class="skeleton" /><div class="skeleton" /><div class="skeleton" /></div>
   </div>
 
+  <div v-else-if="loadError" class="page-load-error" role="alert"><AppIcon name="book" :size="28" /><strong>编辑器暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="loadEditor">重新加载</button><RouterLink class="ghost-button" to="/works">返回作品</RouterLink></div>
+
   <div v-else-if="doc && work" class="editor-shell">
     <header class="editor-topbar">
       <div class="editor-top-left">
-        <button class="editor-back" @click="router.push('/works')"><AppIcon name="chevron-left" :size="19" /></button>
+        <button class="editor-back" :disabled="busy" aria-label="保存并返回作品" @click="router.push('/works')"><AppIcon name="chevron-left" :size="19" /></button>
         <div class="editor-title">
-          <input v-model="doc.meta.title" maxlength="60" aria-label="作品标题" />
-          <span class="save-state" :class="saveStatus">
+          <input v-model="doc.meta.title" :disabled="busy" maxlength="60" aria-label="作品标题" />
+          <span class="save-state" :class="saveStatus" role="status">
             <i v-if="saveStatus === 'saving'" class="spin">◌</i>
             <i v-else-if="saveStatus === 'dirty'" />
             {{ saveLabel }}
           </span>
-          <button v-if="offlineDraftReady" class="offline-draft-chip" @click="restoreOfflineDraft">
+          <button v-if="offlineDraftReady" class="offline-draft-chip" :disabled="busy" @click="restoreOfflineDraft">
             <AppIcon name="refresh" :size="12" /> 发现本地草稿{{ offlineDraftAt ? `（${offlineDraftAt.toLocaleTimeString("zh-CN")}）` : "" }}，点击恢复
           </button>
         </div>
       </div>
-      <div class="editor-top-center">
-        <button class="top-tool" :disabled="!canUndo" title="撤销 ⌘Z" @click="undo"><AppIcon name="undo" :size="17" /></button>
-        <button class="top-tool" :disabled="!canRedo" title="重做 ⇧⌘Z" @click="redo"><AppIcon name="redo" :size="17" /></button>
+      <div class="editor-top-center" role="group" aria-label="历史和画布缩放">
+        <button class="top-tool" :disabled="!canUndo || busy" aria-label="撤销" title="撤销 Ctrl/⌘ Z" @click="undo"><AppIcon name="undo" :size="18" /></button>
+        <button class="top-tool" :disabled="!canRedo || busy" aria-label="重做" title="重做 Ctrl/⌘ Shift Z" @click="redo"><AppIcon name="redo" :size="18" /></button>
         <span class="tool-separator" />
-        <button class="zoom-button" @click="zoomPercent = Math.max(50, zoomPercent - 10)"><AppIcon name="minus" :size="15" /></button>
-        <span class="zoom-value">{{ zoomPercent }}%</span>
-        <button class="zoom-button" @click="zoomPercent = Math.min(180, zoomPercent + 10)"><AppIcon name="plus" :size="15" /></button>
-        <button class="top-tool" title="适应画布" @click="zoomPercent = 100"><AppIcon name="maximize" :size="16" /></button>
+        <button class="zoom-button" :disabled="zoomPercent <= 25" aria-label="缩小画布" @click="setZoom(zoomPercent - 10)"><AppIcon name="minus" :size="16" /></button>
+        <span class="zoom-value" :title="`实际缩放 ${Math.round(displayScale * 100)}%`">{{ zoomPercent === 100 ? "适应" : `${Math.round(displayScale * 100)}%` }}</span>
+        <button class="zoom-button" :disabled="zoomPercent >= 250" aria-label="放大画布" @click="setZoom(zoomPercent + 10)"><AppIcon name="plus" :size="16" /></button>
+        <button class="top-tool" title="适应画布 Ctrl/⌘ 0" aria-label="适应画布宽高" @click="setZoom(100)"><AppIcon name="maximize" :size="18" /></button>
       </div>
       <div class="editor-top-right">
-        <button class="top-tool labeled" @click="saveDocument(true)"><AppIcon name="save" :size="16" /><span>保存</span></button>
+        <button class="top-tool labeled" :disabled="busy || saveStatus === 'saving'" @click="saveDocument(true)"><AppIcon name="save" :size="16" /><span>保存</span></button>
         <button class="top-tool labeled" @click="openPreview()"><AppIcon name="play" :size="16" /><span>预览</span></button>
-        <button class="top-tool labeled" @click="openExport"><AppIcon name="download" :size="16" /><span>导出</span></button>
-        <button class="publish-button" @click="publishOpen = true">
+        <button class="top-tool labeled" :disabled="busy" @click="openExport"><AppIcon name="download" :size="16" /><span>导出</span></button>
+        <button class="publish-button" :disabled="busy || work.status === 'pending'" @click="actionError = ''; publishOpen = true">
           <AppIcon name="upload" :size="16" /> {{ work.status === "published" ? "更新发布" : work.status === "pending" ? "审核中" : "发布" }}
         </button>
-        <button class="top-tool" title="更多" @click="openVersions"><AppIcon name="more" :size="17" /></button>
+        <button class="top-tool" :disabled="busy" title="版本历史" aria-label="版本历史" @click="openVersions"><AppIcon name="clock" :size="18" /></button>
       </div>
     </header>
 
-    <div class="editor-workspace">
-      <aside class="pages-panel">
-      <div class="panel-head"><span>页面</span><b>{{ pages.length }}/{{ pageLimit }}</b><button class="icon-button mini" :disabled="pageLimitReached" @click="addPage()"><AppIcon name="plus" :size="15" /></button></div>
+    <div class="editor-viewbar"><div><button class="top-tool labeled" :aria-pressed="pagesPanelOpen" @click="togglePanel('pages')"><AppIcon name="book" :size="17" /> 页面</button><button class="top-tool labeled" :aria-pressed="propertiesPanelOpen" @click="togglePanel('properties')"><AppIcon name="settings" :size="17" /> 属性与图层</button></div><span>第 {{ selectedPageIndex + 1 }} / {{ pages.length }} 页 · {{ pageSize.width }} × {{ pageSize.height }}</span><button class="top-tool labeled" :disabled="busy" @click="router.push(`/create/book/${work.id}`)">故事与分镜 <AppIcon name="chevron-right" :size="15" /></button></div>
+    <div v-if="saveError" class="editor-error-banner" role="alert"><span>{{ saveError }}。当前修改仍保留在编辑器中。</span><button class="text-button" :disabled="busy" @click="saveDocument(true)">{{ saveStatus === 'conflict' ? '处理冲突' : '重试保存' }}</button></div>
+    <div v-if="actionError" class="editor-error-banner" role="alert"><span>{{ actionError }}</span><button class="icon-button mini" aria-label="收起提示" @click="actionError = ''"><AppIcon name="close" :size="16" /></button></div>
+    <div v-if="busy" class="editor-busy-banner" role="status"><AppIcon class="spin" name="refresh" :size="17" />{{ busyLabel }}<span>完成前暂时锁定编辑，避免覆盖修改。</span></div>
+
+    <div class="editor-workspace" :class="{ 'hide-pages': !pagesPanelOpen, 'hide-properties': !propertiesPanelOpen }">
+      <aside v-show="pagesPanelOpen" class="pages-panel" :inert="busy">
+      <div class="panel-head"><span>页面</span><b>{{ pages.length }}/{{ pageLimit }}</b><button class="icon-button mini" :disabled="pageLimitReached" aria-label="添加页面" @click="addPage()"><AppIcon name="plus" :size="17" /></button><button class="icon-button mini panel-close" aria-label="关闭页面面板" @click="pagesPanelOpen = false"><AppIcon name="close" :size="16" /></button></div>
         <div class="pages-list">
-          <button v-for="(page, index) in pages" :key="page.id" class="page-thumb" :class="{ active: selectedPageIndex === index }" @click="selectPage(index)">
-            <span class="thumb-canvas" :style="{ background: page.backgroundColor, backgroundImage: page.background ? `url(${page.background})` : undefined }">
+          <button v-for="(page, index) in pages" :key="page.id" class="page-thumb" :aria-current="selectedPageIndex === index ? 'page' : undefined" :class="{ active: selectedPageIndex === index }" @click="selectPage(index)">
+            <span class="thumb-canvas" v-media-background="page.background" :style="{ background: page.backgroundColor, aspectRatio: `${RATIO_SIZES[page.ratio].width}/${RATIO_SIZES[page.ratio].height}` }">
               <span v-for="object in page.objects.filter((item) => item.visible && item.type === 'text').slice(0, 1)" :key="object.id" class="thumb-text">{{ objectText(object) }}</span>
             </span>
             <span class="thumb-label"><strong>{{ pageLabel(page, index) }}</strong><small>{{ page.kind === "cover" ? "COVER" : String(index + 1).padStart(2, "0") }}</small></span>
@@ -1335,21 +1605,21 @@ onBeforeRouteLeave(async () => {
         </div>
         <div class="pages-panel-foot">
           <button :disabled="pageLimitReached" @click="addPage()"><AppIcon name="plus" :size="14" /> 添加页</button>
-          <button @click="duplicatePage"><AppIcon name="copy" :size="14" /> 复制页</button>
+          <button :disabled="pageLimitReached" @click="duplicatePage"><AppIcon name="copy" :size="14" /> 复制页</button>
         </div>
       </aside>
 
-      <section class="editor-main">
-        <div class="editor-tool-rail">
-          <button :class="{ active: rightTab === 'page' }" title="页面设置" @click="rightTab = 'page'"><AppIcon name="settings" :size="19" /></button>
+      <section class="editor-main" :inert="busy">
+        <div class="editor-tool-rail" role="group" aria-label="画布工具">
+          <button :class="{ active: rightTab === 'page' }" title="页面设置" aria-label="页面设置" @click="showProperties('page')"><AppIcon name="settings" :size="19" /></button>
           <span />
-          <button title="添加文字" @click="addTextObject"><AppIcon name="type" :size="19" /></button>
-          <button class="rail-upload" title="从素材库选择" @click="openAssetPicker('object')"><AppIcon name="image" :size="19" /></button><label class="rail-upload" title="上传新图片"><AppIcon name="upload" :size="19" /><input type="file" accept="image/*" @change="onAddImage" /></label>
-          <button title="添加色块" @click="addShapeObject"><AppIcon name="square" :size="19" /></button>
-          <button title="添加贴纸" @click="addStickerObject"><AppIcon name="star" :size="19" /></button>
+          <button title="添加文字" aria-label="添加文字" @click="addTextObject(); showProperties('style')"><AppIcon name="type" :size="19" /></button>
+          <button class="rail-upload" title="从素材库选择" aria-label="从素材库选择图片" @click="openAssetPicker('object')"><AppIcon name="image" :size="19" /></button><button class="rail-upload" title="上传新图片" aria-label="上传新图片" @click="uploadInput?.click()"><AppIcon name="upload" :size="19" /></button><input ref="uploadInput" type="file" hidden accept="image/*" @change="onAddImage" />
+          <button title="添加色块" aria-label="添加色块" @click="addShapeObject(); showProperties('style')"><AppIcon name="square" :size="19" /></button>
+          <button title="添加贴纸" aria-label="添加贴纸" @click="addStickerObject(); showProperties('style')"><AppIcon name="star" :size="19" /></button>
           <span />
-          <button :class="{ active: rightTab === 'layers' }" title="图层" @click="rightTab = 'layers'"><AppIcon name="layers" :size="19" /></button>
-          <button :class="{ active: aiPanelOpen }" class="ai-rail-button" title="AI 画面" @click="aiPanelOpen = !aiPanelOpen"><AppIcon name="sparkles" :size="19" /></button>
+          <button :class="{ active: rightTab === 'layers' }" title="图层" aria-label="管理图层" @click="showProperties('layers')"><AppIcon name="layers" :size="19" /></button>
+          <button :class="{ active: aiPanelOpen }" class="ai-rail-button" title="AI 画面" aria-label="生成 AI 画面" @click="aiPanelOpen = !aiPanelOpen"><AppIcon name="sparkles" :size="19" /></button>
         </div>
 
         <div ref="canvasViewport" class="canvas-viewport" @pointerdown.self="clearSelection" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture">
@@ -1358,15 +1628,13 @@ onBeforeRouteLeave(async () => {
             <span>{{ activePage ? pageLabel(activePage, selectedPageIndex) : "" }}</span>
             <span>{{ pageSize.width }} × {{ pageSize.height }}</span>
           </div>
-          <div
+          <div class="canvas-stage" :style="{ minWidth: `${canvasWidth + 80}px`, minHeight: `${canvasHeight + 96}px` }" @pointerdown.self="clearSelection"><div
             v-if="activePage"
             class="page-surface"
-            :style="{
+            v-media-background="activePage.background" :style="{
               width: `${canvasWidth}px`,
               height: `${canvasHeight}px`,
-              backgroundColor: activePage.backgroundColor,
-              backgroundImage: activePage.background ? `url(${activePage.background})` : undefined,
-            }"
+              backgroundColor: activePage.backgroundColor}"
             @pointerdown.self="clearSelection"
           >
             <div
@@ -1381,7 +1649,7 @@ onBeforeRouteLeave(async () => {
               <div v-if="object.type === 'text'" class="text-object" :style="textObjectStyle(object)">
                 {{ objectText(object) }}
               </div>
-              <img v-else-if="object.type === 'image'" :src="objectImageURL(object)" :alt="object.name" draggable="false" />
+              <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :alt="object.name" draggable="false" />
               <div v-else-if="object.type === 'shape'" class="shape-object" :style="objectShapeStyle(object)" />
               <div v-else-if="object.type === 'sticker'" class="sticker-object" :style="{ color: objectColor(object), fontSize: `${Number(object.props.size ?? 64) * displayScale}px` }">{{ object.props.glyph || "✦" }}</div>
               <div v-else class="sticker-object">✦</div>
@@ -1395,6 +1663,7 @@ onBeforeRouteLeave(async () => {
               <button class="secondary-button" @click="openBatchPanel">一键生成全部页面</button>
             </div>
           </div>
+          </div>
           <div class="canvas-bottom-meta">
             <span>{{ activePage?.narration ? `${activePage.narration.length} 字旁白` : "还没有旁白" }}</span>
             <span v-if="activePage?.audioStatus === 'ready'"><AppIcon name="mic" :size="12" /> 配音已准备</span>
@@ -1403,36 +1672,38 @@ onBeforeRouteLeave(async () => {
         </div>
       </section>
 
-      <aside class="properties-panel">
+      <aside v-show="propertiesPanelOpen" class="properties-panel" :inert="busy">
         <div class="property-tabs">
           <button :class="{ active: rightTab === 'page' }" @click="rightTab = 'page'">页面</button>
           <button :class="{ active: rightTab === 'layers' }" @click="rightTab = 'layers'">图层</button>
           <button :class="{ active: rightTab === 'style' }" :disabled="!selectedObject" @click="rightTab = 'style'">样式</button>
+          <button class="panel-close" aria-label="关闭属性面板" @click="propertiesPanelOpen = false"><AppIcon name="close" :size="16" /></button>
         </div>
 
         <div v-if="rightTab === 'page' && activePage" class="property-content">
           <section class="property-section">
-            <div class="property-title"><h3>页面设置</h3><button class="icon-button mini" @click="deletePage"><AppIcon name="trash" :size="14" /></button></div>
+            <div class="property-title"><h3>页面设置</h3><button class="icon-button mini" :disabled="pages.length <= 1" aria-label="删除当前页面" @click="deletePage"><AppIcon name="trash" :size="16" /></button></div>
             <label class="field compact"><span>页面类型</span><select v-model="activePage.kind"><option value="cover">封面</option><option value="page">内页</option><option value="back-cover">封底</option></select></label>
             <div class="field compact"><span>画面比例</span><div class="ratio-grid compact-ratios"><button v-for="ratio in editorRatios" :key="ratio" :class="{ active: activePage.ratio === ratio }" @click="changePageRatio(ratio)">{{ ratio }}</button></div></div>
             <label class="field compact"><span>背景颜色</span><div class="color-field"><input v-model="activePage.backgroundColor" type="color" /><input v-model="activePage.backgroundColor" /></div></label>
-            <button class="property-upload" :disabled="filesUploading" @click="openAssetPicker('background')"><AppIcon name="image" :size="15" /> 从素材库选择背景</button><label class="property-upload"><AppIcon name="upload" :size="15" />{{ filesUploading ? "上传中…" : "替换页面背景" }}<input type="file" accept="image/*" :disabled="filesUploading" @change="onBackgroundUpload" /></label>
+            <button class="property-upload" :disabled="filesUploading" @click="openAssetPicker('background')"><AppIcon name="image" :size="15" /> 从素材库选择背景</button><button class="property-upload" @click="backgroundInput?.click()"><AppIcon name="upload" :size="15" /> 替换页面背景</button><input ref="backgroundInput" type="file" hidden accept="image/*" @change="onBackgroundUpload" />
           </section>
           <section class="property-section">
             <div class="property-title"><h3>旁白与声音</h3><span class="badge" :class="activePage.audioStatus === 'ready' ? 'success' : 'draft'">{{ activePage.audioStatus === "ready" ? "已准备" : "待生成" }}</span></div>
+            <div v-if="catalogError" class="editor-inline-error" role="alert"><p>{{ catalogError }}</p><button class="text-button" @click="loadAudioCatalog">重试声音列表</button></div>
             <label class="field compact"><span>这一页的旁白 <b>{{ activePage.narration.length }}/300</b></span><textarea v-model="activePage.narration" maxlength="300" rows="4" placeholder="这一页想读出的话……" /></label>
             <label class="field compact"><span>朗读音色</span><select v-model="activePage.audioVoiceId"><option value="">默认音色</option><option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }}</option></select></label>
             <button class="voice-preview-button" :disabled="narrating || !activePage.narration" @click="generateNarration"><AppIcon :name="narrating ? 'refresh' : 'mic'" :size="16" :class="{ spin: narrating }" />{{ narrating ? "正在生成旁白…" : activePage.audioStatus === "ready" ? "重新生成旁白" : "生成旁白" }}</button>
             <button class="voice-preview-button soft" :disabled="!activePage.narration" @click="speak(activePage.narration)"><AppIcon name="play" :size="15" /> 浏览器试听</button>
-            <audio v-if="activePage.audioUrl" class="editor-tts-audio" :src="activePage.audioUrl" controls preload="metadata" />
+            <audio v-if="activePage.audioUrl" class="editor-tts-audio" v-media-src="activePage.audioUrl" controls preload="metadata" />
           </section>
           <section class="property-section">
             <div class="property-title"><h3>背景音乐</h3><span class="muted-label">{{ currentMusic?.title || "未选择" }}</span></div>
             <div class="music-mini-list">
-              <button v-for="item in music.slice(0, 4)" :key="item.id" :class="{ active: activePage.musicId === item.id }" @click="selectMusic(item)">
+              <button v-for="item in music" :key="item.id" :aria-pressed="activePage.musicId === item.id" :class="{ active: activePage.musicId === item.id }" @click="selectMusic(item)">
                 <span class="music-icon"><AppIcon name="music" :size="15" /></span>
                 <span><strong>{{ item.title }}</strong><small>{{ item.mood }} · {{ Math.floor(item.durationSeconds / 60) }}:{{ String(item.durationSeconds % 60).padStart(2, "0") }}</small></span>
-                <AppIcon name="play" :size="13" />
+                <AppIcon v-if="activePage.musicId === item.id" name="check" :size="16" />
               </button>
             </div>
           </section>
@@ -1445,24 +1716,26 @@ onBeforeRouteLeave(async () => {
           <section class="property-section">
             <div class="property-title"><h3>图层</h3><span class="muted-label">{{ layerObjects.length }} 个对象</span></div>
             <div v-if="layerObjects.length" class="layer-list">
-              <button v-for="object in layerObjects" :key="object.id" :class="{ active: selectedObjectID === object.id, hidden: !object.visible }" @click="selectedObjectID = object.id; rightTab = 'style'">
-                <span class="layer-icon"><AppIcon :name="object.type === 'text' ? 'type' : object.type === 'image' ? 'image' : object.type === 'shape' ? 'square' : 'star'" :size="15" /></span>
-                <span class="layer-name">{{ object.name || object.type }}</span>
-                <i class="layer-eye" @click.stop="toggleVisible(object)"><AppIcon :name="object.visible ? 'eye' : 'eye-off'" :size="14" /></i>
-                <i class="layer-lock" @click.stop="toggleLocked(object)"><AppIcon :name="object.locked ? 'lock' : 'unlock'" :size="13" /></i>
-              </button>
+              <div v-for="object in layerObjects" :key="object.id" class="layer-row" :class="{ active: selectedObjectID === object.id, hidden: !object.visible }">
+                <button class="layer-select" :aria-pressed="selectedObjectID === object.id" @click="selectedObjectID = object.id"><AppIcon :name="object.type === 'text' ? 'type' : object.type === 'image' ? 'image' : object.type === 'shape' ? 'square' : 'star'" :size="17" /><span class="layer-name">{{ object.name || object.type }}</span></button>
+                <button class="layer-control" :aria-label="`${object.visible ? '隐藏' : '显示'}图层：${object.name}`" @click="toggleVisible(object)"><AppIcon :name="object.visible ? 'eye' : 'eye-off'" :size="16" /></button>
+                <button class="layer-control" :aria-label="`${object.locked ? '解锁' : '锁定'}图层：${object.name}`" @click="toggleLocked(object)"><AppIcon :name="object.locked ? 'lock' : 'unlock'" :size="16" /></button>
+              </div>
             </div>
             <div v-else class="small-empty">这一页还没有图层</div>
           </section>
           <section v-if="selectedObject" class="property-section layer-order-section">
             <div class="property-title"><h3>图层顺序</h3></div>
-            <div class="layer-actions"><button @click="moveLayer(selectedObject, 1)">上移一层</button><button @click="moveLayer(selectedObject, -1)">下移一层</button><button class="danger-text" @click="deleteSelectedObject">删除对象</button></div>
+            <label class="field compact"><span>图层名称</span><input v-model="selectedObject.name" maxlength="60" :disabled="selectedObject.locked" /></label>
+            <div class="layer-actions"><button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, 1)">上移一层</button><button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, -1)">下移一层</button><button :disabled="selectedObject.locked" class="danger-text" @click="deleteSelectedObject">删除对象</button><button @click="showProperties('style')">编辑样式</button></div>
           </section>
         </div>
 
         <div v-else-if="rightTab === 'style' && selectedObject" class="property-content">
           <section class="property-section">
-            <div class="property-title"><h3>{{ selectedObject.name || "对象样式" }}</h3><button class="icon-button mini" @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'lock' : 'unlock'" :size="14" /></button></div>
+            <div class="property-title"><h3>{{ selectedObject.name || "对象样式" }}</h3><button class="icon-button mini" :aria-label="selectedObject.locked ? '解锁对象' : '锁定对象'" @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'lock' : 'unlock'" :size="16" /></button></div>
+            <p v-if="selectedObject.locked" class="editor-inline-note">图层已锁定，解锁后可修改样式或位置。</p>
+            <fieldset class="object-fields" :disabled="selectedObject.locked">
             <template v-if="selectedObject.type === 'text'">
               <label class="field compact"><span>文字内容</span><textarea :value="objectText(selectedObject)" rows="4" @input="updateObjectProp('text', inputValue($event))" /></label>
               <div class="field compact"><span>字体</span><select :value="stringProp(selectedObject, 'fontFamily', 'Noto Serif SC')" @change="updateObjectProp('fontFamily', inputValue($event))"><option value="Noto Serif SC">思源宋体</option><option value="Noto Sans SC">思源黑体</option><option value="KaiTi">楷体</option><option value="SimSun">宋体</option><option value="Microsoft YaHei">微软雅黑</option></select></div>
@@ -1478,8 +1751,8 @@ onBeforeRouteLeave(async () => {
               <label class="field compact"><span>圆角</span><input :value="numberProp(selectedObject, 'borderRadius', 22)" type="range" min="0" max="120" @input="updateObjectProp('borderRadius', inputNumber($event))" /></label>
             </template>
             <template v-else-if="selectedObject.type === 'image'">
-              <div class="selected-image-preview"><img :src="objectImageURL(selectedObject)" :alt="selectedObject.name" /></div>
-              <label class="property-upload"><AppIcon name="upload" :size="15" /> 替换图片<input type="file" accept="image/*" @change="onAddImage" /></label>
+              <div class="selected-image-preview"><img v-media-src="objectImageURL(selectedObject)" :alt="selectedObject.name" /></div>
+              <button class="property-upload" @click="replaceInput?.click()"><AppIcon name="upload" :size="15" /> 替换图片</button><input ref="replaceInput" type="file" hidden accept="image/*" @change="onReplaceImage" />
             </template>
             <template v-else>
               <label class="field compact"><span>贴纸字符</span><input :value="stringProp(selectedObject, 'glyph', '✦')" maxlength="4" @input="updateObjectProp('glyph', inputValue($event))" /></label>
@@ -1497,6 +1770,7 @@ onBeforeRouteLeave(async () => {
               <label class="field compact"><span>旋转</span><input :value="Math.round(selectedObject.rotation)" type="range" min="-180" max="180" @input="setSelectedNumber('rotation', $event)" /></label>
               <label class="field compact"><span>层级</span><input :value="selectedObject.zIndex" type="number" min="0" @input="setSelectedNumber('zIndex', $event)" /></label>
             </div>
+            </fieldset>
           </section>
           <section class="property-section object-actions"><button @click="duplicateSelectedObject"><AppIcon name="copy" :size="14" /> 复制</button><button @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'unlock' : 'lock'" :size="14" /> {{ selectedObject.locked ? "解锁" : "锁定" }}</button><button class="danger-text" @click="deleteSelectedObject"><AppIcon name="trash" :size="14" /> 删除</button></section>
         </div>
@@ -1504,13 +1778,16 @@ onBeforeRouteLeave(async () => {
 
       <Transition name="fade">
         <aside v-if="aiPanelOpen" class="ai-drawer">
-          <header><div><p class="eyebrow">AI SCENE</p><h3>生成这一页</h3></div><button class="icon-button" @click="aiPanelOpen = false"><AppIcon name="close" :size="17" /></button></header>
+          <header><div><p class="eyebrow">AI 画面创作</p><h3>生成这一页</h3></div><button class="icon-button" :disabled="aiGenerating || batchGenerating" aria-label="关闭画面生成" @click="aiPanelOpen = false"><AppIcon name="close" :size="17" /></button></header>
           <div class="ai-drawer-body">
-            <label class="field"><span>画面描述</span><textarea v-model="aiPrompt" rows="5" placeholder="例如：月光下，小满和纸鹤站在云朵邮局门口，远处有一盏温暖的灯……" /></label>
-            <label class="field"><span>画面风格</span><select v-model="aiStyle"><option v-if="workDetail?.work.style && !['柔光水彩','东方绘本','暖色手绘','剪影拼贴','电影感插画','蜡笔童话'].includes(workDetail.work.style)" :value="workDetail.work.style">{{ workDetail.work.style }}</option><option>柔光水彩</option><option>东方绘本</option><option>暖色手绘</option><option>剪影拼贴</option><option>电影感插画</option><option>蜡笔童话</option></select></label>
+            <p v-if="aiError" class="form-error" role="alert">{{ aiError }}</p>
+            <label class="field"><span>画面描述</span><textarea v-model="aiPrompt" :disabled="busy" rows="5" placeholder="例如：月光下，小满和纸鹤站在云朵邮局门口，远处有一盏温暖的灯……" /></label>
+            <label class="field"><span>画面风格</span><select v-model="aiStyle" :disabled="busy"><option v-if="workDetail?.work.style && !['柔光水彩','东方手绘','暖色手绘','剪影拼贴','电影感插画','蜡笔童话'].includes(workDetail.work.style)" :value="workDetail.work.style">{{ workDetail.work.style }}</option><option>柔光水彩</option><option>东方手绘</option><option>暖色手绘</option><option>剪影拼贴</option><option>电影感插画</option><option>蜡笔童话</option></select></label>
             <div class="ai-page-preview"><span>目标页面</span><strong>{{ activePage ? pageLabel(activePage, selectedPageIndex) : "" }}</strong><small>{{ activePage?.ratio }}</small></div>
             <div v-if="aiJob" class="ai-generation-progress"><div><span>{{ aiJob.stage }}</span><b>{{ aiJob.progress }}%</b></div><div class="job-progress-track"><i :style="{ width: `${aiJob.progress}%` }" /></div></div>
-            <button class="ai-generate-submit" :disabled="aiGenerating" @click="generateScene"><AppIcon :name="aiGenerating ? 'refresh' : 'sparkles'" :size="17" :class="{ spin: aiGenerating }" />{{ aiGenerating ? "正在生成画面…" : `生成场景 · ${session.plan?.level ? 3 : 5} 积分` }}</button>
+            <div v-if="sceneEstimateError" class="editor-inline-error" role="alert"><p>{{ sceneEstimateError }}</p><button class="text-button" @click="refreshSceneEstimate">重试预估</button></div>
+            <p v-if="sceneEstimate && !sceneEstimate.canRun" class="editor-inline-error">{{ sceneEstimate.blockedReason || '当前积分不足' }}</p>
+            <button class="ai-generate-submit" :disabled="busy || sceneEstimateLoading || !sceneEstimate?.canRun" @click="generateScene"><AppIcon :name="aiGenerating ? 'refresh' : 'sparkles'" :size="17" :class="{ spin: aiGenerating }" />{{ aiGenerating ? "正在生成画面…" : sceneEstimateLoading ? "计算积分中…" : sceneEstimate ? `生成场景 · ${sceneEstimate.cost} 积分` : '积分暂不可用' }}</button>
             <div class="ai-batch-block">
               <div class="ai-batch-head"><strong>一键生成全部页面</strong><button class="ghost-button small" :disabled="batchLoading" @click="openBatchPanel">{{ batchLoading ? "计算中…" : "刷新预估" }}</button></div>
               <div v-if="batchEstimate" class="ai-batch-summary"><span>{{ batchEstimate.pageCount }} 页 · 每页 {{ batchEstimate.costPerPage }} 积分</span><strong>{{ batchEstimate.totalCost }} 积分</strong></div>
@@ -1519,7 +1796,7 @@ onBeforeRouteLeave(async () => {
               <button v-if="batchGenerating" class="ghost-button small batch-cancel-button" :disabled="batchCanceling" @click="cancelBatchGeneration"><AppIcon name="close" :size="13" />{{ batchCanceling ? "取消中…" : `取消整批生成（${batchJobIDs.length} 个任务）` }}</button>
               <button class="ai-generate-submit secondary" :disabled="batchGenerating || batchLoading || !batchEstimate?.canRun" @click="generateAllPages"><AppIcon :name="batchGenerating ? 'refresh' : 'layers'" :size="16" :class="{ spin: batchGenerating }" />{{ batchGenerating ? "正在批量生成…" : "一键生成全部页面" }}</button>
             </div>
-            <div class="ai-drawer-tip"><AppIcon name="shield" :size="14" /><span>角色外观会自动带入。生成结果经过内容审核，可随时撤销。</span></div>
+            <div class="ai-drawer-tip"><AppIcon name="shield" :size="14" /><span>生成会替换页面背景，参考当前角色设定。建议先保存需要保留的版本。</span></div>
           </div>
         </aside>
       </Transition>
@@ -1528,76 +1805,75 @@ onBeforeRouteLeave(async () => {
     <footer class="editor-footer">
       <span><AppIcon name="cloud" :size="14" /> {{ saveLabel }}</span>
       <span>{{ pageProgress }} · {{ doc.meta.ratio }} · {{ doc.meta.style }}</span>
-      <span class="editor-shortcuts"><kbd>⌘S</kbd> 保存 <kbd>⌘Z</kbd> 撤销 <kbd>⌘D</kbd> 复制 <kbd>⌘+/-</kbd> 缩放 <kbd>⌫</kbd> 删除</span>
+      <span class="editor-shortcuts">Ctrl / ⌘：S 保存 · Z 撤销 · D 复制 · +/- 缩放</span>
     </footer>
 
-    <Teleport to="body">
-      <Transition name="modal">
-        <div v-if="previewOpen" class="book-preview-overlay" @click.self="closePreview">
-          <header class="preview-head">
-            <div><span>{{ doc.meta.author }}</span><strong>{{ doc.meta.title }}</strong></div>
-            <div class="preview-actions">
-              <div class="preview-ratio-switcher"><button :class="{ active: !previewRatio }" @click="previewRatio = ''">原比例</button><button v-for="ratio in editorRatios.filter((item) => item !== '3:4')" :key="ratio" :class="{ active: previewRatio === ratio }" @click="previewRatio = ratio">{{ ratio }}</button></div>
-              <button class="icon-button" @click="speak(previewPageData?.narration || '')"><AppIcon name="mic" :size="17" /></button><button class="icon-button" @click="closePreview"><AppIcon name="close" :size="18" /></button>
-            </div>
-          </header>
+    <AppModal :open="previewOpen" :title="`预览 · ${doc.meta.title}`" fullscreen @close="closePreview">
+        <div class="editor-preview" @keydown="onPreviewKeydown">
+          <div class="preview-ratio-switcher" role="group" aria-label="预览画面比例"><button :class="{ active: !previewRatio }" :aria-pressed="!previewRatio" @click="previewRatio = ''">原比例</button><button v-for="ratio in editorRatios" :key="ratio" :class="{ active: previewRatio === ratio }" :aria-pressed="previewRatio === ratio" @click="previewRatio = ratio">{{ ratio }}</button></div>
           <div v-if="previewRatioChanged" class="preview-reflow-note"><AppIcon name="layers" :size="15" /> 正在以 {{ activePreviewRatio }} 临时预览。比例变化可能需要回到编辑器重新排版文字和图片。</div>
           <div class="preview-stage">
-            <button class="preview-arrow" :disabled="previewIndex === 0" @click="stopSpeaking(); previewIndex--"><AppIcon name="chevron-left" :size="28" /></button>
-            <div v-if="previewPageData" class="preview-page" :style="{ width: `${previewWidth}px`, aspectRatio: `${previewPageSize.width}/${previewPageSize.height}`, backgroundColor: previewPageData.backgroundColor, backgroundImage: previewPageData.background ? `url(${previewPageData.background})` : undefined }">
+            <button class="preview-arrow" :disabled="previewIndex === 0" aria-label="上一页" @click="turnPreview(-1)"><AppIcon name="chevron-left" :size="28" /></button>
+            <div v-if="previewPageData" class="preview-page" v-media-background="previewPageData.background" :style="{ width: `${previewWidth}px`, aspectRatio: `${previewPageSize.width}/${previewPageSize.height}`, backgroundColor: previewPageData.backgroundColor}">
               <div v-for="object in previewObjects" :key="object.id" class="preview-object" :style="previewObjectStyle(object)">
                 <div v-if="object.type === 'text'" :style="previewTextObjectStyle(object)">{{ objectText(object) }}</div>
-                <img v-else-if="object.type === 'image'" :src="objectImageURL(object)" :alt="object.name" />
-                <div v-else-if="object.type === 'shape'" :style="{ width: '100%', height: '100%', background: String(object.props.fill || '#F3C9A7'), borderRadius: `${Number(object.props.borderRadius || 22)}px` }" />
-                <div v-else :style="{ color: objectColor(object), fontSize: `${Number(object.props.size || 64)}px` }">{{ object.props.glyph || "✦" }}</div>
+                <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :alt="object.name" />
+                <div v-else-if="object.type === 'shape'" :style="{ width: '100%', height: '100%', background: String(object.props.fill || '#F3C9A7'), borderRadius: `${Number(object.props.borderRadius ?? 22) * previewWidth / previewPageSize.width}px` }" />
+                <div v-else :style="{ color: objectColor(object), fontSize: `${Number(object.props.size || 64) * previewWidth / previewPageSize.width}px` }">{{ object.props.glyph || "✦" }}</div>
               </div>
             </div>
-            <button class="preview-arrow" :disabled="previewIndex >= pages.length - 1" @click="stopSpeaking(); previewIndex++"><AppIcon name="chevron-right" :size="28" /></button>
+            <button class="preview-arrow" :disabled="previewIndex >= pages.length - 1" aria-label="下一页" @click="turnPreview(1)"><AppIcon name="chevron-right" :size="28" /></button>
           </div>
           <footer class="preview-foot">
-            <button class="preview-narration" @click="speak(previewPageData?.narration || '')"><span><AppIcon :name="speaking ? 'pause' : 'play'" :size="17" /></span><span><strong>{{ speaking ? "正在朗读" : "朗读这一页" }}</strong><small>{{ previewPageData?.narration || "这一页没有旁白" }}</small></span></button>
-            <div class="preview-dots"><button v-for="(page, index) in pages" :key="page.id" :class="{ active: index === previewIndex }" @click="stopSpeaking(); previewIndex = index" /></div>
+            <button class="preview-narration" :disabled="!previewPageData?.narration" @click="speaking ? stopSpeaking() : speak(previewPageData?.narration || '')"><span><AppIcon :name="speaking ? 'pause' : 'play'" :size="17" /></span><span><strong>{{ speaking ? "停止朗读" : "朗读这一页" }}</strong><small>{{ previewPageData?.narration || "这一页没有旁白" }}</small></span></button>
+            <label class="preview-page-select">跳转到<select :value="previewIndex" @change="stopSpeaking(); previewIndex = inputNumber($event)"><option v-for="(page, index) in pages" :key="page.id" :value="index">第 {{ index + 1 }} 页</option></select></label>
             <span class="preview-page-count">{{ previewIndex + 1 }} / {{ pages.length }}</span>
           </footer>
         </div>
-      </Transition>
-    </Teleport>
+    </AppModal>
 
-    <AppModal :open="exportOpen" title="导出作品" subtitle="EXPORT & DELIVERY" width="720px" @close="exportOpen = false">
-      <div class="export-grid">
-        <button v-for="format in exportFormats" :key="format.value" class="export-format" :class="{ active: exportFormat === format.value, locked: memberLevel < format.level }" @click="chooseExportFormat(format)">
+    <AppModal :open="exportOpen" title="导出作品" :closable="!exportGenerating && !exportChecking" width="760px" @close="exportOpen = false">
+      <div class="export-grid" :inert="exportGenerating || exportNeedsCheck || exportChecking">
+        <button v-for="format in exportFormats" :key="format.value" class="export-format" :aria-pressed="exportFormat === format.value" :class="{ active: exportFormat === format.value, locked: memberLevel < format.level }" @click="chooseExportFormat(format)">
           <span class="export-icon"><AppIcon :name="format.icon" :size="22" /></span>
           <span><strong>{{ format.label }}</strong><small>{{ memberLevel < format.level ? (format.level >= 3 ? "需要全能版" : "需要畅享版") : format.detail }}</small></span>
           <i>{{ exportFormat === format.value ? "✓" : "" }}</i>
         </button>
       </div>
-      <div class="export-options">
+      <div class="export-options" :inert="exportGenerating || exportNeedsCheck || exportChecking">
         <label class="field compact"><span>清晰度</span><select v-model="exportResolution"><option value="720p">标准 720P</option><option value="1080p">高清 1080P</option><option value="2k">超清 2K</option><option value="4k" :disabled="memberLevel < 3">专业 4K（全能版）</option></select></label>
         <label class="setting-check"><input v-model="exportWatermark" type="checkbox" :disabled="memberLevel < 2" /><span><strong>{{ memberLevel >= 2 && session.user?.exportWatermark ? "添加自定义水印" : "添加星页水印" }}</strong><small>{{ memberLevel < 2 ? "当前权益导出会强制带平台水印" : session.user?.exportWatermark ? `将使用「${session.user.exportWatermark}」` : "可在个人资料中设置自定义水印" }}</small></span></label>
       </div>
-      <div v-if="exportJob" class="export-progress">
+      <p v-if="exportError" class="editor-inline-error" role="alert">{{ exportError }}</p>
+      <p v-if="exportNeedsCheck" class="modal-foot-note">已保留原请求标识，查询不会重复创建导出。<button class="text-button" :disabled="exportChecking || exportGenerating" @click="inspectExport">{{ exportChecking ? '查询中…' : '查询原导出任务' }}</button></p>
+      <p v-if="exportJob?.output?.sourceRevision" class="modal-foot-note">导出使用已保存的版本 {{ exportJob.output.sourceRevision }}，后续编辑会保留在当前草稿。</p>
+      <div v-if="exportEstimateError" class="editor-inline-error" role="alert"><p>{{ exportEstimateError }}</p><button class="text-button" @click="refreshExportEstimate">重新计算积分</button></div>
+      <p v-if="exportEstimate && !exportEstimate.canRun" class="editor-inline-error">{{ exportEstimate.blockedReason || "当前余额不足" }}</p>
+      <div v-if="exportJob && exportGenerating" class="export-progress" role="status">
         <div><span>{{ exportJob.stage || "正在排队" }}</span><b>{{ exportJob.progress }}%</b></div>
         <div class="job-progress-track"><i :style="{ width: `${exportJob.progress}%` }" /></div>
       </div>
       <div v-if="exportArtifact" class="export-result">
         <span class="export-result-icon"><AppIcon name="check" :size="18" /></span>
         <div><strong>文件已准备好</strong><small>{{ exportArtifact.name }} · {{ Math.round(exportArtifact.size / 1024) }} KB</small></div>
-        <button class="secondary-button" @click="downloadArtifact"><AppIcon name="download" :size="15" /> 下载</button>
+        <button class="secondary-button" :disabled="downloading" @click="downloadArtifact"><AppIcon name="download" :size="15" /> {{ downloading ? "下载中…" : "下载" }}</button>
       </div>
       <template #footer>
-        <span class="modal-foot-note">本次导出预计消耗 {{ session.plan?.level ? 1 : 2 }} 积分</span>
-        <button class="secondary-button" @click="exportOpen = false">关闭</button>
-        <button class="primary-button" :disabled="exportGenerating" @click="startExport"><AppIcon :name="exportGenerating ? 'refresh' : 'download'" :size="16" :class="{ spin: exportGenerating }" />{{ exportGenerating ? "正在导出…" : "生成文件" }}</button>
+        <span class="modal-foot-note">{{ exportEstimateLoading ? "正在计算积分…" : exportEstimate ? `预计 ${exportEstimate.cost} 积分` : "积分暂不可用" }}</span>
+        <button class="secondary-button" :disabled="exportGenerating || exportChecking" @click="exportOpen = false">关闭</button>
+        <button class="primary-button" :disabled="exportGenerating || exportChecking || exportNeedsCheck || exportEstimateLoading || !exportEstimate?.canRun" @click="startExport"><AppIcon :name="exportGenerating ? 'refresh' : 'download'" :size="16" :class="{ spin: exportGenerating }" />{{ exportGenerating ? "正在导出…" : "生成文件" }}</button>
       </template>
     </AppModal>
 
-    <AppModal :open="versionsOpen" title="版本历史" subtitle="VERSION HISTORY" width="560px" @close="versionsOpen = false">
-      <div v-if="versions.length" class="version-list">
+    <AppModal :open="versionsOpen" title="版本历史" :closable="!versionRestoring" width="660px" @close="versionsOpen = false">
+      <div v-if="versionsLoading" class="small-empty" role="status">正在加载版本…</div>
+      <div v-else-if="versionsError" class="editor-inline-error" role="alert"><p>{{ versionsError }}</p><button class="text-button" @click="openVersions">重试加载</button></div>
+      <div v-else-if="versions.length" class="version-list">
         <div v-for="version in versions" :key="version.id" class="version-row">
           <span class="version-icon" :class="{ automatic: version.automatic }"><AppIcon :name="version.automatic ? 'refresh' : 'save'" :size="15" /></span>
           <div><strong>{{ version.label }}</strong><small>版本 {{ version.revision }} · {{ new Date(version.createdAt).toLocaleString("zh-CN") }}</small></div>
-          <button class="ghost-button" :disabled="versionDiffLoading" @click="compareVersion(version.id)">对比</button>
-          <button class="ghost-button" @click="restoreVersion(version.id)">恢复</button>
+          <button class="ghost-button" :disabled="versionDiffLoading || versionRestoring" @click="compareVersion(version.id)">对比</button>
+          <button class="ghost-button" :disabled="versionDiffLoading || versionRestoring" @click="restoreVersion(version.id)">恢复</button>
         </div>
       </div>
       <div v-else class="small-empty">还没有版本记录</div>
@@ -1607,7 +1883,7 @@ onBeforeRouteLeave(async () => {
       <template v-if="versionDiff">
         <div class="version-diff-head">
           <div><span>对比基准</span><strong>{{ versionDiff.baseLabel }}</strong><small>版本 {{ versionDiff.baseRevision }}</small></div>
-          <AppIcon name="arrow-right" :size="18" />
+          <AppIcon name="chevron-right" :size="18" />
           <div><span>当前草稿</span><strong>{{ versionDiff.targetLabel }}</strong><small>版本 {{ versionDiff.targetRevision }}</small></div>
         </div>
         <section v-if="versionDiff.metaChanges.length" class="version-diff-section">
@@ -1615,7 +1891,7 @@ onBeforeRouteLeave(async () => {
           <div v-for="change in versionDiff.metaChanges" :key="change.field" class="version-diff-row">
             <strong>{{ change.field }}</strong>
             <span class="version-diff-before">{{ change.before || "（空）" }}</span>
-            <AppIcon name="arrow-right" :size="13" />
+            <AppIcon name="chevron-right" :size="13" />
             <span class="version-diff-after">{{ change.after || "（空）" }}</span>
           </div>
         </section>
@@ -1644,20 +1920,22 @@ onBeforeRouteLeave(async () => {
       <template #footer><button class="primary-button" @click="versionDiffOpen = false">关闭</button></template>
     </AppModal>
 
-    <AppModal :open="publishOpen" title="发布这本书" subtitle="READY TO SHARE?" width="500px" @close="publishOpen = false">
+    <AppModal :open="publishOpen" title="发布星页作品" :closable="!publishing" width="560px" @close="publishOpen = false">
+      <p v-if="actionError" class="editor-inline-error" role="alert">{{ actionError }}</p>
       <div class="publish-summary">
-        <div class="publish-cover" :style="{ backgroundImage: `url(${work?.coverUrl})` }" />
-        <div><h3>{{ doc.meta.title }}</h3><p>{{ work?.pageCount }} 页 · {{ doc.meta.style }} · {{ doc.meta.language }}</p><span class="badge pending">发布前需要内容审核</span></div>
+        <div class="publish-cover" v-media-background="work?.coverUrl" />
+        <div><h3>{{ doc.meta.title }}</h3><p>{{ pages.length }} 页 · {{ doc.meta.style }} · {{ doc.meta.language }}</p><span class="badge pending">发布前需要内容审核</span></div>
       </div>
       <ul class="publish-checks"><li><AppIcon name="check" :size="14" /> 公开内容会生成不可变阅读快照</li><li><AppIcon name="check" :size="14" /> 审核通过后才会出现在广场</li><li><AppIcon name="check" :size="14" /> 之后修改草稿不会影响线上版本</li></ul>
-      <template #footer><button class="secondary-button" @click="publishOpen = false">再想想</button><button class="primary-button" @click="publish"><AppIcon name="upload" :size="16" /> 提交审核</button></template>
+      <template #footer><button class="secondary-button" :disabled="publishing" @click="publishOpen = false">返回编辑</button><button class="primary-button" :disabled="publishing" @click="publish"><AppIcon name="upload" :size="16" /> {{ publishing ? "提交中…" : "提交审核" }}</button></template>
     </AppModal>
 
     <AppModal :open="assetPickerOpen" title="选择素材" subtitle="MEDIA LIBRARY" width="680px" @close="assetPickerOpen = false">
       <div v-if="pickerLoading" class="asset-picker-grid"><div v-for="i in 6" :key="i" class="asset-picker-card skeleton-card"><div class="skeleton" /></div></div>
+      <div v-else-if="pickerError" class="editor-inline-error" role="alert"><p>{{ pickerError }}</p><button class="text-button" @click="openAssetPicker(assetPickerTarget)">重新加载素材</button></div>
       <div v-else-if="pickerAssets.length" class="asset-picker-grid">
         <button v-for="asset in pickerAssets" :key="asset.id" class="asset-picker-card" :disabled="asset.status === 'rejected'" @click="applyPickedAsset(asset)">
-          <img :src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
+          <img v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
           <span>{{ asset.name }}</span>
           <small v-if="asset.status !== 'ready'">{{ asset.status === "pending" ? "审核中" : "不可用" }}</small>
         </button>
@@ -1666,14 +1944,16 @@ onBeforeRouteLeave(async () => {
       <template #footer><button class="secondary-button" @click="assetPickerOpen = false">关闭</button></template>
     </AppModal>
 
-    <AppModal :open="conflictOpen" title="检测到较新的版本" subtitle="VERSION CONFLICT" width="500px" @close="conflictOpen = false">
-      <p class="conflict-copy">另一个窗口已经保存了更新的内容。为避免覆盖，当前更改没有提交。你可以载入云端最新版本，或复制本地内容后再合并。</p>
+    <AppModal :open="conflictOpen" :title="saveUnconfirmed ? '保存结果尚未确认' : '检测到较新的版本'" width="500px" @close="conflictOpen = false">
+      <p class="conflict-copy">{{ saveUnconfirmed ? "服务器未能确认持久化结果，已停止自动重试。请先复制当前内容，再查询服务器版本核对，避免重复覆盖。" : "另一个窗口已经保存了更新的内容。为避免覆盖，当前更改没有提交。你可以载入云端最新版本，或复制本地内容后再合并。" }}</p>
       <template #footer>
         <button class="secondary-button" @click="copyLocalDocument">复制本地内容</button>
-        <button class="primary-button" @click="conflictOpen = false; clearOfflineDraft(); reloadDocument()">载入云端版本</button>
+        <button class="primary-button" @click="loadCloudVersion">载入云端版本</button>
       </template>
     </AppModal>
   </div>
 
   <div v-else class="empty-state"><strong>作品不存在</strong><RouterLink class="primary-button" to="/works">返回作品列表</RouterLink></div>
 </template>
+
+<style scoped src="./editor/editor.css"></style>

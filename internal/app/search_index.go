@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/hhhh-wang/starpage/internal/community"
 )
 
 type searchTokenSet map[string]bool
@@ -45,44 +47,8 @@ func (s *Service) publicationSearchIndexLocked() map[string]searchTokenSet {
 
 func tokenizeSearchText(values ...string) searchTokenSet {
 	tokens := searchTokenSet{}
-	for _, value := range values {
-		for _, field := range strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-		}) {
-			runes := []rune(field)
-			cjkRun := make([]rune, 0, len(runes))
-			flushCJK := func() {
-				if len(cjkRun) == 0 {
-					return
-				}
-				if len(cjkRun) == 1 {
-					tokens[string(cjkRun)] = true
-				} else {
-					for _, r := range cjkRun {
-						tokens[string(r)] = true
-					}
-					for index := 0; index < len(cjkRun)-1; index++ {
-						tokens[string(cjkRun[index:index+2])] = true
-					}
-				}
-				if len(cjkRun) <= 4 {
-					tokens[string(cjkRun)] = true
-				}
-				cjkRun = cjkRun[:0]
-			}
-			for _, r := range runes {
-				if unicode.Is(unicode.Han, r) {
-					cjkRun = append(cjkRun, r)
-					continue
-				}
-				flushCJK()
-				tokens[string(r)] = true
-			}
-			flushCJK()
-			if len(runes) > 0 {
-				tokens[field] = true
-			}
-		}
+	for _, token := range community.SearchTokens(values...) {
+		tokens[token] = true
 	}
 	return tokens
 }

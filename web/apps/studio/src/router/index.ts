@@ -1,25 +1,25 @@
 import { createRouter, createWebHistory } from "vue-router";
 
 import { useSessionStore } from "../stores/session";
-import AssetsView from "../views/AssetsView.vue";
-import AudioView from "../views/AudioView.vue";
-import AssignmentsView from "../views/AssignmentsView.vue";
-import FavoritesView from "../views/FavoritesView.vue";
-import BillingView from "../views/BillingView.vue";
-import BookCreateView from "../views/BookCreateView.vue";
-import CardWorkshopView from "../views/CardWorkshopView.vue";
-import EditorView from "../views/EditorView.vue";
-import HomeView from "../views/HomeView.vue";
-import JobsView from "../views/JobsView.vue";
-import LearningView from "../views/LearningView.vue";
-import LoginView from "../views/LoginView.vue";
-import ProfileView from "../views/ProfileView.vue";
-import RegisterView from "../views/RegisterView.vue";
-import RolesView from "../views/RolesView.vue";
-import ToolView from "../views/ToolView.vue";
-import ToolsView from "../views/ToolsView.vue";
-import VideoCreateView from "../views/VideoCreateView.vue";
-import WorksView from "../views/WorksView.vue";
+const AssetsView = () => import("../views/AssetsView.vue");
+const AudioView = () => import("../views/AudioView.vue");
+const AssignmentsView = () => import("../views/AssignmentsView.vue");
+const FavoritesView = () => import("../views/FavoritesView.vue");
+const BillingView = () => import("../views/BillingView.vue");
+const BookCreateView = () => import("../views/BookCreateView.vue");
+const CardWorkshopView = () => import("../views/CardWorkshopView.vue");
+const EditorView = () => import("../views/EditorView.vue");
+const HomeView = () => import("../views/HomeView.vue");
+const JobsView = () => import("../views/JobsView.vue");
+const LearningView = () => import("../views/LearningView.vue");
+const LoginView = () => import("../views/LoginView.vue");
+const ProfileView = () => import("../views/ProfileView.vue");
+const RegisterView = () => import("../views/RegisterView.vue");
+const RolesView = () => import("../views/RolesView.vue");
+const ToolView = () => import("../views/ToolView.vue");
+const ToolsView = () => import("../views/ToolsView.vue");
+const VideoCreateView = () => import("../views/VideoCreateView.vue");
+const WorksView = () => import("../views/WorksView.vue");
 
 const router = createRouter({
   history: createWebHistory(),
@@ -28,10 +28,10 @@ const router = createRouter({
     { path: "/register", name: "register", component: RegisterView, meta: { publicLayout: true, publicOnly: true, title: "注册" } },
     { path: "/", name: "home", component: HomeView, meta: { requiresAuth: true, title: "工作台" } },
     { path: "/works", name: "works", component: WorksView, meta: { requiresAuth: true, title: "我的作品" } },
-    { path: "/create/book/:id?", name: "book-create", component: BookCreateView, meta: { requiresAuth: true, title: "绘本创作" } },
+    { path: "/create/book/:id?", name: "book-create", component: BookCreateView, meta: { requiresAuth: true, title: "星页创作" } },
     { path: "/create/video/:id?", name: "video-create", component: VideoCreateView, meta: { requiresAuth: true, title: "视频创作" } },
     { path: "/cards/:id?", name: "card-workshop", component: CardWorkshopView, meta: { requiresAuth: true, title: "卡牌工坊" } },
-    { path: "/editor/:id", name: "editor", component: EditorView, meta: { requiresAuth: true, title: "绘本编辑器" } },
+    { path: "/editor/:id", name: "editor", component: EditorView, meta: { requiresAuth: true, title: "星页编辑器" } },
     { path: "/tools", name: "tools", component: ToolsView, meta: { requiresAuth: true, title: "AI 工具" } },
     { path: "/tools/:key", name: "tool", component: ToolView, meta: { requiresAuth: true, title: "AI 工具" } },
     { path: "/roles", name: "roles", component: RolesView, meta: { requiresAuth: true, title: "角色库" } },

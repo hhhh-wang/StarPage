@@ -68,6 +68,8 @@ func workFilter(r *http.Request) app.WorkFilter {
 
 func jobFilter(r *http.Request) app.JobFilter {
 	return app.JobFilter{
+		RequestID:  queryString(r, "requestId", ""),
+		RequestKey: queryString(r, "requestKey", ""),
 		Status:     queryString(r, "status", ""),
 		Capability: queryString(r, "capability", ""),
 		Tool:       queryString(r, "tool", ""),

@@ -1,0 +1,229 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/hhhh-wang/starpage/internal/editor"
+	"github.com/hhhh-wang/starpage/internal/identity"
+	"github.com/hhhh-wang/starpage/internal/media"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
+)
+
+func (s *Service) mediaResourceContext(ctx context.Context, principal media.AccessPrincipal, kind, id string) (*media.StoredResource, error) {
+	s.mu.RLock()
+	repository := s.mediaAccessStore
+	s.mu.RUnlock()
+	if repository != nil {
+		value, err := repository.LoadMediaResource(ctx, principal, kind, id)
+		return value, repositoryReadError(err)
+	}
+	s.mu.RLock()
+	state, _, _ := s.snapshotLocked()
+	payload, err := json.Marshal(state)
+	if err != nil {
+		s.mu.RUnlock()
+		return nil, apperr.ServiceUnavailable("媒体访问范围暂时无法核对")
+	}
+	actor := principal.Actor
+	visibleMembers := map[string]bool{}
+	switch principal.Kind {
+	case media.AccessUser:
+		_, err = s.currentUserLocked(actor.UserID)
+	case media.AccessAdmin:
+		account := s.admins[actor.AdminID]
+		if account == nil || account.Status != identity.StatusActive || actor.OrganizationID != "" {
+			err = apperr.Forbidden("平台管理员不可用")
+		} else {
+			actor.Role = account.Role
+		}
+	case media.AccessOrg:
+		actor, err = s.orgActorLocked(actor, "")
+		if err == nil {
+			visibleMembers = s.orgVisibleMembersLocked(actor)
+		}
+	}
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	projection, err := media.BuildAccessProjection(payload)
+	if err != nil {
+		return nil, apperr.ServiceUnavailable("媒体访问范围暂时无法核对")
+	}
+	var value *media.StoredResource
+	for _, resource := range projection.Resources {
+		if resource.Kind == kind && resource.Asset.ID == id && resource.Asset.Status != "rejected" && resource.Asset.Status != "deleted" {
+			copy := resource
+			value = &copy
+			break
+		}
+	}
+	if value == nil {
+		return nil, apperr.NotFound("媒体不存在或当前无读取权限")
+	}
+	allowed := false
+	for _, ref := range projection.References {
+		if ref.Kind != kind || ref.ID != id {
+			continue
+		}
+		if ref.Scope == media.AccessPublic && value.Asset.Status == "ready" {
+			value.Public, allowed = true, true
+		}
+		switch principal.Kind {
+		case media.AccessUser:
+			allowed = allowed || ref.Scope == media.AccessUser && ref.SubjectID == actor.UserID && (value.Asset.OwnerID == actor.UserID || ref.SourceType == "courses" || value.Kind == media.ResourceArtwork && value.Asset.OwnerID == "")
+		case media.AccessAdmin:
+			allowed = allowed || ref.Scope == media.AccessAdmin && identity.HasAdminPermission(actor.Role, ref.Permission)
+		case media.AccessOrg:
+			ownedScope := value.Asset.OrganizationID == actor.OrganizationID || value.Asset.OrganizationID == "" && (value.Kind == media.ResourceArtwork || ref.SourceType == "courses")
+			wide := identity.OrgRoleCanManage(actor.Role) || ref.SourceType == "orgExhibitions"
+			if ref.SourceType == "orgTemplates" {
+				s.mu.RLock()
+				template := s.orgTemplates[ref.SourceID]
+				wide = wide || template != nil && template.OrganizationID == actor.OrganizationID && template.Status == "published"
+				s.mu.RUnlock()
+			}
+			allowed = allowed || ownedScope && ref.Scope == media.AccessOrg && ref.OrganizationID == actor.OrganizationID && identity.HasOrgPermission(actor.Role, ref.Permission) && (ref.OwnerID != "" && visibleMembers[ref.OwnerID] || ref.OwnerID == "" && wide)
+			allowed = allowed || ref.Scope == media.AccessUser && actor.UserID != "" && ref.SubjectID == actor.UserID
+		}
+	}
+	if !allowed {
+		return nil, apperr.NotFound("媒体不存在或当前无读取权限")
+	}
+	return value, nil
+}
+
+func (s *Service) mediaPubliclyReferencedLocked(asset media.Asset, exceptWorkID string) bool {
+	state, _, _ := s.snapshotLocked()
+	publications := make(map[string]*editor.Publication, len(state.Publications))
+	for id, publication := range state.Publications {
+		if publication.WorkID != exceptWorkID {
+			publications[id] = publication
+		}
+	}
+	state.Publications = publications
+	body, err := json.Marshal(state)
+	if err != nil {
+		return false
+	}
+	projection, err := media.BuildAccessProjection(body)
+	if err != nil {
+		return false
+	}
+	for _, ref := range projection.References {
+		if ref.ID == asset.ID && ref.Scope == media.AccessPublic {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) AssetContentContext(ctx context.Context, principal media.AccessPrincipal, assetID string) (*media.Asset, []byte, error) {
+	resource, err := s.mediaResourceContext(ctx, principal, media.ResourceAsset, assetID)
+	if err != nil {
+		return nil, nil, err
+	}
+	body, err := s.readStorageKey(resource.StorageKey)
+	if err != nil {
+		return nil, nil, apperr.NotFound("素材文件不存在")
+	}
+	if !mediaBytesMatch(resource.Asset, body) {
+		return nil, nil, apperr.ServiceUnavailable("素材文件完整性核验失败")
+	}
+	if _, err := s.mediaResourceContext(ctx, principal, media.ResourceAsset, assetID); err != nil {
+		return nil, nil, err
+	}
+	return &resource.Asset, body, nil
+}
+
+func (s *Service) AssetThumbnailContext(ctx context.Context, principal media.AccessPrincipal, assetID string) (*media.Asset, []byte, error) {
+	resource, err := s.mediaResourceContext(ctx, principal, media.ResourceAsset, assetID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resource.Asset.ThumbURL == "" || !safeStateFileID(assetID) {
+		return nil, nil, apperr.NotFound("该素材没有缩略图")
+	}
+	for _, extension := range []string{".avif", ".webp", ".jpg"} {
+		key := filepath.Join(s.cfg.UploadDir, "generated-thumbnails", assetID+"-thumb"+extension)
+		body, err := s.readUploadFile(key, 16<<20)
+		if err != nil {
+			continue
+		}
+		if _, err := s.mediaResourceContext(ctx, principal, media.ResourceAsset, assetID); err != nil {
+			return nil, nil, err
+		}
+		resource.Asset.MimeType = map[string]string{".avif": "image/avif", ".webp": "image/webp", ".jpg": "image/jpeg"}[extension]
+		resource.Asset.Size = int64(len(body))
+		return &resource.Asset, body, nil
+	}
+	return nil, nil, apperr.NotFound("缩略图不存在")
+}
+
+func (s *Service) ArtworkContext(ctx context.Context, principal media.AccessPrincipal, id string) (*media.Asset, []byte, error) {
+	if !safeStateFileID(id) {
+		return nil, nil, apperr.NotFound("图片不存在")
+	}
+	resource, err := s.mediaResourceContext(ctx, principal, media.ResourceArtwork, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	var body []byte
+	if s.mediaAccessStore != nil {
+		body, err = s.readUploadFile(filepath.Join(s.cfg.UploadDir, filepath.FromSlash(resource.StorageKey)), 16<<20)
+	} else {
+		s.mu.RLock()
+		if value := s.artworks[id]; value != nil {
+			body = append([]byte(nil), value.Body...)
+		}
+		s.mu.RUnlock()
+	}
+	if err != nil || len(body) == 0 {
+		return nil, nil, apperr.NotFound("图片文件不存在")
+	}
+	if !mediaBytesMatch(resource.Asset, body) {
+		return nil, nil, apperr.ServiceUnavailable("图片文件完整性核验失败")
+	}
+	if _, err := s.mediaResourceContext(ctx, principal, media.ResourceArtwork, id); err != nil {
+		return nil, nil, err
+	}
+	return &resource.Asset, body, nil
+}
+
+func mediaBytesMatch(asset media.Asset, body []byte) bool {
+	if asset.Size > 0 && int64(len(body)) != asset.Size {
+		return false
+	}
+	if asset.Hash != "" {
+		digest := sha256.Sum256(body)
+		return hex.EncodeToString(digest[:]) == asset.Hash
+	}
+	return true
+}
+
+func (s *Service) OrgAssetsContext(ctx context.Context, actor identity.Actor) ([]media.Asset, error) {
+	if s.mediaAccessStore == nil {
+		return s.OrgAssets(actor), nil
+	}
+	values, err := s.mediaAccessStore.LoadOrgMediaAssets(ctx, actor)
+	if err != nil {
+		return nil, repositoryReadError(err)
+	}
+	sort.Slice(values, func(i, j int) bool {
+		if values[i].CreatedAt.Equal(values[j].CreatedAt) {
+			return values[i].ID < values[j].ID
+		}
+		return values[i].CreatedAt.After(values[j].CreatedAt)
+	})
+	return values, nil
+}
+
+func publicMediaContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}

@@ -112,7 +112,11 @@ func (s *server) requestLogger(next http.Handler) http.Handler {
 }
 
 func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
-	metrics := s.service.RuntimeMetrics()
+	metrics, err := s.service.RuntimeMetricsContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

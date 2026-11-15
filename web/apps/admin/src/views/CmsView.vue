@@ -1,896 +1,338 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from "vue";
-import { formatApiError } from "@starpage/api-client";
+import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
+import {onBeforeRouteLeave} from 'vue-router';
+import {ApiError,formatApiError} from '@starpage/api-client';
+import AdminModal from '../components/AdminModal.vue';
+import CmsRichEditor from '../components/CmsRichEditor.vue';
+import ActivityRoster from './cms/ActivityRoster.vue';
+import {api,API_BASE_URL,SITE_BASE_URL} from '../lib/api';
+import {downloadFile} from '../lib/download';
+import {useAdminSession} from '../stores/session';
+import {localDate,isoDate,date,integer} from './billing/values';
+import {tabs,fields,label,normalize,type Tab,type Row,type Data,type Field} from './cms/schema';
+import {safeURL,cleanHTML,previewHTML} from './cms/rich-text';
+import './cms/console.css';
 
-import AdminIcon from "../components/AdminIcon.vue";
-import AdminModal from "../components/AdminModal.vue";
-import { API_BASE_URL, TOKEN_KEY, api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { Activity, ActivitySignup, ActivitySubmission, AdminTag, Article, Banner, FAQ, Feedback, Notice, Topic, Work } from "../types";
+type Mode='create'|'edit'|'detail'|'delete'|'review'|'reply'|'feedback-status';
+type Pending={tab:Tab;recordId:string;operation:Exclude<Mode,'detail'>};
+const session=useAdminSession();
+const active=ref<Tab>('articles'),query=ref(''),status=ref('all'),page=ref(1),message=ref('');
+const rows=reactive<Record<Tab,Row[]>>({articles:[],activities:[],series:[],topics:[],tags:[],banners:[],notices:[],faqs:[],feedback:[]});
+const loading=reactive<Record<string,boolean>>({}),errors=reactive<Record<string,string>>({}),loaded=reactive<Record<string,boolean>>({});
+const modalOpen=ref(false),mode=ref<Mode>('detail'),source=ref<Tab>('articles'),target=ref<Row|null>(null);
+const form=reactive<Record<string,string>>({}),content=ref(''),selectedWorks=ref<string[]>([]),original=ref('');
+const saving=ref(false),checking=ref(false),needsCheck=ref(false),checked=ref(false),actionError=ref('');
+const confirmed=ref(false),deleteName=ref(''),discardOpen=ref(false),pending=ref<Pending|null>(null);
+const inspected=ref<Row[]>([]),inspectionQuery=ref('');
+const works=ref<Data[]>([]),topicTags=ref<Data[]>([]),workQuery=ref(''),tagID=ref('');
+const catalogLoading=ref(false),catalogError=ref(''),suggesting=ref(false),suggestionError=ref('');
+const rosterOpen=ref(false),rosterBusy=ref(false),rosterActivity=ref<Data|null>(null),rosterKind=ref<'signups'|'submissions'>('signups');
+const downloading=ref(false),downloadError=ref(''),downloadKind=ref<'zip'|'csv'>('zip');
+const previewVersion=ref(0),attachmentErrors=ref<string[]>([]),attachmentVersion=ref(0),coverErrors=ref<string[]>([]);
+let disposed=false,catalogVersion=0,suggestionVersion=0,editorVersion=0;
+const versions:Record<string,number>={};
+const availableTabs=computed(()=>tabs.filter(tab=>session.can(tab.read)));
+const currentTab=computed(()=>tabs.find(tab=>tab.key===active.value)!);
+const sourceTab=computed(()=>tabs.find(tab=>tab.key===source.value)!);
+const busy=computed(()=>saving.value||checking.value||rosterBusy.value);
+const locked=computed(()=>busy.value||needsCheck.value);
+const stateOptions=computed(()=>{
+  if(['topics','tags','banners'].includes(active.value))return [{value:'enabled',label:'启用'},{value:'disabled',label:'停用'}];
+  if(active.value==='feedback')return ['pending','processing','resolved','rejected'].map(value=>({value,label:label(value)}));
+  return fields[active.value].find(field=>field.key==='status')?.options||[];
+});
+const filtered=computed(()=>rows[active.value].filter(row=>`${row.name} ${row.id} ${summary(row)}`.toLowerCase().includes(query.value.toLowerCase().trim())&&(
+  status.value==='all'||row.data.status===status.value||status.value==='enabled'&&row.data.enabled===true||status.value==='disabled'&&row.data.enabled===false)));
+const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/20)));
+const visible=computed(()=>filtered.value.slice((page.value-1)*20,page.value*20));
+const snapshot=computed(()=>JSON.stringify({form,content:content.value,selectedWorks:selectedWorks.value}));
+const dirty=computed(()=>mode.value!=='detail'&&snapshot.value!==original.value);
+const modalTitle=computed(()=>needsCheck.value?`核对${sourceTab.value.label}操作结果`:mode.value==='review'?'文章审核':mode.value==='reply'?'回复用户反馈':mode.value==='feedback-status'?'变更反馈状态':`${mode.value==='create'?'新建':mode.value==='edit'?'编辑':mode.value==='delete'?'删除':'查看'}${sourceTab.value.label}`);
+const editorFields=computed<Field[]>(()=>mode.value==='review'?[{key:'action',label:'审核决定',type:'select',options:[{value:'',label:'请选择'},{value:'approve',label:'通过'},{value:'reject',label:'驳回'}]},{key:'note',label:'审核说明',required:true,type:'textarea',max:200}]:mode.value==='reply'?[{key:'reply',label:'本次回复',required:true,type:'textarea',max:2000}]:mode.value==='feedback-status'?[{key:'status',label:'处理状态',type:'select',options:['pending','processing','resolved','rejected'].map(value=>({value,label:label(value)}))}]:fields[source.value]);
+const availableWorks=computed(()=>works.value.filter(row=>`${row.title} ${row.ownerName} ${row.id}`.toLowerCase().includes(workQuery.value.trim().toLowerCase())));
+const inspectionRows=computed(()=>inspected.value.filter(row=>`${row.name} ${row.id}`.toLowerCase().includes(inspectionQuery.value.trim().toLowerCase())));
+const mediaBase=(()=>{const pageURL=window.location?.href||'https://admin.example.invalid/';try{const url=new URL(API_BASE_URL||'/',pageURL);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)return url.href;}catch{}return new URL('/',pageURL).href;})();
+const feedbackAttachments=computed(()=>(Array.isArray(target.value?.data.images)?target.value!.data.images:[]).map((url:unknown,index:number)=>({index,url:assetURL(url)})));
 
-const session = useAdminSession();
-const toast = useToast();
-const activeTab = ref<"articles" | "activities" | "series" | "topics" | "tags" | "banners" | "notices" | "faqs" | "feedback">("articles");
-const articles = ref<Article[]>([]);
-const activities = ref<Activity[]>([]);
-const adminSeries = ref<Array<{ series: { id: string; title: string; description: string; status: string; featured: boolean; sort?: number; tags: string[]; updatedAt: string }; published: number; drafts: number }>>([]);
-const seriesEditOpen = ref(false);
-const editingSeries = ref<(typeof adminSeries.value)[number] | null>(null);
-const seriesForm = reactive({ title: "", description: "", tags: "", status: "draft", featured: false, sort: 0 });
-const banners = ref<Banner[]>([]);
-const topics = ref<Topic[]>([]);
-const tags = ref<AdminTag[]>([]);
-const topicWorks = ref<Work[]>([]);
-const topicOpen = ref(false);
-const topicForm = reactive({ id: "", title: "", description: "", coverUrl: "", workIds: [] as string[], sort: 1, enabled: true });
-const topicTagID = ref("");
-const tagOpen = ref(false);
-const tagForm = reactive({ id: "", name: "", category: "主题", color: "#6D4C91", enabled: true, sort: 0 });
-const notices = ref<Notice[]>([]);
-const faqs = ref<FAQ[]>([]);
-const feedbacks = ref<Feedback[]>([]);
-const loading = ref(true);
-const articleOpen = ref(false);
-const activityOpen = ref(false);
-const bannerOpen = ref(false);
-const noticeOpen = ref(false);
-const faqOpen = ref(false);
-const feedbackOpen = ref(false);
-const saving = ref(false);
-const selectedFeedback = ref<Feedback | null>(null);
-const feedbackArchiveStatus = ref("all");
-const archivingFeedback = ref(false);
-const signupOpen = ref(false);
-const signupActivity = ref<Activity | null>(null);
-const signups = ref<ActivitySignup[]>([]);
-const signupStatus = ref("all");
-const signupLoading = ref(false);
-const reviewingSignupID = ref("");
-const competitionOpen = ref(false);
-const competitionActivity = ref<Activity | null>(null);
-const competitionSubmissions = ref<ActivitySubmission[]>([]);
-const competitionStatus = ref("all");
-const competitionLoading = ref(false);
-const reviewingCompetitionID = ref("");
-const scoringSubmission = ref<ActivitySubmission | null>(null);
-const competitionScore = reactive({ score: 90, comment: "" });
-const savingCompetitionScore = ref(false);
-const articleForm = reactive({ id: "", type: "blog", title: "", slug: "", summary: "", content: "", coverUrl: "", tagsText: "", status: "draft", seoKeywords: "", scheduledAt: "" });
-const articleEditorMode = ref<"edit" | "preview">("edit");
-const articleEditorRef = ref<HTMLElement | null>(null);
-const activityForm = reactive({ id: "", title: "", level: "校级", kind: "活动", summary: "", content: "", coverUrl: "", location: "", startAt: "", endAt: "", capacity: 100, status: "draft", featured: false, allowSubmissions: false, judgingCriteria: "" });
-const bannerForm = reactive({ id: "", title: "", subtitle: "", imageUrl: "", link: "", placement: "home-hero", sort: 1, enabled: true });
-const noticeForm = reactive({ id: "", title: "", body: "", level: "info", link: "" });
-const faqForm = reactive({ id: "", category: "会员", question: "", answer: "", sort: 1 });
-const replyText = ref("");
-
-async function load() {
-  loading.value = true;
-  try {
-    const [articleData, activityData, feedbackData, bannerData, noticeData, faqData, seriesData, topicData, tagData, workData] = await Promise.all([
-      api.get<Article[]>("/api/admin/v1/cms/articles"),
-      api.get<Activity[]>("/api/admin/v1/activities"),
-      api.get<Feedback[]>("/api/admin/v1/feedback"),
-      api.get<Banner[]>("/api/admin/v1/banners"),
-      api.get<Notice[]>("/api/admin/v1/notices"),
-      api.get<FAQ[]>("/api/admin/v1/faqs"),
-      api.get<typeof adminSeries.value>("/api/admin/v1/series"),
-      api.get<Topic[]>("/api/admin/v1/topics"),
-      api.get<AdminTag[]>("/api/admin/v1/tags"),
-      api.get<Work[]>("/api/admin/v1/works"),
-    ]);
-    adminSeries.value = seriesData;
-    articles.value = articleData;
-    activities.value = activityData;
-    feedbacks.value = feedbackData;
-    banners.value = bannerData;
-    topics.value = topicData;
-    tags.value = tagData;
-    topicWorks.value = workData;
-    notices.value = noticeData;
-    faqs.value = faqData;
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
+function identity(){return `${session.admin?.id||''}:${session.generation||0}`;}
+function canRead(tab:Tab){return session.signedIn!==false&&session.can(tabs.find(item=>item.key===tab)!.read);}
+function writePermission(){return mode.value==='review'?'cms.review':sourceTab.value.write;}
+function recoveryKey(){return session.admin?.id?`starpage.admin.pendingCms.${session.admin.id}`:'';}
+function persistPending(value:Pending|null){
+  const key=recoveryKey();if(!key)return;
+  try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);}catch{}
+}
+function restorePending(){
+  const key=recoveryKey();if(!key)return;
+  try{
+    const value=JSON.parse(sessionStorage.getItem(key)||'null');
+    if(!value||!tabs.some(tab=>tab.key===value.tab)||typeof value.recordId!=='string'||value.recordId.length>200||!['create','edit','delete','review','reply','feedback-status'].includes(value.operation))return;
+    pending.value={tab:value.tab,recordId:value.recordId,operation:value.operation};source.value=value.tab;mode.value=value.operation;
+    needsCheck.value=true;modalOpen.value=true;checked.value=false;target.value=null;original.value=snapshot.value;
+    actionError.value='上次操作结果未确认，请读取该分区的服务器记录并核对；本页不会自动重发操作。';
+  }catch{}
+}
+function options(field:Field){return field.key==='status'&&source.value==='articles'&&!session.can('cms.review')?(field.options||[]).filter(option=>['draft','review'].includes(option.value)):field.options||[];}
+async function fetchRows(tab:Tab){return normalize(tab,await api.get<Data[]>('/api/admin/v1'+tabs.find(value=>value.key===tab)!.path));}
+async function load(tab=active.value){
+  if(disposed||!canRead(tab)||saving.value||checking.value)return;
+  const version=versions[tab]=(versions[tab]||0)+1,account=identity();loading[tab]=true;errors[tab]='';
+  try{const data=await fetchRows(tab);if(!disposed&&versions[tab]===version&&identity()===account&&canRead(tab)){rows[tab]=data;loaded[tab]=true;coverErrors.value=[];if(active.value===tab)page.value=Math.min(page.value,pages.value);}}
+  catch(failure){if(!disposed&&versions[tab]===version&&identity()===account&&canRead(tab))errors[tab]=formatApiError(failure);}
+  finally{if(versions[tab]===version)loading[tab]=false;}
+}
+function invalidateCatalog(){catalogVersion++;suggestionVersion++;catalogLoading.value=false;suggesting.value=false;}
+function resetForm(row?:Row){
+  for(const key of Object.keys(form))delete form[key];const data=row?.data||{};
+  for(const field of editorFields.value)form[field.key]=String(data[field.key]??(field.type==='number'?0:field.boolean?field.key==='enabled':field.type==='select'?field.options?.[0]?.value||'':''));
+  if(Array.isArray(data.tags))form.tags=data.tags.join('、');
+  if(source.value==='articles'){form.scheduledAt=localDate(data.scheduledAt);if(!row)form.status='draft';if(!session.can('cms.review')&&!['draft','review'].includes(form.status))form.status='review';}
+  if(source.value==='activities'){form.startAt=localDate(data.startAt);form.endAt=localDate(data.endAt);}
+  if(source.value==='tags'&&!row){form.color='#6D4C91';form.category='主题';}
+  content.value=String(data.content||'');selectedWorks.value=[...(Array.isArray(data.workIds)?data.workIds:[])];
+  if(mode.value==='review'){form.action='';form.note='';}if(mode.value==='reply')form.reply='';
+  original.value=snapshot.value;
+}
+function open(nextMode:Mode,row?:Row){
+  if(busy.value||rosterOpen.value)return;if(needsCheck.value){modalOpen.value=true;return;}
+  if(!canRead(active.value)||nextMode!=='detail'&&!session.can(nextMode==='review'?'cms.review':currentTab.value.write)||modalOpen.value&&dirty.value)return;
+  invalidateCatalog();editorVersion++;source.value=active.value;mode.value=nextMode;
+  target.value=row?{...row,data:JSON.parse(JSON.stringify(row.data))}:null;resetForm(row);
+  confirmed.value=false;deleteName.value='';actionError.value='';checked.value=false;inspected.value=[];inspectionQuery.value='';
+  previewVersion.value++;attachmentErrors.value=[];modalOpen.value=true;
+  if(source.value==='topics'&&['create','edit'].includes(nextMode)){workQuery.value='';tagID.value='';works.value=[];topicTags.value=[];suggestionError.value='';void loadTopicCatalog();}
+}
+function close(){if(busy.value)return;if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
+function discard(){if(locked.value)return;discardOpen.value=false;modalOpen.value=false;original.value=snapshot.value;}
+async function loadTopicCatalog(){
+  if(locked.value||!modalOpen.value||source.value!=='topics')return;
+  if(!session.can('works.read')||!session.can('cms.read')){catalogError.value='需要作品与内容读取权限才能编排专题。';return;}
+  const version=++catalogVersion,editor=editorVersion,account=identity();catalogLoading.value=true;catalogError.value='';
+  const results=await Promise.allSettled([api.get<Data[]>('/api/admin/v1/works'),api.get<Data[]>('/api/admin/v1/tags')]);
+  if(version===catalogVersion)catalogLoading.value=false;
+  if(disposed||version!==catalogVersion||editor!==editorVersion||!modalOpen.value||source.value!=='topics'||identity()!==account||!session.can('works.read')||!session.can('cms.read'))return;
+  for(const [index,result]of results.entries()){if(result.status==='fulfilled'){if(index===0)works.value=result.value;else topicTags.value=result.value.filter(tag=>tag.enabled===true);}else catalogError.value=formatApiError(result.reason);}
+  catalogLoading.value=false;
+}
+function toggleWork(id:string){
+  if(locked.value)return;
+  if(selectedWorks.value.includes(id))selectedWorks.value=selectedWorks.value.filter(value=>value!==id);
+  else if(selectedWorks.value.length<100)selectedWorks.value=[...selectedWorks.value,id];
+  else suggestionError.value='一个专题最多选择 100 个作品。';
+}
+function moveWork(index:number,offset:number){if(locked.value||index+offset<0||index+offset>=selectedWorks.value.length)return;const items=[...selectedWorks.value],[item]=items.splice(index,1);items.splice(index+offset,0,item);selectedWorks.value=items;}
+async function suggest(){
+  if(!tagID.value||suggesting.value||locked.value||catalogLoading.value||catalogError.value||!modalOpen.value||source.value!=='topics'||!session.can('cms.read'))return;
+  const version=++suggestionVersion,editor=editorVersion,tag=tagID.value,account=identity();suggesting.value=true;suggestionError.value='';
+  try{const data=await api.get<Data[]>(`/api/admin/v1/tags/${encodeURIComponent(tag)}/suggested-works`,{limit:8});
+    if(!disposed&&version===suggestionVersion&&editor===editorVersion&&modalOpen.value&&source.value==='topics'&&tagID.value===tag&&identity()===account){const ids=[...new Set([...selectedWorks.value,...data.map(row=>String(row.id))])];selectedWorks.value=ids.slice(0,100);if(ids.length>100)suggestionError.value='已达到 100 个作品上限，超出部分未加入。';}}
+  catch(failure){if(!disposed&&version===suggestionVersion&&editor===editorVersion&&identity()===account)suggestionError.value=formatApiError(failure);}
+  finally{if(version===suggestionVersion)suggesting.value=false;}
+}
+function prepareBody():Data{
+  if(mode.value==='delete')return {};
+  const body:Data={};
+  for(const field of editorFields.value){
+    const value=String(form[field.key]??'').trim();if(field.required&&!value||field.max&&Array.from(value).length>field.max)throw new Error(`${field.label}为空或超过长度限制。`);
+    if(field.boolean&&!['true','false'].includes(value))throw new Error(`请选择${field.label}。`);
+    if(field.type==='select'&&!options(field).some(option=>option.value===value))throw new Error(`请选择有效的${field.label}。`);
+    body[field.key]=field.type==='number'?integer(value,0,field.key==='capacity'?1000000:9999):field.type==='datetime-local'?(target.value&&value===localDate(target.value.data[field.key])?target.value.data[field.key]||null:isoDate(value)):field.boolean?value==='true':value;
   }
-}
-
-function openArticle(article?: Article) {
-  Object.assign(articleForm, article ? {
-    id: article.id,
-    type: article.type,
-    title: article.title,
-    slug: article.slug,
-    summary: article.summary,
-    content: article.content,
-    coverUrl: article.coverUrl,
-    tagsText: article.tags.join("、"),
-    status: article.status,
-    seoKeywords: article.seoKeywords || "",
-    scheduledAt: article.scheduledAt ? new Date(article.scheduledAt).toISOString().slice(0, 16) : "",
-  } : {
-    id: "", type: "blog", title: "", slug: "", summary: "", content: "", coverUrl: "", tagsText: "", status: "draft", seoKeywords: "", scheduledAt: "",
-  });
-  articleEditorMode.value = "edit";
-  articleOpen.value = true;
-  void nextTick(() => {
-    if (articleEditorRef.value) articleEditorRef.value.innerHTML = articleForm.content;
-  });
-}
-
-async function saveArticle() {
-  if (!articleForm.title.trim()) {
-    toast.error("请填写文章标题");
-    return;
+  if(source.value==='articles'&&['create','edit'].includes(mode.value)){
+    body.content=cleanHTML(content.value);if(Array.from(body.content).length>100000)throw new Error('文章正文超过 100000 个字符。');
+    if(body.slug&&!/^[a-zA-Z0-9_-]+$/.test(body.slug))throw new Error('文章短链接只支持字母、数字、连字符与下划线。');
+    if(body.status==='scheduled'&&!body.scheduledAt||['review','scheduled'].includes(body.status)&&body.scheduledAt&&Date.parse(body.scheduledAt)<=Date.now())throw new Error('定时发布需要未来时间。');
+    if(!['review','scheduled'].includes(body.status))body.scheduledAt=null;if(target.value)body.expectedUpdatedAt=target.value.data.updatedAt;
   }
-  syncArticleEditor();
-  saving.value = true;
-  try {
-    const body = {
-      id: articleForm.id,
-      type: articleForm.type,
-      title: articleForm.title,
-      slug: articleForm.slug,
-      summary: articleForm.summary,
-      content: articleForm.content,
-      coverUrl: articleForm.coverUrl,
-      tags: articleForm.tagsText.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-      status: articleForm.status,
-      seoKeywords: articleForm.seoKeywords,
-      scheduledAt: articleForm.scheduledAt ? new Date(articleForm.scheduledAt).toISOString() : undefined,
-    };
-    if (articleForm.id) await api.patch(`/api/admin/v1/cms/articles/${articleForm.id}`, body);
-    else await api.post("/api/admin/v1/cms/articles", body);
-    toast.success("内容已保存");
-    articleOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
+  if(mode.value==='review')body.expectedUpdatedAt=target.value?.data.updatedAt;
+  if(source.value==='activities'&&['create','edit'].includes(mode.value)&&(!body.startAt||!body.endAt||Date.parse(body.endAt)<=Date.parse(body.startAt)))throw new Error('活动结束时间必须晚于开始时间。');
+  if(['create','edit'].includes(mode.value)){
+    if(form.tags!==undefined){body.tags=form.tags.split(/[、,，]/).map(value=>value.trim()).filter(Boolean);if(source.value==='articles'&&(body.tags.length>12||body.tags.some((tag:string)=>Array.from(tag).length>20)))throw new Error('文章最多 12 个标签，每个标签不超过 20 个字符。');if(source.value==='series'&&body.tags.length>8)throw new Error('系列最多 8 个标签。');}
+    for(const key of ['coverUrl','imageUrl'])if(body[key]&&!safeURL(body[key],true))throw new Error('图片地址格式无效。');
+    if(body.link&&(!body.link.startsWith('/')||body.link.startsWith('//')||/[\\\s]/.test(body.link)))throw new Error('跳转地址须为安全的站内路径。');
+    if(source.value==='tags'&&!/^#[0-9a-fA-F]{6}$/.test(body.color))throw new Error('颜色需为 #RRGGBB。');
+    if(source.value==='topics'){if(catalogError.value||catalogLoading.value||suggesting.value||!selectedWorks.value.length)throw new Error('请成功读取目录并选择至少一个专题作品，等待推荐完成。');body.workIds=[...selectedWorks.value];}
   }
+  return body;
 }
-
-function syncArticleEditor() {
-  if (articleEditorMode.value === "edit" && articleEditorRef.value) {
-    articleForm.content = articleEditorRef.value.innerHTML;
-  }
+async function save(){
+  if(locked.value||mode.value==='detail'||!canRead(source.value)||!session.can(writePermission()))return;
+  if(!confirmed.value){actionError.value='请确认当前内容、状态和操作影响。';return;}
+  if(mode.value==='delete'&&deleteName.value!==target.value?.name){actionError.value='请输入完整内容名称确认删除。';return;}
+  let body:Data;try{body=prepareBody();}catch(failure){actionError.value=formatApiError(failure);return;}
+  const tab=source.value,operation=mode.value,account=identity();
+  const path='/api/admin/v1'+sourceTab.value.path+(target.value?'/'+encodeURIComponent(target.value.id):'');
+  saving.value=true;actionError.value='';invalidateCatalog();versions[tab]=(versions[tab]||0)+1;loading[tab]=false;
+  pending.value={tab,recordId:target.value?.id||'',operation};persistPending(pending.value);
+  try{
+    if(operation==='delete')await api.delete(path);else if(operation==='review')await api.post(path+'/review',body);else if(operation==='reply')await api.post(path+'/reply',body);else if(operation==='feedback-status')await api.patch(path+'/status',body);else if(operation==='create')await api.post(path,body);else await api.patch(path,body);
+    if(disposed||identity()!==account)return;
+    persistPending(null);pending.value=null;modalOpen.value=false;original.value=snapshot.value;message.value='操作已保存，请以最新记录的状态为准。';
+  }catch(failure){
+    if(disposed||identity()!==account)return;
+    needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500||failure.status===409;
+    checked.value=false;inspected.value=[];actionError.value=needsCheck.value?'结果未确认或记录已变化，请先查询核对，不要直接重复提交。':formatApiError(failure);
+    if(!needsCheck.value){persistPending(null);pending.value=null;}
+  }finally{saving.value=false;}
+  if(!disposed&&identity()===account&&!needsCheck.value&&!actionError.value)await load(tab);
 }
-
-function setArticleEditorMode(mode: "edit" | "preview") {
-  syncArticleEditor();
-  articleEditorMode.value = mode;
-  if (mode === "edit") {
-    void nextTick(() => {
-      if (articleEditorRef.value) articleEditorRef.value.innerHTML = articleForm.content;
-    });
-  }
+async function inspect(){
+  if(busy.value||!needsCheck.value||!pending.value)return;
+  const operation={...pending.value},account=identity(),editor=editorVersion;
+  if(!canRead(operation.tab)){actionError.value='当前账号没有该分区的读取权限，无法核对操作结果。';return;}
+  checking.value=true;checked.value=false;actionError.value='';inspected.value=[];versions[operation.tab]=(versions[operation.tab]||0)+1;loading[operation.tab]=false;
+  try{const data=await fetchRows(operation.tab);if(disposed||identity()!==account||editor!==editorVersion||!needsCheck.value||!canRead(operation.tab))return;
+    rows[operation.tab]=data;loaded[operation.tab]=true;inspected.value=operation.recordId?data.filter(row=>row.id===operation.recordId):data;
+    inspectionQuery.value=operation.recordId?'':form.title||form.name||form.question||'';checked.value=true;
+  }catch(failure){if(!disposed&&identity()===account&&editor===editorVersion)actionError.value=formatApiError(failure);}
+  finally{checking.value=false;}
 }
-
-function escapeHTML(value: string) {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function accept(){if(!needsCheck.value||!checked.value||busy.value)return;persistPending(null);pending.value=null;needsCheck.value=false;modalOpen.value=false;original.value=snapshot.value;message.value='已读取服务器结果，继续修改请从最新列表重新打开记录。';void load(source.value);}
+function openRoster(row:Row,kind:'signups'|'submissions'){
+  if(locked.value||modalOpen.value||!session.can(kind==='signups'?'cms.read':'activities.read'))return;
+  rosterActivity.value=JSON.parse(JSON.stringify(row.data));rosterKind.value=kind;rosterOpen.value=true;
 }
-
-function execEditor(command: string, value = "") {
-  if (articleEditorMode.value !== "edit") {
-    setArticleEditorMode("edit");
-    void nextTick(() => {
-      articleEditorRef.value?.focus();
-      document.execCommand(command, false, value);
-      syncArticleEditor();
-    });
-    return;
-  }
-  document.execCommand(command, false, value);
-  syncArticleEditor();
-  articleEditorRef.value?.focus();
+function closeRoster(){if(!rosterBusy.value)rosterOpen.value=false;}
+async function exportFeedback(kind:'zip'|'csv'){
+  if(downloading.value||active.value!=='feedback'||!session.can(kind==='zip'?'cms.write':'data.export'))return;
+  const filter=status.value==='all'?'':status.value;downloading.value=true;downloadKind.value=kind;downloadError.value='';
+  try{await downloadFile(kind==='zip'?`/api/admin/v1/feedback/archive.zip?status=${encodeURIComponent(filter)}`:'/api/admin/v1/export.csv?table=feedback',`starpage-feedback.${kind}`);}
+  catch(failure){if(!disposed)downloadError.value=formatApiError(failure);}finally{downloading.value=false;}
 }
-
-function insertArticleLink() {
-  const url = window.prompt("链接地址（支持 https://、站内 / 路径与 mailto:）", "https://");
-  if (!url) return;
-  if (!/^(https?:\/\/|\/|#|mailto:)/i.test(url.trim())) {
-    toast.error("链接必须以 https://、/、# 或 mailto: 开头");
-    return;
-  }
-  execEditor("createLink", url.trim());
-}
-
-function insertArticleImage() {
-  const url = window.prompt("图片地址", "https://");
-  if (!url) return;
-  if (!/^(https?:\/\/|\/)/i.test(url.trim())) {
-    toast.error("图片地址必须是 https:// 或站内路径");
-    return;
-  }
-  const alt = window.prompt("图片说明（用于无障碍与 SEO）", "") || "";
-  execEditor("insertHTML", `<figure><img src="${escapeHTML(url.trim())}" alt="${escapeHTML(alt)}" loading="lazy" /><figcaption>${escapeHTML(alt)}</figcaption></figure>`);
-}
-
-function insertArticleVideo() {
-  const url = window.prompt("视频地址（MP4 / WebM）", "https://");
-  if (!url) return;
-  if (!/^(https?:\/\/|\/)/i.test(url.trim())) {
-    toast.error("视频地址必须是 https:// 或站内路径");
-    return;
-  }
-  execEditor("insertHTML", `<video src="${escapeHTML(url.trim())}" controls playsinline preload="metadata"></video>`);
-}
-
-const articlePreviewSRC = computed(() => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-body{margin:0;padding:28px;color:#342b3d;font-family:"Noto Serif SC","Songti SC",serif;line-height:1.85;background:#fffdf9}
-h1,h2,h3{line-height:1.35}img,video{display:block;max-width:100%;height:auto;margin:16px auto;border-radius:8px}
-figure{margin:20px 0;text-align:center}figcaption{color:#8a8192;font-size:12px}
-a{color:#7656a8}blockquote{margin:18px 0;padding:8px 16px;border-left:3px solid #c9b7dd;color:#65586f;background:#faf7fd}
-</style></head><body>${articleForm.content || "<p>预览会显示在这里。</p>"}</body></html>`);
-
-async function reviewArticle(article: Article, action: "approve" | "reject") {
-  if (!session.can("cms.review")) return;
-  let note = article.reviewNote || "";
-  if (action === "reject") {
-    note = window.prompt("驳回原因（会写入审计与文章记录）", note) || "";
-    if (!note.trim()) {
-      toast.error("驳回时需要填写原因");
-      return;
-    }
-  } else if (!note) {
-    note = "内容审核通过";
-  }
-  try {
-    await api.post(`/api/admin/v1/cms/articles/${article.id}/review`, { action, note });
-    toast.success(action === "approve" ? "文章已审核发布" : "文章已驳回");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function openActivity(activity?: Activity) {
-  Object.assign(activityForm, activity ? {
-    id: activity.id,
-    title: activity.title,
-    level: activity.level,
-    kind: activity.kind,
-    summary: activity.summary,
-    content: activity.content,
-    coverUrl: activity.coverUrl,
-    location: activity.location,
-    startAt: activity.startAt?.slice(0, 10) || "",
-    endAt: activity.endAt?.slice(0, 10) || "",
-    capacity: activity.capacity,
-    status: activity.status,
-    featured: activity.featured,
-    allowSubmissions: activity.allowSubmissions,
-    judgingCriteria: activity.judgingCriteria || "",
-  } : {
-    id: "", title: "", level: "校级", kind: "活动", summary: "", content: "", coverUrl: "", location: "", startAt: "", endAt: "", capacity: 100, status: "draft", featured: false, allowSubmissions: false, judgingCriteria: "",
-  });
-  activityOpen.value = true;
-}
-
-async function saveActivity() {
-  if (!activityForm.title.trim()) {
-    toast.error("请填写活动标题");
-    return;
-  }
-  saving.value = true;
-  try {
-    const body = {
-      ...activityForm,
-      startAt: activityForm.startAt ? new Date(activityForm.startAt).toISOString() : undefined,
-      endAt: activityForm.endAt ? new Date(activityForm.endAt).toISOString() : undefined,
-    };
-    if (activityForm.id) await api.patch(`/api/admin/v1/activities/${activityForm.id}`, body);
-    else await api.post("/api/admin/v1/activities", body);
-    toast.success("活动已保存");
-    activityOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function openFeedback(feedback: Feedback) {
-  selectedFeedback.value = feedback;
-  replyText.value = feedback.reply || "";
-  feedbackOpen.value = true;
-}
-
-function openSeries(item: (typeof adminSeries.value)[number]) {
-  editingSeries.value = item;
-  seriesForm.title = item.series.title;
-  seriesForm.description = item.series.description;
-  seriesForm.tags = (item.series.tags || []).join("、");
-  seriesForm.status = item.series.status;
-  seriesForm.featured = item.series.featured;
-  seriesForm.sort = item.series.sort || 0;
-  seriesEditOpen.value = true;
-}
-
-async function saveSeriesEdit() {
-  if (!editingSeries.value) return;
-  saving.value = true;
-  try {
-    await api.patch(`/api/admin/v1/series/${editingSeries.value.series.id}`, {
-      title: seriesForm.title,
-      description: seriesForm.description,
-      tags: seriesForm.tags.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-      status: seriesForm.status,
-      featured: seriesForm.featured,
-      sort: seriesForm.sort,
-    });
-    toast.success("系列已更新");
-    seriesEditOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function openBanner(banner?: Banner) {
-  Object.assign(bannerForm, banner ? {
-    id: banner.id,
-    title: banner.title,
-    subtitle: banner.subtitle,
-    imageUrl: banner.imageUrl,
-    link: banner.link,
-    placement: banner.placement || "home-hero",
-    sort: banner.sort,
-    enabled: banner.enabled,
-  } : {
-    id: "", title: "", subtitle: "", imageUrl: "", link: "", placement: "home-hero", sort: 1, enabled: true,
-  });
-  bannerOpen.value = true;
-}
-
-function openTopic(topic?: Topic) {
-  Object.assign(topicForm, topic ? {
-    id: topic.id, title: topic.title, description: topic.description, coverUrl: topic.coverUrl,
-    workIds: [...topic.workIds], sort: topic.sort, enabled: topic.enabled,
-  } : {
-    id: "", title: "", description: "", coverUrl: "", workIds: [], sort: 1, enabled: true,
-  });
-  topicTagID.value = "";
-  topicOpen.value = true;
-}
-
-function toggleTopicWork(workID: string) {
-  topicForm.workIds = topicForm.workIds.includes(workID)
-    ? topicForm.workIds.filter((id) => id !== workID)
-    : [...topicForm.workIds, workID];
-}
-
-async function saveTopic() {
-  if (!topicForm.title.trim() || topicForm.workIds.length === 0) {
-    toast.error("请填写专题标题并至少选择一部作品");
-    return;
-  }
-  saving.value = true;
-  try {
-    if (topicForm.id) await api.patch(`/api/admin/v1/topics/${topicForm.id}`, topicForm);
-    else await api.post("/api/admin/v1/topics", topicForm);
-    toast.success("专题已保存");
-    topicOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function suggestTopicWorks() {
-  if (!topicTagID.value) {
-    toast.error("请先选择一个标签");
-    return;
-  }
-  try {
-    const works = await api.get<Work[]>(`/api/admin/v1/tags/${topicTagID.value}/suggested-works`, { limit: 8 });
-    if (!works.length) {
-      toast.info("这个标签下暂无已发布作品");
-      return;
-    }
-    topicForm.workIds = works.map((work) => work.id);
-    const tag = tags.value.find((item) => item.id === topicTagID.value);
-    toast.success(`已按「${tag?.name || "标签"}」推荐 ${works.length} 部作品`);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function openTag(tag?: AdminTag) {
-  Object.assign(tagForm, tag ? {
-    id: tag.id, name: tag.name, category: tag.category, color: tag.color, enabled: tag.enabled, sort: tag.sort,
-  } : {
-    id: "", name: "", category: "主题", color: "#6D4C91", enabled: true, sort: 0,
-  });
-  tagOpen.value = true;
-}
-
-async function saveTag() {
-  if (!tagForm.name.trim()) {
-    toast.error("请填写标签名称");
-    return;
-  }
-  saving.value = true;
-  try {
-    if (tagForm.id) await api.patch(`/api/admin/v1/tags/${tagForm.id}`, tagForm);
-    else await api.post("/api/admin/v1/tags", tagForm);
-    toast.success("标签已保存");
-    tagOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function toggleTag(tag: AdminTag) {
-  try {
-    await api.patch(`/api/admin/v1/tags/${tag.id}`, {
-      name: tag.name, category: tag.category, color: tag.color, sort: tag.sort, enabled: !tag.enabled,
-    });
-    toast.success(tag.enabled ? "标签已停用" : "标签已启用");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function deleteTag(tag: AdminTag) {
-  if (!window.confirm(`删除标签「${tag.name}」？仍被作品使用的标签不能删除。`)) return;
-  try {
-    await api.delete(`/api/admin/v1/tags/${tag.id}`);
-    toast.success("标签已删除");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function deleteTopic(topic: Topic) {
-  if (!window.confirm(`确认删除专题《${topic.title}》？作品本身不会被删除。`)) return;
-  try {
-    await api.delete(`/api/admin/v1/topics/${topic.id}`);
-    toast.success("专题已删除");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function saveBanner() {
-  if (!bannerForm.title.trim()) {
-    toast.error("请填写 Banner 标题");
-    return;
-  }
-  saving.value = true;
-  try {
-    if (bannerForm.id) await api.patch(`/api/admin/v1/banners/${bannerForm.id}`, bannerForm);
-    else await api.post("/api/admin/v1/banners", bannerForm);
-    toast.success("Banner 已保存");
-    bannerOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function openNotice(notice?: Notice) {
-  Object.assign(noticeForm, notice ? {
-    id: notice.id,
-    title: notice.title,
-    body: notice.body,
-    level: notice.level,
-    link: notice.link || "",
-  } : { id: "", title: "", body: "", level: "info", link: "" });
-  noticeOpen.value = true;
-}
-
-async function saveNotice() {
-  if (!noticeForm.title.trim() || !noticeForm.body.trim()) {
-    toast.error("请填写公告标题和内容");
-    return;
-  }
-  saving.value = true;
-  try {
-    if (noticeForm.id) await api.patch(`/api/admin/v1/notices/${noticeForm.id}`, noticeForm);
-    else await api.post("/api/admin/v1/notices", noticeForm);
-    toast.success("公告已保存");
-    noticeOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function openFaq(faq?: FAQ) {
-  Object.assign(faqForm, faq ? {
-    id: faq.id, category: faq.category, question: faq.question, answer: faq.answer, sort: faq.sort,
-  } : { id: "", category: "会员", question: "", answer: "", sort: 1 });
-  faqOpen.value = true;
-}
-
-async function saveFaq() {
-  if (!faqForm.category.trim() || !faqForm.question.trim() || !faqForm.answer.trim()) {
-    toast.error("请填写分类、问题和答案");
-    return;
-  }
-  saving.value = true;
-  try {
-    if (faqForm.id) await api.patch(`/api/admin/v1/faqs/${faqForm.id}`, faqForm);
-    else await api.post("/api/admin/v1/faqs", faqForm);
-    toast.success("FAQ 已保存");
-    faqOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function createCurrent() {
-  if (activeTab.value === "articles") openArticle();
-  else if (activeTab.value === "activities") openActivity();
-  else if (activeTab.value === "topics") openTopic();
-  else if (activeTab.value === "tags") openTag();
-  else if (activeTab.value === "banners") openBanner();
-  else if (activeTab.value === "notices") openNotice();
-  else if (activeTab.value === "faqs") openFaq();
-}
-
-async function setFeedbackStatus(feedback: Feedback, status: string) {
-  try {
-    await api.patch(`/api/admin/v1/feedback/${feedback.id}/status`, { status });
-    toast.success("反馈状态已更新");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function replyFeedback() {
-  if (!selectedFeedback.value || !replyText.value.trim()) return;
-  saving.value = true;
-  try {
-    await api.post(`/api/admin/v1/feedback/${selectedFeedback.value.id}/reply`, { reply: replyText.value });
-    toast.success("反馈已回复");
-    feedbackOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function archiveFeedback() {
-  if (archivingFeedback.value) return;
-  archivingFeedback.value = true;
-  try {
-    const token = localStorage.getItem(TOKEN_KEY) || "";
-    const response = await fetch(`${API_BASE_URL}/api/admin/v1/feedback/archive.zip?status=${feedbackArchiveStatus.value}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => null) as { message?: string } | null;
-      throw new Error(payload?.message || "反馈附件归档失败");
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `starpage-feedback-${feedbackArchiveStatus.value}.zip`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-    toast.success("反馈说明与附件已打包下载");
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : "反馈附件归档失败");
-  } finally {
-    archivingFeedback.value = false;
-  }
-}
-
-function signupStatusLabel(value: string) {
-  return { pending: "待审核", approved: "已通过", rejected: "未通过", waitlisted: "候补" }[value] || value;
-}
-
-async function openSignups(activity: Activity) {
-  signupActivity.value = activity;
-  signupStatus.value = "all";
-  signupOpen.value = true;
-  await loadSignups();
-}
-
-async function loadSignups() {
-  if (!signupActivity.value) return;
-  signupLoading.value = true;
-  try {
-    signups.value = await api.get<ActivitySignup[]>("/api/admin/v1/activity-signups", {
-      activityId: signupActivity.value.id,
-      status: signupStatus.value,
-    });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    signupLoading.value = false;
-  }
-}
-
-async function reviewSignup(signup: ActivitySignup, status: ActivitySignup["status"]) {
-  reviewingSignupID.value = signup.id;
-  try {
-    await api.post(`/api/admin/v1/activity-signups/${signup.id}/review`, { status });
-    toast.success(`报名已标记为${signupStatusLabel(status)}`);
-    await Promise.all([loadSignups(), load()]);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    reviewingSignupID.value = "";
-  }
-}
-
-async function exportSignups() {
-  if (!signupActivity.value) return;
-  try {
-    const response = await fetch(
-      `${API_BASE_URL}/api/admin/v1/activities/${signupActivity.value.id}/signups/export`,
-      { headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) || ""}` } },
-    );
-    if (!response.ok) {
-      toast.error("导出失败，请检查权限后重试");
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${signupActivity.value.title}-报名名单.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  } catch {
-    toast.error("导出失败，请稍后重试");
-  }
-}
-
-async function openCompetition(activity: Activity) {
-  competitionActivity.value = activity;
-  competitionStatus.value = "all";
-  scoringSubmission.value = null;
-  competitionOpen.value = true;
-  await loadCompetitionSubmissions();
-}
-
-async function loadCompetitionSubmissions() {
-  if (!competitionActivity.value) return;
-  competitionLoading.value = true;
-  try {
-    competitionSubmissions.value = await api.get<ActivitySubmission[]>("/api/admin/v1/activity-submissions", {
-      activityId: competitionActivity.value.id,
-      status: competitionStatus.value,
-    });
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    competitionLoading.value = false;
-  }
-}
-
-async function reviewCompetition(submission: ActivitySubmission, status: ActivitySubmission["status"]) {
-  reviewingCompetitionID.value = submission.id;
-  try {
-    await api.post(`/api/admin/v1/activity-submissions/${submission.id}/review`, { status });
-    toast.success(status === "approved" ? "参赛作品已通过" : status === "rejected" ? "参赛作品已驳回" : "已回到待审");
-    await loadCompetitionSubmissions();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    reviewingCompetitionID.value = "";
-  }
-}
-
-function openCompetitionScore(submission: ActivitySubmission) {
-  scoringSubmission.value = submission;
-  const ownScore = submission.scores?.find((score) => score.judgeId === session.admin?.id);
-  competitionScore.score = ownScore?.score ?? 90;
-  competitionScore.comment = ownScore?.comment || "";
-}
-
-async function saveCompetitionScore() {
-  if (!scoringSubmission.value) return;
-  savingCompetitionScore.value = true;
-  try {
-    await api.post(`/api/admin/v1/activity-submissions/${scoringSubmission.value.id}/score`, competitionScore);
-    toast.success("赛事评分已保存");
-    scoringSubmission.value = null;
-    await loadCompetitionSubmissions();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    savingCompetitionScore.value = false;
-  }
-}
-
-function competitionStatusLabel(status: string) {
-  return { pending: "待审核", approved: "已通过", rejected: "未通过" }[status] || status;
-}
-
-function date(value?: string) {
-  if (!value) return "—";
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function typeLabel(value: string) {
-  return { blog: "博客", changelog: "更新日志", tutorial: "教程" }[value] || value;
-}
-
-function statusLabel(value: string) {
-  return { published: "已发布", scheduled: "定时发布", review: "待审核", rejected: "已驳回", draft: "草稿", pending: "待处理", resolved: "已处理" }[value] || value;
-}
-
-onMounted(load);
+function summary(row:Row){const value=row.data;return String(value.summary||value.description||value.subtitle||value.body||value.answer||value.content||'');}
+function assetURL(value:unknown){return typeof value==='string'&&safeURL(value,true)?new URL(value,mediaBase).href:'';}
+function cover(row:Row){return assetURL(row.data.coverUrl||row.data.imageUrl);}
+function lastReply(row:Row){return row.data.replies?.at(-1)?.body||row.data.reply||'';}
+function openTagToggle(row:Row){open('edit',row);if(target.value?.id===row.id&&modalOpen.value&&!locked.value)form.enabled=String(!row.data.enabled);}
+function publicArticleURL(slug:string){try{const url=new URL('/blog/'+encodeURIComponent(slug),SITE_BASE_URL);return safeURL(url.href)?url.href:'';}catch{return '';}}
+function retryAttachment(url:string){attachmentErrors.value=attachmentErrors.value.filter(value=>value!==url);attachmentVersion.value++;}
+const detailFields:Record<string,string>={status:'状态',type:'类型',slug:'短链接',summary:'摘要',description:'说明',startAt:'开始时间',endAt:'结束时间',scheduledAt:'计划发布',updatedAt:'更新时间',createdAt:'创建时间',publishedAt:'发布时间',capacity:'名额',signupCount:'占用人数',authorName:'作者',reviewedBy:'审核人',reviewNote:'审核意见',judgingCriteria:'评审规则',allowSubmissions:'开放赛事投稿',enabled:'已启用',featured:'推荐',sort:'排序',link:'跳转路径',level:'级别',placement:'位置',category:'分类',question:'问题',answer:'答案',body:'正文',content:'内容',contact:'联系方式',userName:'提交人',reply:'最近回复',published:'已发布作品',drafts:'草稿作品',seoKeywords:'SEO 关键词',tags:'标签'};
+function detailValue(key:string,value:unknown){return key.endsWith('At')?(typeof value==='string'&&value.startsWith('0001-')?'—':date(value)):typeof value==='boolean'?(value?'是':'否'):Array.isArray(value)?value.join('、'):key==='status'||key==='type'?label(value):String(value??'—');}
+const seoSummary=computed(()=>form.summary||new DOMParser().parseFromString(content.value,'text/html').body.textContent?.trim().slice(0,160)||'尚未填写摘要或正文。');
+function beforeUnload(event:BeforeUnloadEvent){if(busy.value||needsCheck.value||modalOpen.value&&dirty.value){event.preventDefault();event.returnValue='';}}
+watch(active,()=>{query.value='';status.value='all';page.value=1;downloadError.value='';void load();});
+watch([query,status],()=>page.value=1);watch(snapshot,()=>confirmed.value=false,{flush:'sync'});
+watch(tagID,()=>{suggestionVersion++;suggesting.value=false;suggestionError.value='';},{flush:'sync'});
+watch(modalOpen,open=>{if(!open){editorVersion++;invalidateCatalog();}});
+watch(()=>availableTabs.value.map(tab=>tab.key).join(','),()=>{
+  for(const tab of tabs)if(!canRead(tab.key)){versions[tab.key]=(versions[tab.key]||0)+1;rows[tab.key]=[];loaded[tab.key]=false;loading[tab.key]=false;}
+  if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;
+});
+onMounted(()=>{restorePending();if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;else void load();window.addEventListener('beforeunload',beforeUnload);});
+onBeforeRouteLeave(()=>session.signedIn===false||!locked.value&&!(modalOpen.value&&dirty.value));
+onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const tab of tabs)versions[tab.key]=(versions[tab.key]||0)+1;window.removeEventListener('beforeunload',beforeUnload);});
 </script>
 
 <template>
-  <div class="admin-cms-view">
-    <div class="admin-page-head"><div><p class="admin-eyebrow">CONTENT OPERATIONS</p><h2>内容运营</h2><p>博客、更新日志、活动、标签、Banner、公告、FAQ 与用户反馈。所有公开内容必须经过审核和版本记录。</p></div><div class="admin-head-actions"><button v-if="session.can('cms.write') && activeTab !== 'feedback'" class="admin-primary" @click="createCurrent"><AdminIcon name="plus" :size="15" /> {{ activeTab === "tags" ? "新建标签" : "新建内容" }}</button></div></div>
-    <div class="admin-main-tabs"><button :class="{ active: activeTab === 'articles' }" @click="activeTab = 'articles'">文章与更新</button><button :class="{ active: activeTab === 'activities' }" @click="activeTab = 'activities'">活动</button><button :class="{ active: activeTab === 'series' }" @click="activeTab = 'series'">系列</button><button :class="{ active: activeTab === 'topics' }" @click="activeTab = 'topics'">专题</button><button :class="{ active: activeTab === 'tags' }" @click="activeTab = 'tags'">标签体系</button><button :class="{ active: activeTab === 'banners' }" @click="activeTab = 'banners'">Banner</button><button :class="{ active: activeTab === 'notices' }" @click="activeTab = 'notices'">公告</button><button :class="{ active: activeTab === 'faqs' }" @click="activeTab = 'faqs'">FAQ</button><button :class="{ active: activeTab === 'feedback' }" @click="activeTab = 'feedback'">用户反馈 <span v-if="feedbacks.filter((item) => item.status === 'pending').length">{{ feedbacks.filter((item) => item.status === "pending").length }}</span></button></div>
-
-    <section v-if="activeTab === 'articles'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">EDITORIAL</p><h3>文章与更新日志</h3></div><span class="admin-result-count">{{ articles.length }} 条内容</span></div>
-      <div v-if="loading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else class="admin-table-wrap"><table class="admin-table"><thead><tr><th>内容</th><th>类型</th><th>审核状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="article in articles" :key="article.id"><td><div class="table-article"><img :src="article.coverUrl" :alt="article.title" /><div><strong>{{ article.title }}</strong><small>{{ article.summary }}</small></div></div></td><td><span class="role-badge">{{ typeLabel(article.type) }}</span></td><td><div class="table-stack"><span class="admin-status" :class="article.status === 'published' ? 'approved' : article.status === 'rejected' ? 'rejected' : 'pending'">{{ statusLabel(article.status) }}</span><small v-if="article.reviewedBy">{{ article.reviewedBy }} · {{ date(article.reviewedAt) }}</small><small v-else-if="article.submittedAt">提交于 {{ date(article.submittedAt) }}</small></div></td><td>{{ date(article.updatedAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('cms.write')" class="admin-text-btn" @click="openArticle(article)">编辑</button><button v-if="session.can('cms.review') && article.status === 'review'" class="admin-text-btn" @click="reviewArticle(article, 'approve')">通过</button><button v-if="session.can('cms.review') && article.status === 'review'" class="admin-text-btn danger" @click="reviewArticle(article, 'reject')">驳回</button></div></td></tr></tbody></table></div>
-    </section>
-
-    <section v-else-if="activeTab === 'activities'" class="activity-admin-grid">
-      <article v-for="activity in activities" :key="activity.id" class="activity-admin-card"><div class="activity-admin-cover" :style="{ backgroundImage: `url(${activity.coverUrl})` }"><span class="admin-status" :class="activity.status">{{ statusLabel(activity.status) }}</span><span v-if="activity.featured" class="featured-star">✦ 推荐</span><span v-if="activity.allowSubmissions" class="activity-competition-badge">赛事征稿</span></div><div class="activity-admin-copy"><div><h3>{{ activity.title }}</h3><p>{{ activity.summary }}</p></div><div class="activity-admin-meta"><span>{{ activity.level }} · {{ activity.kind }}</span><span>{{ activity.signupCount }} / {{ activity.capacity }}</span></div><div class="activity-admin-actions"><button v-if="session.can('cms.read')" class="admin-secondary full" @click="openSignups(activity)">报名名单</button><button v-if="activity.allowSubmissions && session.can('activities.review')" class="admin-secondary full" @click="openCompetition(activity)">赛事作品与评审</button><button v-if="session.can('cms.write')" class="admin-secondary full" @click="openActivity(activity)">编辑活动</button></div></div></article>
-    </section>
-
-    <section v-else-if="activeTab === 'series'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">SERIES CURATION</p><h3>系列管理</h3><p>审核、推荐、排序与下架系列；系列内作品数量实时统计。</p></div><span class="admin-result-count">{{ adminSeries.length }} 个系列</span></div>
-      <div v-if="adminSeries.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>系列</th><th>状态</th><th>作品</th><th>推荐</th><th>运营排序</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in adminSeries" :key="item.series.id"><td><div class="table-stack"><strong>{{ item.series.title }}</strong><small>{{ item.series.description || "无简介" }}</small></div></td><td><span class="admin-status" :class="item.series.status === 'published' ? 'approved' : 'pending'">{{ item.series.status }}</span></td><td>{{ item.published }} 已发布 / {{ item.drafts }} 草稿</td><td>{{ item.series.featured ? "是" : "否" }}</td><td>{{ item.series.sort || 0 }}</td><td>{{ date(item.series.updatedAt) }}</td><td><button v-if="session.can('works.write')" class="admin-text-btn" @click="openSeries(item)">编辑</button></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="cms" :size="26" /><strong>还没有系列</strong><p>创作者创建的系列会出现在这里。</p></div>
-    </section>
-
-    <section v-else-if="activeTab === 'topics'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">CURATED TOPICS</p><h3>人工专题</h3><p>按运营顺序编排作品；专题详情只展示已发布快照。</p></div><span class="admin-result-count">{{ topics.filter((item) => item.enabled).length }} / {{ topics.length }} 启用</span></div>
-      <div v-if="topics.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>专题</th><th>作品</th><th>排序</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="topic in topics" :key="topic.id"><td><div class="table-article"><img :src="topic.coverUrl || topicWorks.find((work) => topic.workIds.includes(work.id))?.coverUrl" :alt="topic.title" /><div><strong>{{ topic.title }}</strong><small>{{ topic.description || "无简介" }}</small></div></div></td><td>{{ topic.workIds.length }} 部</td><td>{{ topic.sort }}</td><td><span class="admin-status" :class="topic.enabled ? 'approved' : 'disabled'">{{ topic.enabled ? "启用" : "停用" }}</span></td><td>{{ date(topic.updatedAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('cms.write')" class="admin-text-btn" @click="openTopic(topic)">编辑</button><button v-if="session.can('cms.write')" class="admin-text-btn danger" @click="deleteTopic(topic)">删除</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="grid" :size="26" /><strong>还没有专题</strong><p>新建专题并选择作品后，会出现在广场与公开专题页。</p></div>
-    </section>
-
-    <section v-else-if="activeTab === 'tags'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">TAG TAXONOMY</p><h3>标签体系</h3><p>统一作品主题分类、颜色与启停状态；重命名会同步更新作品和系列标签。</p></div><span class="admin-result-count">{{ tags.filter((item) => item.enabled).length }} / {{ tags.length }} 启用</span></div>
-      <div v-if="tags.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>标签</th><th>分类</th><th>引用作品</th><th>排序</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="tag in tags" :key="tag.id"><td><div class="tag-name-cell"><i :style="{ background: tag.color }" /><strong>{{ tag.name }}</strong></div></td><td>{{ tag.category }}</td><td>{{ tag.usageCount }} 部</td><td>{{ tag.sort }}</td><td><span class="admin-status" :class="tag.enabled ? 'approved' : 'disabled'">{{ tag.enabled ? "启用" : "停用" }}</span></td><td>{{ date(tag.updatedAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('cms.write')" class="admin-text-btn" @click="openTag(tag)">编辑</button><button v-if="session.can('cms.write')" class="admin-text-btn" @click="toggleTag(tag)">{{ tag.enabled ? "停用" : "启用" }}</button><button v-if="session.can('cms.write')" class="admin-text-btn danger" @click="deleteTag(tag)">删除</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="flag" :size="26" /><strong>还没有标签</strong><p>创建标签后可用于作品分类与专题自动推荐。</p></div>
-    </section>
-
-    <section v-else-if="activeTab === 'banners'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">HOMEPAGE PLACEMENTS</p><h3>Banner 运营位</h3><p>首页主视觉与次级运营位，按排序值从小到大展示，停用后立即从首页移除。</p></div><span class="admin-result-count">{{ banners.filter((item) => item.enabled).length }} / {{ banners.length }} 启用</span></div>
-      <div v-if="banners.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>主视觉</th><th>标题</th><th>位置</th><th>排序</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="banner in banners" :key="banner.id"><td><span class="table-thumb" :style="{ backgroundImage: `url(${banner.imageUrl})` }" /></td><td><div class="table-stack"><strong>{{ banner.title }}</strong><small>{{ banner.subtitle || "无副标题" }}</small></div></td><td><span class="role-badge">{{ banner.placement }}</span></td><td>{{ banner.sort }}</td><td><span class="admin-status" :class="banner.enabled ? 'approved' : 'disabled'">{{ banner.enabled ? "启用" : "停用" }}</span></td><td><button v-if="session.can('cms.write')" class="admin-text-btn" @click="openBanner(banner)">编辑</button></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="cms" :size="26" /><strong>还没有 Banner</strong><p>新建 Banner 后会出现在首页对应运营位。</p></div>
-    </section>
-
-    <section v-else-if="activeTab === 'notices'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">SITE ANNOUNCEMENTS</p><h3>公告与站内信</h3><p>公告通过公开接口展示给访客和用户，发布前请确认内容与链接。</p></div><span class="admin-result-count">{{ notices.length }} 条公告</span></div>
-      <div v-if="notices.length" class="feedback-admin-list"><article v-for="notice in notices" :key="notice.id"><span class="feedback-admin-icon"><AdminIcon name="cms" :size="18" /></span><div><div class="feedback-meta"><strong>{{ notice.title }}</strong><span class="admin-status" :class="notice.level === 'warning' ? 'rejected' : 'approved'">{{ notice.level }}</span><small>{{ date(notice.createdAt) }}</small></div><p>{{ notice.body }}</p><small v-if="notice.link">跳转：{{ notice.link }}</small></div><button v-if="session.can('cms.write')" class="admin-secondary small" @click="openNotice(notice)">编辑</button></article></div>
-      <div v-else class="admin-empty"><AdminIcon name="cms" :size="26" /><strong>还没有公告</strong><p>新建公告后会展示在公开站。</p></div>
-    </section>
-
-    <section v-else-if="activeTab === 'faqs'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">HELP CENTER</p><h3>常见问题</h3><p>会员页与帮助入口共用的 FAQ，按排序值展示。</p></div><span class="admin-result-count">{{ faqs.length }} 条</span></div>
-      <div v-if="faqs.length" class="feedback-admin-list"><article v-for="faq in faqs" :key="faq.id"><span class="feedback-admin-icon"><AdminIcon name="cms" :size="18" /></span><div><div class="feedback-meta"><strong>{{ faq.question }}</strong><span class="role-badge">{{ faq.category }}</span><small>排序 {{ faq.sort }}</small></div><p>{{ faq.answer }}</p></div><button v-if="session.can('cms.write')" class="admin-secondary small" @click="openFaq(faq)">编辑</button></article></div>
-      <div v-else class="admin-empty"><AdminIcon name="cms" :size="26" /><strong>还没有 FAQ</strong><p>新建常见问题后会展示在会员页帮助区。</p></div>
-    </section>
-
-    <section v-else class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">USER VOICE</p><h3>用户反馈</h3></div><div class="admin-head-actions"><label class="admin-select compact"><select v-model="feedbackArchiveStatus"><option value="all">全部状态</option><option value="pending">待处理</option><option value="processing">处理中</option><option value="resolved">已解决</option><option value="rejected">已驳回</option></select></label><button v-if="session.can('cms.write')" class="admin-secondary small" :disabled="archivingFeedback" @click="archiveFeedback"><AdminIcon name="download" :size="14" /> {{ archivingFeedback ? "打包中…" : "附件归档 ZIP" }}</button><span class="admin-result-count">{{ feedbacks.filter((item) => item.status === "pending").length }} 条待处理</span></div></div>
-      <div v-if="feedbacks.length" class="feedback-admin-list"><article v-for="feedback in feedbacks" :key="feedback.id"><span class="feedback-admin-icon"><AdminIcon name="cms" :size="18" /></span><div><div class="feedback-meta"><strong>{{ feedback.userName }}</strong><span class="admin-status" :class="feedback.status">{{ statusLabel(feedback.status) }}</span><small>{{ date(feedback.createdAt) }}</small></div><p>{{ feedback.content }}</p><small v-if="feedback.contact">联系方式：{{ feedback.contact }}</small><div v-if="feedback.images?.length" class="feedback-attachments"><a v-for="(image, index) in feedback.images" :key="image" :href="image" target="_blank" rel="noopener">{{ index + 1 }}. 查看附件</a></div><div v-for="(reply, index) in feedback.replies || []" :key="index" class="feedback-reply"><strong>{{ reply.actorName || "客服" }}</strong><span>{{ reply.body }}</span></div><div v-if="feedback.reply && !(feedback.replies || []).length" class="feedback-reply"><strong>回复</strong><span>{{ feedback.reply }}</span></div></div><div class="feedback-actions"><button v-if="session.can('cms.write') && feedback.status === 'pending'" class="admin-text-btn" @click="setFeedbackStatus(feedback, 'processing')">开始处理</button><button v-if="session.can('cms.write') && feedback.status !== 'rejected'" class="admin-text-btn danger" @click="setFeedbackStatus(feedback, 'rejected')">不予受理</button><button v-if="session.can('cms.write')" class="admin-secondary small" @click="openFeedback(feedback)">{{ feedback.status === "pending" ? "回复" : "查看" }}</button></div></article></div>
-      <div v-else class="admin-empty"><AdminIcon name="cms" :size="26" /><strong>暂无用户反馈</strong><p>用户提交的问题与建议会出现在这里。</p></div>
-    </section>
-
-    <AdminModal :open="articleOpen" :title="articleForm.id ? '编辑内容' : '新建内容'" subtitle="EDITORIAL CONTENT" width="760px" @close="articleOpen = false">
-      <div class="admin-form-grid"><label class="admin-field"><span>内容类型</span><select v-model="articleForm.type"><option value="blog">博客</option><option value="changelog">更新日志</option><option value="tutorial">教程</option></select></label><label class="admin-field"><span>发布状态</span><select v-model="articleForm.status"><option value="draft">草稿</option><option value="review">提交审核</option><option v-if="session.can('cms.review')" value="published">直接发布</option><option v-if="session.can('cms.review')" value="scheduled">定时发布</option></select></label><label class="admin-field full"><span>标题</span><input v-model="articleForm.title" /></label><label class="admin-field"><span>Slug</span><input v-model="articleForm.slug" placeholder="英文短链接" /></label><label class="admin-field"><span>封面地址</span><input v-model="articleForm.coverUrl" /></label><label class="admin-field full"><span>摘要</span><textarea v-model="articleForm.summary" rows="2" /></label></div>
-      <div class="article-rich-editor">
-        <div class="article-rich-head"><div><p class="admin-eyebrow">RICH CONTENT</p><h3>正文编辑与预览</h3></div><div class="article-editor-tabs"><button :class="{ active: articleEditorMode === 'edit' }" @click="setArticleEditorMode('edit')">编辑</button><button :class="{ active: articleEditorMode === 'preview' }" @click="setArticleEditorMode('preview')">预览</button></div></div>
-        <div v-show="articleEditorMode === 'edit'" class="article-editor-shell">
-          <div class="article-editor-toolbar">
-            <button type="button" @mousedown.prevent="execEditor('formatBlock', '<h2>')">标题</button>
-            <button type="button" @mousedown.prevent="execEditor('bold')"><strong>B</strong></button>
-            <button type="button" @mousedown.prevent="execEditor('italic')"><em>I</em></button>
-            <button type="button" @mousedown.prevent="execEditor('insertUnorderedList')">列表</button>
-            <button type="button" @mousedown.prevent="execEditor('formatBlock', '<blockquote>')">引用</button>
-            <button type="button" @mousedown.prevent="insertArticleLink">链接</button>
-            <button type="button" @mousedown.prevent="insertArticleImage">图片</button>
-            <button type="button" @mousedown.prevent="insertArticleVideo">视频</button>
-            <button type="button" @mousedown.prevent="execEditor('removeFormat')">清除格式</button>
-          </div>
-          <div ref="articleEditorRef" class="article-rich-content" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="从这里开始写正文。可插入标题、链接、图片与视频。" @input="syncArticleEditor" />
-          <div class="article-editor-foot"><span>HTML 会保存在服务端；提交审核后只读公开。</span><span>{{ articleForm.content.replace(/<[^>]*>/g, "").length }} 字</span></div>
-        </div>
-        <iframe v-if="articleEditorMode === 'preview'" class="article-preview-frame" :srcdoc="articlePreviewSRC" sandbox="" title="文章预览" />
+  <div class="cms-console">
+    <header class="admin-page-head">
+      <div><p class="admin-eyebrow">CONTENT OPERATIONS</p><h2>内容运营</h2><p>管理文章、活动、专题和运营内容，查看用户反馈。</p></div>
+      <div class="admin-head-actions">
+        <button class="admin-secondary" :disabled="loading[active]||locked||!availableTabs.length" @click="load()">刷新当前分区</button>
+        <button v-if="currentTab.create&&session.can(currentTab.write)&&canRead(active)" class="admin-primary" :disabled="locked||rosterOpen" @click="open('create')">新建{{ currentTab.label }}</button>
       </div>
-      <div class="article-seo-preview"><span class="article-seo-badge">SEO</span><div><strong>{{ articleForm.title || "文章标题" }}</strong><p>{{ articleForm.summary || "在这里填写摘要，搜索结果会优先展示这段文字。" }}</p><small>starpage.example / blog / {{ articleForm.slug || "article-slug" }} · {{ articleForm.seoKeywords || "关键词" }}</small></div></div>
-      <div class="admin-form-grid"><label class="admin-field"><span>定时发布</span><input v-model="articleForm.scheduledAt" type="datetime-local" /></label><label class="admin-field"><span>SEO 关键词</span><input v-model="articleForm.seoKeywords" placeholder="逗号分隔" /></label><label class="admin-field full"><span>标签（逗号分隔）</span><input v-model="articleForm.tagsText" /></label></div>
-      <div v-if="articleForm.status === 'review'" class="admin-warning"><AdminIcon name="shield" :size="15" /><span>提交审核后内容不可直接公开；审核通过前只会在后台可见。</span></div>
-      <template #footer><button class="admin-secondary" @click="articleOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveArticle">{{ saving ? "保存中…" : "保存内容" }}</button></template>
-    </AdminModal>
+    </header>
+    <nav class="cms-tabs" aria-label="CMS 分区"><button v-for="tab in availableTabs" :key="tab.key" :aria-pressed="active===tab.key" :disabled="locked||modalOpen||rosterOpen" @click="active=tab.key">{{ tab.label }}</button></nav>
+    <p v-if="!availableTabs.length" class="console-empty">当前账号没有内容分区的读取权限。</p>
+    <template v-else>
+      <form class="console-filters" @submit.prevent>
+        <label>搜索当前内容<input v-model="query" type="search" placeholder="标题、正文摘要或 ID" :disabled="busy" /></label>
+        <label v-if="stateOptions.length">内容状态<select v-model="status" :disabled="busy"><option value="all">全部</option><option v-for="option in stateOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
+        <span>{{ filtered.length }} 条结果，每页 20 条</span>
+      </form>
+      <div v-if="active==='feedback'" class="cms-downloads">
+        <button v-if="session.can('cms.write')" class="admin-secondary" :disabled="downloading||locked" @click="exportFeedback('zip')">下载当前状态反馈归档</button>
+        <button v-if="session.can('data.export')" class="admin-secondary" :disabled="downloading||locked" @click="exportFeedback('csv')">导出全部反馈 CSV</button>
+        <span class="cms-secondary-text">ZIP 按状态归档；CSV 导出全部反馈，均不应用当前搜索词。</span>
+      </div>
+      <div v-if="errors[active]" class="console-error" role="alert">{{ errors[active] }}<button :disabled="locked" @click="load()">重新读取内容</button></div>
+      <div v-if="downloadError" class="console-error" role="alert">{{ downloadError }}<button :disabled="downloading||locked" @click="exportFeedback(downloadKind)">重试下载</button></div>
+      <div v-if="message" class="console-message" role="status">{{ message }}</div>
+      <div v-if="needsCheck" class="console-error" role="alert">有内容操作结果待核对。<button @click="modalOpen=true">查询操作结果</button></div>
+      <p class="cms-table-hint">列表可左右滚动查看摘要和操作，点击内容名称可查看详情。</p>
+      <section class="admin-panel">
+        <p v-if="loading[active]&&!loaded[active]" class="console-empty" role="status">读取内容…</p>
+        <div v-else-if="visible.length" class="console-table-wrap" tabindex="0" role="region" aria-label="CMS 内容列表">
+          <table class="admin-table cms-table"><thead><tr><th>内容</th><th>状态 / 类型</th><th>摘要 / 说明</th><th>操作</th></tr></thead><tbody>
+            <tr v-for="row in visible" :key="row.id">
+              <td><div class="cms-row-title"><img v-if="cover(row)&&!coverErrors.includes(cover(row))" v-media-src="cover(row)" :alt="`${row.name}封面`" loading="lazy" @error="coverErrors.push(cover(row))" /><div><strong><button class="cms-title-button" :disabled="locked||rosterOpen" @click="open('detail',row)">{{ row.name }}</button></strong><code>{{ row.id }}</code><small>{{ date(row.data.updatedAt||row.data.createdAt) }}</small><small v-if="coverErrors.includes(cover(row))">封面读取失败<button class="admin-text-btn" @click="coverErrors=coverErrors.filter(url=>url!==cover(row))">重试封面</button></small></div></div></td>
+              <td>{{ row.data.status?label(row.data.status):row.data.enabled===undefined?'—':row.data.enabled?'启用':'停用' }}<small>{{ label(row.data.type||row.data.category||row.data.placement||'') }}</small><small v-if="active==='activities'">{{ row.data.signupCount }} / {{ row.data.capacity||'不限' }} 人</small><small v-if="active==='series'">{{ row.data.published }} 已发布 / {{ row.data.drafts }} 草稿</small><small v-if="active==='topics'">{{ (row.data.workIds||[]).length }} 个作品</small><small v-if="active==='tags'">引用 {{ row.data.usageCount??0 }} 个作品</small><small v-if="row.data.featured">推荐展示</small><small v-if="row.data.sort!==undefined">排序 {{ row.data.sort }}</small></td>
+              <td>{{ summary(row).slice(0,120) }}</td>
+              <td><div class="cms-actions">
+                <button class="admin-text-btn" :disabled="locked||rosterOpen" @click="open('detail',row)">查看详情</button>
+                <button v-if="active!=='feedback'&&session.can(currentTab.write)" class="admin-text-btn" :disabled="locked||rosterOpen" @click="open('edit',row)">编辑内容</button>
+                <button v-if="active==='articles'&&row.data.status==='review'&&session.can('cms.review')" class="admin-text-btn" :disabled="locked" @click="open('review',row)">审核文章</button>
+                <button v-if="currentTab.remove&&session.can(currentTab.write)" class="admin-text-btn danger" :disabled="locked" @click="open('delete',row)">删除</button>
+                <button v-if="active==='tags'&&session.can('cms.write')" class="admin-text-btn" :disabled="locked" @click="openTagToggle(row)">{{ row.data.enabled?'停用':'启用' }}</button>
+                <template v-if="active==='activities'"><button class="admin-text-btn" :disabled="locked||modalOpen" @click="openRoster(row,'signups')">报名名单</button><button v-if="session.can('activities.read')" class="admin-text-btn" :disabled="locked||modalOpen" @click="openRoster(row,'submissions')">赛事评审</button></template>
+                <template v-if="active==='feedback'&&session.can('cms.write')"><button class="admin-text-btn" :disabled="locked" @click="open('reply',row)">回复</button><button class="admin-text-btn" :disabled="locked" @click="open('feedback-status',row)">变更状态</button></template>
+              </div></td>
+            </tr>
+          </tbody></table>
+        </div>
+        <p v-else-if="!errors[active]" class="console-empty">当前条件下没有内容。</p>
+      </section>
+      <nav v-if="pages>1" class="console-pagination"><button class="admin-secondary" :disabled="page<=1||busy" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages||busy" @click="page++">下一页</button></nav>
+    </template>
 
-    <AdminModal :open="activityOpen" :title="activityForm.id ? '编辑活动' : '新建活动'" subtitle="ACTIVITY" width="760px" @close="activityOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>活动标题</span><input v-model="activityForm.title" /></label><label class="admin-field"><span>级别</span><select v-model="activityForm.level"><option>国家级</option><option>省级</option><option>市级</option><option>区级</option><option>校级</option></select></label><label class="admin-field"><span>类型</span><select v-model="activityForm.kind"><option>竞赛</option><option>展演</option><option>活动</option></select></label><label class="admin-field"><span>开始日期</span><input v-model="activityForm.startAt" type="date" /></label><label class="admin-field"><span>结束日期</span><input v-model="activityForm.endAt" type="date" /></label><label class="admin-field"><span>地点</span><input v-model="activityForm.location" /></label><label class="admin-field"><span>名额</span><input v-model.number="activityForm.capacity" type="number" /></label><label class="admin-field full"><span>摘要</span><textarea v-model="activityForm.summary" rows="2" /></label><label class="admin-field full"><span>详情</span><textarea v-model="activityForm.content" rows="5" /></label></div>
-      <div class="admin-toggle-row"><span><strong>首页推荐</strong><small>在首页活动区域展示</small></span><label class="admin-switch"><input v-model="activityForm.featured" type="checkbox" /><i /></label></div>
-      <div class="admin-toggle-row"><span><strong>开放赛事征稿</strong><small>允许参与者提交本人已发布作品，进入审核与专家评分</small></span><label class="admin-switch"><input v-model="activityForm.allowSubmissions" type="checkbox" /><i /></label></div>
-      <label v-if="activityForm.allowSubmissions" class="admin-field full"><span>评审规则</span><textarea v-model="activityForm.judgingCriteria" rows="4" maxlength="1000" placeholder="例如：创意与原创性 30%；叙事完整度 30%；视觉一致性 25%；儿童适龄与安全 15%。" /></label>
-      <template #footer><button class="admin-secondary" @click="activityOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveActivity">保存活动</button></template>
+    <AdminModal :open="modalOpen" :title="modalTitle" width="1000px" :busy="busy" @close="close">
+      <div class="cms-detail">
+        <h3 v-if="target">{{ target.name }}</h3><p v-if="pending?.recordId" class="cms-secondary-text">记录 ID：{{ pending.recordId }}</p>
+        <div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div>
+        <template v-if="needsCheck">
+          <p v-if="!pending?.recordId" class="cms-note">本次创建未确认新记录 ID。请读取当前分区，对照内容、时间和审计核对；刷新后只恢复查询，不保存草稿。</p>
+          <button class="admin-secondary" :disabled="checking" @click="inspect">读取服务器最新内容</button>
+          <label v-if="checked&&!pending?.recordId" class="admin-field"><span>搜索核对结果</span><input v-model="inspectionQuery" type="search" /></label>
+          <p v-if="checked">{{ inspectionRows.length }} 条匹配记录，最多展示前 20 条。</p>
+          <article v-for="row in inspectionRows.slice(0,20)" :key="row.id" class="cms-history"><strong>{{ row.name }} · {{ row.id }}</strong><p>{{ label(row.data.status) }} · {{ date(row.data.updatedAt) }}</p><p>{{ row.data.reviewNote||lastReply(row)||row.data.summary }}</p></article>
+          <p v-if="checked&&!inspectionRows.length">本次未查到匹配内容，请核对审计后再决定后续操作。</p>
+          <button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，关闭本次操作</button>
+        </template>
+        <template v-else-if="mode==='detail'&&target">
+          <dl class="cms-dl"><template v-for="(value,key) in target.data" :key="key"><template v-if="detailFields[key]&&!(source==='articles'&&key==='content')"><dt>{{ detailFields[key] }}</dt><dd>{{ detailValue(key,value) }}</dd></template></template></dl>
+          <img v-if="cover(target)&&!coverErrors.includes(cover(target))" class="cms-cover-preview" v-media-src="cover(target)" :alt="`${target.name}封面`" @error="coverErrors.push(cover(target))" />
+          <template v-if="source==='articles'"><button class="admin-secondary" @click="previewVersion++">重新载入文章预览</button><iframe :key="previewVersion" v-media-srcdoc="previewHTML(content,mediaBase)" sandbox="" title="文章详情预览" class="cms-preview-frame" /></template>
+          <a v-if="source==='articles'&&target.data.status==='published'&&publicArticleURL(target.data.slug)" :href="publicArticleURL(target.data.slug)" target="_blank" rel="noopener">查看公开文章</a>
+          <div v-if="source==='feedback'" class="cms-detail">
+            <div class="cms-attachments"><figure v-for="attachment in feedbackAttachments" :key="attachment.index">
+              <template v-if="attachment.url"><a v-media-href="attachment.url" target="_blank" rel="noopener"><img v-if="!attachmentErrors.includes(attachment.url)" :key="attachmentVersion" v-media-src="attachment.url" alt="用户反馈附件" @error="attachmentErrors.push(attachment.url)" /></a><p v-if="attachmentErrors.includes(attachment.url)">附件读取失败。<button @click="retryAttachment(attachment.url)">重试附件</button></p></template><p v-else>附件地址无效。</p>
+            </figure></div>
+            <h4>回复历史</h4><article v-for="(reply,index) in target.data.replies||[]" :key="index" class="cms-history"><p>{{ reply.actorName }} · {{ date(reply.createdAt) }}</p><p>{{ reply.body }}</p></article><p v-if="!(target.data.replies||[]).length">暂无回复历史。</p>
+          </div>
+          <ol v-if="source==='topics'"><li v-for="id in target.data.workIds" :key="id">{{ id }}</li></ol>
+        </template>
+        <template v-else>
+          <template v-if="mode==='delete'"><p class="cms-note">确认删除此{{ sourceTab.label }}；作品本身不会被删除，有引用限制时服务端会拒绝。</p><label class="admin-field"><span>输入完整内容名称确认删除</span><input v-model="deleteName" :disabled="busy" /></label></template>
+          <template v-else>
+            <template v-if="mode==='review'"><button class="admin-secondary" :disabled="busy" @click="previewVersion++">重新载入审核预览</button><iframe :key="previewVersion" v-media-srcdoc="previewHTML(content,mediaBase)" sandbox="" title="审核文章预览" class="cms-preview-frame" /></template>
+            <fieldset class="cms-fields" :disabled="locked"><div class="cms-editor-grid">
+              <label v-for="field in editorFields" :key="field.key" class="admin-field" :class="{wide:field.type==='textarea'}"><span>{{ field.label }}</span>
+                <select v-if="field.type==='select'" v-model="form[field.key]" :aria-label="field.label"><option v-for="option in options(field)" :key="option.value" :value="option.value">{{ option.label }}</option></select>
+                <textarea v-else-if="field.type==='textarea'" v-model="form[field.key]" :maxlength="field.max" rows="4" />
+                <input v-else v-model="form[field.key]" :type="field.type==='datetime-local'?'datetime-local':field.type==='number'?'number':'text'" :maxlength="field.max" :min="field.type==='number'?0:undefined" :disabled="source==='articles'&&field.key==='scheduledAt'&&!['review','scheduled'].includes(form.status)" />
+              </label>
+            </div></fieldset>
+            <CmsRichEditor v-if="source==='articles'&&['create','edit'].includes(mode)" :key="target?.id||'new'" v-model="content" :disabled="locked" />
+            <template v-if="source==='articles'">
+              <p class="cms-note">{{ form.status==='review'?'审核通过前仅后台可见；可设置未来发布时间，审核通过后按排期发布。正文修改后需重新核对版本。':'定时发布按浏览器本地时区填写；改回草稿或驳回状态会取消排期。' }}</p>
+              <section v-if="['create','edit'].includes(mode)" class="cms-search-preview" aria-label="搜索结果摘要预览"><h4>搜索结果摘要预览</h4><p class="cms-secondary-text">{{ form.slug?publicArticleURL(form.slug):'保存后生成文章短链接' }}</p><strong>{{ form.title||'尚未填写文章标题' }}</strong><p>{{ seoSummary }}</p></section>
+            </template>
+            <div v-if="source==='topics'&&['create','edit'].includes(mode)" class="cms-detail">
+              <p class="cms-note">选中作品按下方顺序显示；公开专题只展示可读的发布快照。标签推荐追加到当前选择，不清空已有编排。</p>
+              <div v-if="catalogError" class="console-error" role="alert">{{ catalogError }}<button :disabled="locked" @click="loadTopicCatalog">重试作品目录</button></div><p v-if="catalogLoading" role="status">读取专题作品与标签…</p>
+              <div v-if="suggestionError" class="console-error" role="alert">{{ suggestionError }}<button :disabled="suggesting||locked" @click="suggest">重试标签推荐</button></div>
+              <label class="admin-field"><span>搜索专题作品</span><input v-model="workQuery" type="search" :disabled="locked" /></label>
+              <div class="cms-actions"><select v-model="tagID" aria-label="推荐标签" :disabled="locked||catalogLoading||!!catalogError"><option value="">选择标签</option><option v-for="tag in topicTags" :key="tag.id" :value="tag.id">{{ tag.name }}</option></select><button class="admin-secondary" :disabled="suggesting||!tagID||locked||catalogLoading||!!catalogError" @click="suggest">{{ suggesting?'读取推荐…':'追加标签推荐' }}</button></div>
+              <ol class="cms-work-order"><li v-for="(id,index) in selectedWorks" :key="id"><div><span>{{ works.find(work=>work.id===id)?.title||id }}</span><span><button :disabled="index===0||locked" @click="moveWork(index,-1)">上移</button><button :disabled="index===selectedWorks.length-1||locked" @click="moveWork(index,1)">下移</button><button :disabled="locked" @click="toggleWork(id)">移除</button></span></div></li></ol>
+              <div class="cms-work-list"><label v-for="work in availableWorks" :key="work.id"><input type="checkbox" :disabled="locked" :checked="selectedWorks.includes(work.id)" @change="toggleWork(work.id)" /><span>{{ work.title }} · {{ work.ownerName }} · {{ label(work.status) }}</span></label></div>
+            </div>
+          </template>
+          <label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="locked" /><span>已核对内容、状态及操作影响，确认提交。</span></label>
+        </template>
+      </div>
+      <template #footer><button class="admin-secondary" :disabled="busy" @click="close">关闭</button><button v-if="mode!=='detail'&&!needsCheck&&session.can(writePermission())" class="admin-primary" :disabled="locked||!confirmed||suggesting||catalogLoading||mode==='delete'&&deleteName!==target?.name" @click="save">{{ saving?'提交中…':'确认提交' }}</button></template>
     </AdminModal>
-
-    <AdminModal :open="competitionOpen" :title="competitionActivity?.title || '赛事作品'" subtitle="COMPETITION REVIEW" width="920px" @close="competitionOpen = false">
-      <div class="competition-review-head"><div><p class="admin-eyebrow">JUDGING RULES</p><p>{{ competitionActivity?.judgingCriteria || "未单独填写评审规则，请结合活动详情执行。" }}</p></div><div class="admin-head-actions"><label class="admin-select compact"><select v-model="competitionStatus" @change="loadCompetitionSubmissions"><option value="all">全部状态</option><option value="pending">待审核</option><option value="approved">已通过</option><option value="rejected">未通过</option></select></label><button class="admin-secondary small" :disabled="competitionLoading" @click="loadCompetitionSubmissions">刷新</button></div></div>
-      <div v-if="competitionLoading" class="admin-table-loading"><div v-for="i in 5" :key="i" class="skeleton" /></div>
-      <div v-else-if="competitionSubmissions.length" class="admin-table-wrap competition-submission-table"><table class="admin-table"><thead><tr><th>作品</th><th>作者</th><th>状态</th><th>评分</th><th>说明</th><th>操作</th></tr></thead><tbody><tr v-for="submission in competitionSubmissions" :key="submission.id"><td><div class="competition-work"><span :style="{ backgroundImage: `url(${submission.coverUrl})` }" /><div><strong>{{ submission.title }}</strong><small>{{ submission.createdAt ? date(submission.createdAt) : "—" }}</small></div></div></td><td>{{ submission.userName }}</td><td><span class="admin-status" :class="submission.status === 'approved' ? 'approved' : submission.status === 'rejected' ? 'rejected' : 'pending'">{{ competitionStatusLabel(submission.status) }}</span></td><td><div class="table-stack"><strong>{{ submission.averageScore || "—" }} 分</strong><small>{{ submission.judgeCount }} 位评委<template v-if="submission.scores?.length"> · {{ submission.scores.map((score) => `${score.judgeName} ${score.score}`).join(" / ") }}</template></small></div></td><td>{{ submission.note || "—" }}</td><td><div class="moderation-actions"><button class="admin-text-btn" @click="openCompetitionScore(submission)">评分</button><button v-if="submission.status !== 'approved'" class="admin-text-btn" :disabled="reviewingCompetitionID === submission.id" @click="reviewCompetition(submission, 'approved')">通过</button><button v-if="submission.status !== 'rejected'" class="admin-text-btn danger" :disabled="reviewingCompetitionID === submission.id" @click="reviewCompetition(submission, 'rejected')">驳回</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="flag" :size="26" /><strong>还没有参赛作品</strong><p>用户提交本人已发布作品后会进入这里。</p></div>
-      <div v-if="scoringSubmission" class="competition-score-panel"><div class="admin-panel-head compact"><div><p class="admin-eyebrow">EXPERT SCORE</p><h3>{{ scoringSubmission.title }}</h3><p>同一管理员再次评分会覆盖自己的分数，不会重复增加评委数量。</p></div><button class="admin-text-btn" @click="scoringSubmission = null">关闭</button></div><div class="admin-form-grid"><label class="admin-field"><span>评分（0-100）</span><input v-model.number="competitionScore.score" type="number" min="0" max="100" /></label><label class="admin-field full"><span>评审意见</span><textarea v-model="competitionScore.comment" rows="3" maxlength="500" /></label></div><button class="admin-primary" :disabled="savingCompetitionScore" @click="saveCompetitionScore">{{ savingCompetitionScore ? "保存中…" : "保存评审分数" }}</button></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>只有“已通过”且至少有一位评委评分的作品会进入公开排行榜；审核和评分均写入审计。</span></div>
-    </AdminModal>
-
-    <AdminModal :open="topicOpen" :title="topicForm.id ? '编辑专题' : '新建专题'" subtitle="CURATED TOPIC" width="720px" @close="topicOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>专题标题</span><input v-model="topicForm.title" maxlength="60" /></label><label class="admin-field full"><span>专题简介</span><textarea v-model="topicForm.description" rows="3" maxlength="300" /></label><label class="admin-field"><span>排序（越小越前）</span><input v-model.number="topicForm.sort" type="number" min="0" /></label><label class="admin-field"><span>封面图（可选）</span><input v-model="topicForm.coverUrl" placeholder="留空则使用首部作品封面" /></label></div>
-      <div class="topic-work-picker"><div class="admin-panel-head compact"><div><p class="admin-eyebrow">WORKS</p><h3>选择作品</h3></div><div class="admin-head-actions"><label class="admin-select compact"><select v-model="topicTagID"><option value="">按标签推荐</option><option v-for="tag in tags.filter((item) => item.enabled)" :key="tag.id" :value="tag.id">{{ tag.name }}</option></select></label><button class="admin-secondary small" :disabled="!topicTagID" @click="suggestTopicWorks">自动选入热门</button><span class="admin-result-count">{{ topicForm.workIds.length }} 部已选</span></div></div><div class="topic-work-list"><label v-for="work in topicWorks" :key="work.id"><input type="checkbox" :checked="topicForm.workIds.includes(work.id)" @change="toggleTopicWork(work.id)" /><span class="table-thumb" :style="{ backgroundImage: `url(${work.coverUrl})` }" /><span><strong>{{ work.title }}</strong><small>{{ work.ownerName }} · {{ statusLabel(work.status) }}</small></span></label></div></div>
-      <div class="admin-toggle-row"><span><strong>启用专题</strong><small>停用后公开页立即隐藏</small></span><label class="admin-switch"><input v-model="topicForm.enabled" type="checkbox" /><i /></label></div>
-      <template #footer><button class="admin-secondary" @click="topicOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveTopic">{{ saving ? "保存中…" : "保存专题" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="tagOpen" :title="tagForm.id ? '编辑标签' : '新建标签'" subtitle="TAG TAXONOMY" width="520px" @close="tagOpen = false">
-      <div class="admin-form-grid"><label class="admin-field"><span>标签名称</span><input v-model="tagForm.name" maxlength="20" /></label><label class="admin-field"><span>分类</span><input v-model="tagForm.category" maxlength="20" /></label><label class="admin-field"><span>颜色</span><input v-model="tagForm.color" type="color" /></label><label class="admin-field"><span>排序</span><input v-model.number="tagForm.sort" type="number" min="0" /></label></div>
-      <div class="admin-toggle-row"><span><strong>启用标签</strong><small>停用不会移除作品上已有标签，但不会出现在推荐候选中</small></span><label class="admin-switch"><input v-model="tagForm.enabled" type="checkbox" /><i /></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>重命名会同步更新作品和系列标签；仍被引用时不能删除，只能停用。</span></div>
-      <template #footer><button class="admin-secondary" @click="tagOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveTag">{{ saving ? "保存中…" : "保存标签" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="bannerOpen" :title="bannerForm.id ? '编辑 Banner' : '新建 Banner'" subtitle="HOMEPAGE PLACEMENT" width="640px" @close="bannerOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>标题</span><input v-model="bannerForm.title" maxlength="60" /></label><label class="admin-field full"><span>副标题</span><input v-model="bannerForm.subtitle" maxlength="120" /></label><label class="admin-field full"><span>图片地址</span><input v-model="bannerForm.imageUrl" /></label><label class="admin-field full"><span>站内链接</span><input v-model="bannerForm.link" placeholder="/studio" /></label><label class="admin-field"><span>位置</span><select v-model="bannerForm.placement"><option value="home-hero">首页主视觉</option><option value="home-secondary">首页次级运营位</option></select></label><label class="admin-field"><span>排序</span><input v-model.number="bannerForm.sort" type="number" min="0" /></label></div>
-      <div class="admin-toggle-row"><span><strong>启用</strong><small>关闭后立即从首页移除</small></span><label class="admin-switch"><input v-model="bannerForm.enabled" type="checkbox" /><i /></label></div>
-      <template #footer><button class="admin-secondary" @click="bannerOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveBanner">{{ saving ? "保存中…" : "保存 Banner" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="noticeOpen" :title="noticeForm.id ? '编辑公告' : '新建公告'" subtitle="SITE ANNOUNCEMENT" width="640px" @close="noticeOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>标题</span><input v-model="noticeForm.title" maxlength="60" /></label><label class="admin-field"><span>级别</span><select v-model="noticeForm.level"><option value="info">普通</option><option value="warning">重要</option><option value="success">喜讯</option></select></label><label class="admin-field"><span>跳转链接</span><input v-model="noticeForm.link" placeholder="/blog/..." /></label><label class="admin-field full"><span>内容</span><textarea v-model="noticeForm.body" rows="5" maxlength="600" /></label></div>
-      <template #footer><button class="admin-secondary" @click="noticeOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveNotice">{{ saving ? "保存中…" : "保存公告" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="faqOpen" :title="faqForm.id ? '编辑 FAQ' : '新建 FAQ'" subtitle="HELP CENTER" width="640px" @close="faqOpen = false">
-      <div class="admin-form-grid"><label class="admin-field"><span>分类</span><input v-model="faqForm.category" maxlength="20" /></label><label class="admin-field"><span>排序</span><input v-model.number="faqForm.sort" type="number" min="0" /></label><label class="admin-field full"><span>问题</span><input v-model="faqForm.question" maxlength="120" /></label><label class="admin-field full"><span>答案</span><textarea v-model="faqForm.answer" rows="5" maxlength="1200" /></label></div>
-      <template #footer><button class="admin-secondary" @click="faqOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveFaq">{{ saving ? "保存中…" : "保存 FAQ" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="feedbackOpen" title="反馈详情" subtitle="CUSTOMER FEEDBACK" width="580px" @close="feedbackOpen = false">
-      <template v-if="selectedFeedback"><div class="feedback-modal-head"><span>{{ selectedFeedback.userName.slice(0, 1) }}</span><div><strong>{{ selectedFeedback.userName }}</strong><small>{{ date(selectedFeedback.createdAt) }} · {{ selectedFeedback.contact }}</small></div></div><div class="feedback-modal-content">{{ selectedFeedback.content }}</div><div v-if="selectedFeedback.images?.length" class="feedback-attachments modal"><a v-for="(image, index) in selectedFeedback.images" :key="image" :href="image" target="_blank" rel="noopener">附件 {{ index + 1 }}</a></div><label class="admin-field"><span>回复内容</span><textarea v-model="replyText" rows="5" placeholder="回复会通过站内通知发送给用户。" /></label></template>
-      <template #footer><button class="admin-secondary" @click="feedbackOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="replyFeedback">发送回复</button></template>
-    </AdminModal>
-
-    <AdminModal :open="signupOpen" title="活动报名名单" :subtitle="signupActivity?.title || ''" width="880px" @close="signupOpen = false">
-      <div class="admin-panel-head compact"><div><p class="admin-eyebrow">SIGNUP ROSTER</p><h3>{{ signupActivity?.signupCount || 0 }} / {{ signupActivity?.capacity || 0 }} 个名额已占用</h3></div><label class="admin-select compact"><select v-model="signupStatus" @change="loadSignups"><option value="all">全部状态</option><option value="pending">待审核</option><option value="approved">已通过</option><option value="waitlisted">候补</option><option value="rejected">未通过</option></select></label></div>
-      <div v-if="signupLoading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else-if="signups.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>报名人</th><th>联系方式</th><th>学校 / 备注</th><th>状态</th><th>提交时间</th><th>操作</th></tr></thead><tbody><tr v-for="signup in signups" :key="signup.id"><td><div class="table-stack"><strong>{{ signup.name }}</strong><small>{{ signup.id }}</small></div></td><td><div class="table-stack"><strong>{{ signup.phone }}</strong><small>{{ signup.contact }}</small></div></td><td><div class="table-stack"><strong>{{ signup.school || "—" }}</strong><small>{{ signup.note || "无备注" }}</small></div></td><td><span class="admin-status" :class="signup.status === 'approved' ? 'approved' : signup.status === 'rejected' ? 'rejected' : 'pending'">{{ signupStatusLabel(signup.status) }}</span></td><td>{{ date(signup.createdAt) }}</td><td><div class="moderation-actions"><button v-if="signup.status !== 'approved' && session.can('cms.write')" class="admin-text-btn" :disabled="reviewingSignupID === signup.id" @click="reviewSignup(signup, 'approved')">通过</button><button v-if="signup.status !== 'waitlisted' && session.can('cms.write')" class="admin-text-btn" :disabled="reviewingSignupID === signup.id" @click="reviewSignup(signup, 'waitlisted')">候补</button><button v-if="signup.status !== 'rejected' && session.can('cms.write')" class="admin-text-btn danger" :disabled="reviewingSignupID === signup.id" @click="reviewSignup(signup, 'rejected')">驳回</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="users" :size="26" /><strong>暂无报名记录</strong><p>用户提交活动报名后会出现在这里。</p></div>
-      <template #footer><button class="admin-secondary" :disabled="!signups.length" @click="exportSignups"><AdminIcon name="download" :size="14" /> 导出名单</button><button class="admin-primary" @click="signupOpen = false">关闭</button></template>
-    </AdminModal>
-
-    <AdminModal :open="seriesEditOpen" :title="editingSeries ? `编辑系列「${editingSeries.series.title}」` : '编辑系列'" subtitle="SERIES CURATION" width="600px" @close="seriesEditOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>系列名称</span><input v-model="seriesForm.title" maxlength="40" /></label><label class="admin-field full"><span>简介</span><textarea v-model="seriesForm.description" rows="3" maxlength="300" /></label><label class="admin-field full"><span>标签（逗号分隔）</span><input v-model="seriesForm.tags" /></label><label class="admin-field"><span>状态</span><select v-model="seriesForm.status"><option value="draft">草稿</option><option value="published">已发布</option><option value="archived">已下架</option></select></label><label class="admin-field"><span>运营排序（越小越前）</span><input v-model.number="seriesForm.sort" type="number" min="0" max="9999" /></label></div>
-      <div class="admin-toggle-row"><span><strong>首页/广场推荐</strong><small>推荐系列会优先展示</small></span><label class="admin-switch"><input v-model="seriesForm.featured" type="checkbox" /><i /></label></div>
-      <template #footer><button class="admin-secondary" @click="seriesEditOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveSeriesEdit">{{ saving ? "保存中…" : "保存系列" }}</button></template>
-    </AdminModal>
+    <AdminModal :open="discardOpen" title="放弃未保存内容？" width="440px" :busy="busy" @close="discardOpen=false"><p class="cms-note">本次编辑尚未提交，放弃后服务器内容不会改变。</p><template #footer><button class="admin-secondary" @click="discardOpen=false">继续编辑</button><button class="admin-primary" :disabled="locked" @click="discard">放弃修改</button></template></AdminModal>
+    <ActivityRoster :open="rosterOpen" :activity="rosterActivity" :kind="rosterKind" @busy="rosterBusy=$event" @close="closeRoster" @changed="load('activities')" />
   </div>
 </template>

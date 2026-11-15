@@ -20,12 +20,12 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	server := &http.Server{
 		Addr: address,
-		Handler: renderer.NewHandler(token, &renderer.Chrome{
-			Path: chromePath, Timeout: 45 * time.Second,
+		Handler: renderer.NewHandler(token, &renderer.DocumentWorker{
+			ChromePath: chromePath, NodePath: os.Getenv("RENDERER_NODE_PATH"), ScriptPath: os.Getenv("RENDERER_WORKER_PATH"), FontDirectory: os.Getenv("RENDERER_FONT_DIRECTORY"), Timeout: 120 * time.Second,
 		}, logger),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		ReadTimeout:       150 * time.Second,
+		WriteTimeout:      150 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	logger.Info("renderer started", "address", address, "chrome", chromePath)

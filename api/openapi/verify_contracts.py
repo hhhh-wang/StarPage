@@ -1,0 +1,192 @@
+import json
+from pathlib import Path
+
+import yaml
+
+
+class UniqueLoader(yaml.SafeLoader):
+    pass
+
+
+def unique_mapping(loader, node, deep=False):
+    loader.flatten_mapping(node)
+    result = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in result:
+            raise ValueError(f"Duplicate YAML key: {key}")
+        result[key] = loader.construct_object(value_node, deep=deep)
+    return result
+
+
+UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
+document = yaml.load(Path(__file__).with_name("openapi.yaml").read_text(encoding="utf-8"), Loader=UniqueLoader)
+references = []
+
+
+def inspect(value):
+    if isinstance(value, dict):
+        reference = value.get("$ref")
+        if reference and reference.startswith("#/"):
+            target = document
+            for component in reference[2:].split("/"):
+                target = target[component.replace("~1", "/").replace("~0", "~")]
+            references.append(reference)
+        for nested in value.values():
+            inspect(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            inspect(nested)
+
+
+inspect(document)
+paths = document["paths"]
+schemas = document["components"]["schemas"]
+assert paths["/api/org/v1/auth/logout"]["post"]["security"] == [{"OrgBearerAuth": []}]
+assert paths["/api/org/v1/auth/me"]["get"]["responses"]["200"]["$ref"].endswith("/OrgProfile")
+assert paths["/api/org/v1/dashboard"]["get"]["responses"]["200"]["$ref"].endswith("/OrgDashboard")
+assert schemas["OrgDashboard"]["properties"]["scope"]["enum"] == ["organization", "classes"]
+assert {"scope", "generatedAt", "learningStudents", "classActivity", "recentWorks"} <= set(schemas["OrgDashboard"]["required"])
+assert {"classId", "activeWeek", "completedLessons", "totalLessons"} <= set(schemas["OrgClassActivity"]["required"])
+assert "members" not in schemas["OrgDashboard"]["properties"]
+assert paths["/api/org/v1/operations/{requestKey}"]["get"]["security"] == [{"OrgBearerAuth": []}]
+assert paths["/api/org/v1/works/{workID}/preview"]["get"]["security"] == [{"OrgBearerAuth": []}]
+assert "password" in schemas["OrgMemberInput"]["required"]
+assert schemas["OrgMemberInput"]["properties"]["password"]["writeOnly"]
+assert schemas["OrgMemberInput"]["properties"]["title"]["maxLength"] == 40
+assert schemas["OrgCourseInput"]["properties"]["lessons"]["maxItems"] == 100
+assert "expectedUpdatedAt" in schemas["OrgCourseInput"]["properties"]
+assert "expectedGuardian" in schemas["OrgGuardianInput"]["properties"]
+assert "expectedReviewedAt" in schemas["ReviewSubmissionInput"]["properties"]
+assert schemas["OrgAssignmentInput"]["properties"]["title"]["maxLength"] == 80
+assert schemas["OrgSettingsInput"]["properties"]["contact"]["maxLength"] == 30
+assert schemas["OrgOperation"]["properties"]["status"]["enum"] == ["succeeded"]
+assert paths["/api/v1/series/{seriesID}"]["get"]["security"] == [{"BearerAuth": []}]
+assert {"workOrder", "expectedUpdatedAt"} <= set(schemas["SeriesPatch"]["properties"])
+assert "expectedUpdatedAt" in schemas["BookPatch"]["properties"]
+assert "expectedUpdatedAt" in schemas["PatchWorkInput"]["properties"]
+assert schemas["CreatedCharacter"]["allOf"][1]["required"] == ["bookUpdatedAt"]
+assert schemas["ToolRunInput"]["properties"]["requestKey"]["maxLength"] == 100
+assert any(item.get("name") == "requestKey" for item in paths["/api/v1/jobs"]["get"]["parameters"])
+assert any(item.get("name") == "X-Worker-Lease" and item["required"] for item in paths["/internal/jobs/{jobID}/process"]["post"]["parameters"])
+for path in [
+    "/api/public/v1/community/publications",
+    "/api/public/v1/community/publications/{publicationID}",
+    "/api/public/v1/community/publications/{publicationID}/comments",
+    "/api/public/v1/community/series/{seriesID}",
+    "/api/public/v1/cms/topics",
+    "/api/public/v1/cms/topics/{topicID}",
+    "/api/v1/community/favorites",
+    "/api/v1/community/reports",
+    "/api/v1/me/reading-progress/{publicationID}",
+    "/api/admin/v1/publications/{publicationID}",
+    "/api/admin/v1/reviews",
+    "/api/admin/v1/reports",
+]:
+    assert "503" in paths[path]["get"]["responses"], path
+assert paths["/api/v1/me/reading-progress/{publicationID}"]["get"]["security"] == [{"BearerAuth": []}]
+assert paths["/api/admin/v1/publications/{publicationID}"]["get"]["security"] == [{"AdminBearerAuth": []}]
+for path in ["/api/v1/works/{workID}", "/api/v1/works/{workID}/video", "/api/v1/cards/{workID}", "/api/v1/catalog/card-themes", "/api/admin/v1/card-themes", "/api/admin/v1/card-themes/{themeID}/versions"]:
+    assert "503" in paths[path]["get"]["responses"], path
+assert paths["/api/admin/v1/card-themes/{themeID}/versions"]["get"]["security"] == [{"AdminBearerAuth": []}]
+assert "null" in schemas["VideoProject"]["properties"]["shots"]["type"]
+for prefix, security in [("/api/v1/media", "BearerAuth"), ("/api/admin/v1/media", "AdminBearerAuth"), ("/api/org/v1/media", "OrgBearerAuth")]:
+    for suffix in ["/assets/{assetID}/content", "/assets/{assetID}/thumb", "/artworks/{filename}"]:
+        for method in ["get", "head"]:
+            operation = paths[prefix + suffix][method]
+            assert operation["security"] == [{security: []}]
+            assert {"401", "404", "503"} <= set(operation["responses"])
+for suffix in ["/assets/{assetID}/content", "/assets/{assetID}/thumb", "/artworks/{filename}"]:
+    assert paths["/api/public/v1" + suffix]["get"]["security"] == []
+for path in ["/api/v1/works/{workID}/notary", "/api/v1/print/products", "/api/v1/me/addresses", "/api/v1/print/orders", "/api/v1/print/orders/{printOrderID}"]:
+    assert paths[path]["get"]["security"] == [{"BearerAuth": []}]
+    assert {"401", "503"} <= set(paths[path]["get"]["responses"])
+assert paths["/api/v1/works/{workID}/notary/certificate"]["post"]["security"] == [{"BearerAuth": []}]
+assert paths["/api/v1/works/{workID}/notary/certificate"]["get"]["deprecated"]
+assert paths["/api/public/v1/notary/{certificateNo}"]["get"]["security"] == []
+assert "503" in paths["/api/public/v1/notary/{certificateNo}"]["get"]["responses"]
+assert {"409", "503"} <= set(paths["/api/v1/print/orders"]["post"]["responses"])
+assert any(item.get("name") == "requestKey" for item in paths["/api/v1/print/orders"]["get"]["parameters"])
+assert schemas["PrintOrderInput"]["properties"]["requestKey"]["maxLength"] == 80
+assert {"publicationId", "amountCents", "updatedAt"} <= set(schemas["PrintOrder"]["required"])
+assert paths["/api/admin/v1/print/orders"]["get"]["security"] == [{"AdminBearerAuth": []}]
+assert {"401", "403", "503"} <= set(paths["/api/admin/v1/print/orders"]["get"]["responses"])
+for path, security in [
+    ("/api/admin/v1/dashboard", "AdminBearerAuth"),
+    ("/api/admin/v1/analytics", "AdminBearerAuth"),
+    ("/api/admin/v1/learning-analytics", "AdminBearerAuth"),
+    ("/api/admin/v1/learning-analytics/export", "AdminBearerAuth"),
+    ("/api/org/v1/dashboard", "OrgBearerAuth"),
+    ("/api/org/v1/learning/export", "OrgBearerAuth"),
+]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{security: []}]
+    assert {"401", "403", "503"} <= set(operation["responses"]), path
+for path in ["/api/admin/v1/learning-analytics/export", "/api/org/v1/learning/export"]:
+    assert "409" in paths[path]["get"]["responses"]
+assert paths["/metrics"]["get"]["security"] == []
+assert "503" in paths["/metrics"]["get"]["responses"]
+assert "text/plain" in paths["/metrics"]["get"]["responses"]["200"]["content"]
+assert "AdminAnalytics" in paths["/api/admin/v1/analytics"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["allOf"][1]["properties"]["data"]["$ref"]
+assert schemas["AdminAnalytics"]["properties"]["cohorts"]["minItems"] == 14
+assert schemas["AdminAnalytics"]["properties"]["cohorts"]["maxItems"] == 14
+assert {"d1Ready", "d7Ready", "newUsers"} <= set(schemas["AdminCohortPoint"]["required"])
+assert "durationSamples" in schemas["AdminAnalytics"]["required"]
+assert "durationSamples" in schemas["AdminCostBreakdown"]["required"]
+assert "actor" not in schemas["AdminLearningAnalytics"]["properties"]
+for name in ["AdminDashboardJob", "AdminDashboardAudit"]:
+    assert schemas[name]["additionalProperties"] is False
+    assert not {"ownerId", "actorId", "resourceId", "before", "after", "ip", "requestId", "input", "output"} & set(schemas[name]["properties"])
+for path in [
+    "/api/admin/v1/users", "/api/admin/v1/users/{userID}",
+    "/api/admin/v1/users/{userID}/sessions", "/api/admin/v1/admins",
+    "/api/admin/v1/organizations", "/api/admin/v1/course-schools",
+    "/api/admin/v1/works", "/api/admin/v1/works/{workID}",
+    "/api/admin/v1/works/trash", "/api/admin/v1/series",
+]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"AdminBearerAuth": []}]
+    assert {"401", "403", "503"} <= set(operation["responses"]), path
+assert {"user", "account", "workCount", "publishedWorks"} <= set(schemas["AdminUserDirectoryRow"]["required"])
+assert "password" not in schemas["AdminUserDirectoryRow"]["properties"]
+assert schemas["AdminUserSession"]["additionalProperties"] is False
+assert not {"accessToken", "refreshToken", "accessJti", "refreshJti"} & set(schemas["AdminUserSession"]["properties"])
+assert "sort" not in schemas["AdminSeriesMetadata"]["required"]
+assert {"document", "video", "cardSet", "publication", "publicPublicationId"} <= set(schemas["AdminWorkDetail"]["properties"])
+assert "works.preview" in schemas["AdminWorkDetail"]["properties"]["publication"]["description"] or "预览权限" in schemas["AdminWorkDetail"]["properties"]["publication"]["description"]
+for path in ["/api/admin/v1/jobs", "/api/admin/v1/jobs/{jobID}"]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"AdminBearerAuth": []}]
+    assert {"401", "403", "503"} <= set(operation["responses"])
+assert "当前管理员" in paths["/api/admin/v1/jobs"]["get"]["description"]
+assert "requestKey 按当前管理员隔离" in paths["/api/admin/v1/jobs/{jobID}/retry"]["post"]["description"]
+for path in ["/api/org/v1/works", "/api/org/v1/works/{workID}/preview", "/api/org/v1/works/featured", "/api/org/v1/quota"]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"OrgBearerAuth": []}]
+    assert {"401", "403", "503"} <= set(operation["responses"])
+assert schemas["OrgQuota"]["properties"]["scope"]["enum"] == ["organization", "teacher"]
+assert {"scope", "allocations", "remaining"} <= set(schemas["OrgQuota"]["required"])
+assert "password" not in schemas["OrgQuota"]["properties"]
+for path in [
+    "/api/v1/presets", "/api/v1/catalog/voices", "/api/v1/catalog/music", "/api/v1/catalog/styles",
+    "/api/v1/billing/ledger", "/api/v1/billing/invites",
+    "/api/v1/billing/free-quota", "/api/v1/me/deletion", "/api/v1/me/guardian-consent", "/api/v1/me/activity-signups",
+]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"BearerAuth": []}]
+    assert {"200", "401", "503"} <= set(operation["responses"]), path
+for path in [
+    "/api/admin/v1/ai/providers", "/api/admin/v1/ai/models", "/api/admin/v1/ai/catalog", "/api/admin/v1/ai/presets",
+    "/api/admin/v1/pricing/versions", "/api/admin/v1/points/users/{userID}/ledger", "/api/admin/v1/invites",
+    "/api/admin/v1/moderation", "/api/admin/v1/tags", "/api/admin/v1/tags/{tagID}/suggested-works",
+    "/api/admin/v1/points/reconciliation",
+]:
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"AdminBearerAuth": []}]
+    assert {"200", "401", "403", "503"} <= set(operation["responses"]), path
+assert any(item.get("name") == "type" and item["schema"]["default"] == "all" for item in paths["/api/v1/billing/ledger"]["get"]["parameters"])
+assert {"401", "404", "503"} <= set(paths["/api/admin/v1/points/users/{userID}/ledger"]["get"]["responses"])
+assert "invitedBy" in schemas["User"]["properties"]
+assert "独立" in schemas["RegisterInput"]["properties"]["inviteCode"]["description"]
+assert {"200", "401", "404", "503"} <= set(paths["/api/public/v1/cms/activities/{activityID}/competition"]["get"]["responses"])
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True}))

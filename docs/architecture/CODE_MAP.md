@@ -1,8 +1,62 @@
-# 艾绘代码地图
+# 星页代码地图
 
 > 版本：v1.0  
 > 目标：把功能 ID 映射到前端入口、API、Go 包、数据库、异步任务和后台页面。  
 > 原则：单仓库、前后端同仓、按运行时分层，不建立顶层 `frontend/`、`backend/` 目录。
+
+## 身份与第六阶段仓储补充
+
+订单读取由 `billing.CommerceRepository → database/commerce.go` 提供，`billing_projection.go` 同事务同步订单、发票、订阅、价格、优惠、渠道和支付回执，迁移为 `000047`。CMS 读取由 `cms.Repository → database/cms.go` 提供，投影为 `cms_projection.go`、迁移 `000048`；教育读取由 `education.Repository → database/education.go` 提供，投影为 `education_projection.go`、迁移 `000049`。应用入口分别位于 `app/commerce_repository.go`、`cms_repository.go`、`education_repository.go`，HTTP 使用请求上下文和现有权限边界。
+
+运营由 `admin/operations_repository.go`、`cms/notification_repository.go`、`orgadmin/operation_repository.go` 定义读取端口，`database/operations.go` 校验当前平台/机构身份，`operations_projection.go` 与快照事务同步配置、审计、活动事件、通知、模板、导出列表和机构请求，迁移 `000050`。通知投递意图也在该事务写入 `outbox_events`；`database/outbox.go` 负责租约、重试与终态回执，`app/external_notifications.go` 在提交后调用 `cms/delivery.go` 的 HTTP/SMTP 适配器。后台 `SystemView.vue` 独立展示等待、已交付、失败和跳过。
+
+`000051_source_timestamps.sql` 保存版本化原时间；`database/source_timestamps.go` 校验一次性回填和恢复行内精度，身份 JSON 与通用领域读取共用。`platform/timestamp` 保持原版本精确比较，并让新更新时间按 PostgreSQL 微秒精度单调推进。相关真实回归为 `database/operations_test.go`、`source_timestamps_test.go`、`app/notification_outbox_test.go`、`timestamp_postgres_test.go`、`commerce_postgres_test.go`、`cms_postgres_test.go`，适配器回归为 `cms/delivery_test.go`。当前写命令仍通过兼容快照事务协调；剩余仓储与副作用边界见 `BACKEND_REFACTOR.md` 第六阶段。
+
+正式文档导出由 `editor/render.go` 定义结构化输入和页面布局，`app/document_export.go` 冻结原文档、准备素材并在状态入口之外等待；`platform/renderer/{document,handler,validation}.go` 和 `renderer/src/render-document.mjs` 使用 Chromium 渲染、核对所选字体、图片、页数、顺序及尺寸，替代已移除的原 HTML 接口和简化 PDF 降级。`database/export_projection.go`、`artifacts.go` 与 `media/artifact_repository.go` 保存不可变导出源及已提交产物，并区分用户和平台下载；迁移 `000052`。
+
+`media/generated_files.go` 定义文件登记、受保护写入和清理端口，`database/generated_files.go` 通过文件行锁及清理租约协调，迁移 `000053`。上传、缩略图、旁白及导出文件共用 `app/generated_file_cleanup.go` 和 `media/local_files.go`，本地读写删除由 `os.Root` 限定目录；业务提交后确认归属，未提交文件和过期下载在核对正文/SQL 历史后清理。对应真实回归为 `app/generated_file_cleanup_test.go`、`document_export_postgres_test.go`、`database/generated_files_test.go`、`media/local_files_test.go` 和 renderer 回归；Studio 导出仅保存账号/作品隔离的原请求标识供刷新查询，不保存原文或自动重发。
+
+发布/社区读取由 `community.Repository → database/community.go` 提供，`app/community_repository.go` 将公共、用户和平台 HTTP 入口接入带当前身份的重复读事务；`app/cms_repository.go` 的首页同时读取已提交的公共目录统计。迁移 `000054` 与 `community_projection.go` 保存原发布快照、页面、互动、举报、审核和阅读位置，原内容及字体由哈希和触发器保护；审批/撤回等用例自行标记待提交。`community/search.go` 共用于内存与 SQL 索引，中文按相邻字匹配标题片段，中英数字分段；`community/catalog.go` 负责公开系列裁剪及推荐计算。回归为 `community/catalog_test.go`、`database/community_test.go`、`app/community_postgres_test.go`、`httpserver/community_postgres_test.go`，包括旧实例、失败回滚、非超级用户 RLS、未知原时间、删除顺序及迁移往返。
+
+视频和卡牌的读取端口分别为 `video.Repository` / `cards.Repository`，`database/creative.go` 在作者或当前平台权限的重复读事务读取完整项目、镜头、套组、卡面、主题及不可变历史。`content.WorkState` 同时返回视频/卡牌结构，`app/works.go` 的 `GetWorkContext` 不再拼接 SQL 与旧缓存；各专用 HTTP 入口调用 `app/creative_repository.go`。`000055` 与 `creative_projection.go` 保留原时长、镜头位置、原时间、主题版本/启停、历史与作者 RLS；镜头/卡面重排延迟检查唯一约束。素材引用与生成文件清理额外核对 SQL 主题历史，`000054` 的文件进程只读权限也覆盖未公开发布历史。
+
+媒体读取由 `media.AccessRepository → database/media_access.go` 提供，`media/access.go` 只从实际媒体字段构造公开、作者、平台和机构引用，`media_access_projection.go` 在兼容事务同步资源和引用并补 SQL 历史。迁移 `000056` 的权限函数同时用于查询和 RLS；平台权限、登记会话、机构成员和教师班级在读取事务核对。`app/media_access.go` 在受保护目录读取正文/缩略图/图片、核对哈希并再次确认权限；`handlers_media.go` 按 `/api/v1/media`、`/api/admin/v1/media`、`/api/org/v1/media` 分区，旧 `/api/public/v1/assets` 和 `/artworks` 仅接受实际公开引用。
+
+四端媒体通过共享 API Client 的 `mediaSource` 和 `ui/media.ts` 的 Vue 指令加载；原数据继续保存规范 URL，认证仅在对应 API 来源的 Header 中传递，外部来源不带凭据。图片、画布背景、音轨、视频、只读 HTML/srcdoc 和媒体链接共用可取消加载与临时地址释放；三类会话独立清理缓存。阅读器及视频录制的手动加载也使用统一客户端。CMS 富文本编辑区显示临时媒体，序列化前恢复原 URL，保持选区和保存正文的契约。
+
+存证和实体书读取端口为 `notary.Repository` / `print.Repository`，`database/delivery.go` 使用当前作者或平台权限的事务读取原证书、印刷规格、地址、报价和订单；`app/delivery_repository.go` 接入请求上下文。迁移 `000057` 与 `delivery_projection.go` 随兼容事务保存原签名快照、纳秒时间、冻结订单和原请求键，证书和订单历史不能改写或删除。旧地址簿已丢失时只保留订单现有收货快照，不补造原手机号；新订单必须检查真实地址归属，后续地址删除保留历史。平台读取额外重新核对登记会话，作者读取排除已注销主体。
+
+`notary/snapshot.go` 保留旧签名的 JSON 字段顺序及原发布时间；验真核对冻结源和当前不可变正文，撤回或改草稿不改变历史证书。`print/{order,address,lifecycle}.go` 承接整数报价、地址校验、原请求和生产/物流/取消规则。证书下载产物通过新 POST 创建或复用；旧 GET 在独立状态入口确认提交后返回。Studio `works/print-order.ts` 保留账号/作品隔离的请求键和订单 ID，未知结果只查询；`WorksView.vue` 核对原订单再通过付款链接进入 `BillingView.vue`，使用当前支付配置和服务器状态。存证显示实际验真结果，下载通过受保护产物入口。相关回归为 `database/delivery_test.go`、`app/delivery_postgres_test.go`、`httpserver/delivery_postgres_test.go`、Studio `delivery-tests.cjs` 及构建浏览器验收。
+
+平台概览、转化留存、成本和平台/机构学情由 `admin.StatisticsRepository` / `orgadmin.StatisticsRepository → database/statistics.go` 提供；`admin/{statistics,learning}.go` 与 `orgadmin/overview.go` 共用可追溯的领域口径，`billing/ledger_totals.go` 按追加顺序计算已结算消耗。`app/{statistics,admin_learning,org_overview}.go` 的请求入口核对当前 SQL 身份及登记会话，CSV 审计提交后才返回。概览最近任务和审计使用明确的摘要模型，不再直接序列化完整任务/载荷。
+
+迁移 `000058` 与 `database/statistics_timestamps.go` 在兼容事务保留任务、账本、订单、活动事件、审计及课时完成的 Schema 1 原时间，已追加历史不可改写。统计 RLS 区分平台、运行指标和当前机构主体；教师主体由实际成员及负责班级解析。运行指标由 `admin/runtime_metrics.go`、`database/runtime_metrics.go` 和 `app/runtime_metrics.go` 提供，旧 `app/metrics.go` 已移除，HTTP `/metrics` 在只读事务读取持久队列和聚合关系记录。
+
+Admin `DashboardView.vue` 按 `d1Ready` / `d7Ready` 和 `durationSamples` 展示待观察、无样本或实际值；账号及财务权限变化清理旧统计。相关回归为 `admin/statistics_test.go`、`runtime_metrics_test.go`、`billing/ledger_totals_test.go`、`database/statistics_test.go`、`app/statistics_postgres_test.go` 和 `httpserver/statistics_postgres_test.go`，页面及构建浏览器回归在 Admin 测试目录。后续仍需剩余平台/机构查询和直接领域写命令，不将关系读取完成等同于聚合协调全部迁出。
+
+平台身份目录由 `admin.DirectoryRepository → database/directory.go` 读取用户/账户/订阅、用户有效会话、管理员账号和机构；`content.AdministrationRepository → database/content_directory.go` 读取作品、回收站、系列和当前权限内的原稿。迁移 `000059_platform_directory.sql` 为身份/内容目录提供只读 RLS，草稿表额外要求预览上下文；现有字段和原时间由已接入的领域读取器复用，目录查询不创建积分账户。`billing/account_view.go` 在副本计算到期摘要，避免原批次数组和指针被查询修改。
+
+`app/directory_repository.go` 与 HTTP 管理入口通过当前角色/登记会话的重复读事务返回数据，不混用旧用户名称和新作品。作品的 `works.read` 与 `works.preview` 在仓储中分开，没预览权限只返回元信息和兼容发布摘要；视频/卡牌回收站原稿继续保留精确顺序、时长和字体。用户和系列公开计数依据实际可读快照，失败返回既有 503/code 1507，敏感目录禁止缓存。相关回归为 `billing/account_view_test.go`、`database/directory_test.go`、`app/directory_repository_test.go`、`directory_postgres_test.go` 和 `httpserver/directory_postgres_test.go`。
+
+机构作品/精选/原稿与配额由 `orgadmin.LibraryRepository → database/school_library.go` 提供，平台任务数组/分页/详情由 `ai.AdministrationRepository → database/admin_jobs.go` 提供；应用入口是 `app/org_library_repository.go` / `admin_generation_repository.go`。`database/school_scope.go` 统一有效成员和教师任课班级，教学、成员、学情与媒体读取共用成员班级和 `classes.teacher_id` 关系，教师只看本人及负责班级学生，排除其他教师和已注销成员。
+
+`000060_school_library_jobs.sql` 为机构原稿/账户及平台任务增加只读策略；编辑器归属通过作品关联核对，不猜测不存在的文档作者列。原重试键索引改为 `(retry_admin_id, retry_request_key)`，当前操作者恢复只查询本人，降级遇到跨操作者同键拒绝。任务分页在当前 SQL 微秒相符时用原纳秒排序，保留完整 total 和旧数组200条上限。相关回归为 `database/{school_library_test,school_jobs_rls_test,admin_jobs_test}.go`、`app/admin_generation_repository_test.go` 和 `httpserver/school_jobs_postgres_test.go`；机构配额与预览、平台任务使用当前身份和登记会话，读取失败沿用1507且禁止缓存。
+
+## 配置、账本、邀请与审核目录仓储
+
+`ai.ConfigurationRepository → database/ai_configuration.go` 读取当前供应商/模型、音色/音乐/画风及官方/个人预设；业务类型和顺序规则在 `ai/catalog.go`。`database/ai_configuration_projection.go` 与兼容事务同步创作目录和预设，`000061` / `000064` 提供强制 RLS、回填标记及原时间。`app/ai_configuration_repository.go` 和 AI/创作目录 HTTP 入口使用当前身份与登记会话，用户仅读取启用目录及本人/官方预设，平台官方列表不包含个人提示词；供应商私有配置只在内部表保留。
+
+`billing.CommerceRepository → database/account_activity.go` 读取本人最近100条账本、平台50条账本分页、邀请摘要/审核目录和原价格历史。`billing/account_activity.go` 定义分页与邀请视图及奖励汇总；`database/account_activity_projection.go` 在兼容事务保留邀请/价格原精度，`000062` 分离平台只读与写策略，价格历史只允许原内容不变的首次时间补齐。`app/commerce_repository.go` 和账务 HTTP 入口不创建缺失账户、不修改余额，不用旧快照补齐读取失败。`app/auth.go` 为注册用户分配独立邀请码并记录实际邀请人，来源码与本人码分开；既有账号不重写。
+
+`admin.OperationsRepository → database/catalog_moderation.go` 读取素材审核、标签目录/引用计数和实际可读作品建议；`database/catalog_moderation_projection.go` 与 `000063` 同步审核/标签的原字段、时间和归属，审核与 CMS 目录分别设置只读范围。推荐使用实际可读发布快照与当前互动计数，撤回/删除即时排除；删除素材退出待审队列，已确认历史保留。应用入口在 `app/operations_repository.go`，HTTP 位于 `handlers_admin.go`。
+
+相关真实回归：`database/{ai_catalog_test,ai_configuration_test,account_activity_test,catalog_moderation_test}.go` 与 `httpserver/{ai_configuration,account_activity,catalog_moderation}_postgres_test.go`。配置/预设、账本分页、奖励、价格历史、标签推荐、素材归属、注销/退出、RLS 和失败回滚分开验证；完整检查与浏览器证据见 `UI_OPTIMIZATION.md` 第三十八组。积分对账、免费配额、剩余账号/活动查询及全部直接领域写命令继续迁移，不将这些关系读取等同于聚合 `Service` 已退出。
+
+## 账户状态、对账与活动参与读取
+
+`billing.CommerceRepository → database/account_reads.go` 提供当前每日免费配额和积分对账，规则移入 `billing/free_quota.go` / `reconciliation.go`；对账按原追加顺序处理负金额与 held-only 结算，账户差异和汇总溢出有领域回归。`identity.Repository` 增加本人当前注销请求及有效监护授权读取，`database/account_read_projection.go` 将原请求/授权/每日领取与兼容事务同步；迁移 `000065` 提供当前标记、原时间和只读 RLS，不在 GET 时创建账户或发积分。
+
+`cms.Repository → database/activity_participation.go` 读取本人报名及公开赛事/本人投稿，视图类型为 `cms/competition.go`；公开榜单只读仍可公开的同作者发布快照与未删除作品，零分保留，私有说明及逐评委点评只返回本人。当前会话与数据在同一事务核对，读取失败延续1507。应用入口在 `commerce_repository.go`、`identity_repository.go`、`cms_repository.go`，HTTP入口为配额、账号隐私、监护及公开活动处理器；关联验证为 `billing/reconciliation_test.go`、`database/account_reads_test.go` 和 `httpserver/account_reads_postgres_test.go`。
 
 ## 1. 顶层结构
 
@@ -67,6 +121,124 @@ starpage/
 
 `web/apps/admin` 与 `web/apps/studio` 必须独立打包。它们可以共享 `web/packages/ui` 和 `web/packages/api-client`，但不能共享登录态存储策略或权限路由表。
 
+四个应用的全局样式统一引入 `web/packages/ui/src/typography.css`，页面和组件通过 `--font-ui` 使用微软雅黑优先的字体栈及等高、等宽数字。作品画布在挂载后调用 `web/packages/ui/src/document-fonts.ts`，远程自选字体失败或超时不会阻断路由，保留作者字体设置及系统回退。页面名称使用“星页”，保留 `book` 类型、路由和文档契约以兼容已存作品。
+
+共享 `api-client.createRequestKey` 在普通 HTTP 环境用 `crypto.getRandomValues` 生成标准 UUID，安全上下文优先原生 `randomUUID`；公开教育咨询、会员购买及 Studio 下单/新增分镜共用。请求标识初始化失败由页面显示错误，不让提交无反馈。`studio/tests/request-key.test.cjs` 覆盖随机源回退、唯一性与不可用路径，`document-fonts.test.cjs` 覆盖 SSR、字体失败和超时。
+
+机构入口为 `org-admin/src/layouts/OrgLayout.vue`、`views/LoginView.vue`、`SessionView.vue`、`AccessView.vue` 和 `lib/navigation.ts`；`stores/session.ts` 合并并发资料请求并隔离登录、资料更新与退出的迟到响应。`OrgModal.vue` 使用原生对话框维护焦点循环、关闭恢复与滚动锁。`views/DashboardView.vue` 及私有 `views/dashboard/overview.css` 显示当前统计范围、筛选分页、零额度和独立导出错误。
+
+`internal/orgadmin/overview.go` 的 `BuildOverview` 统一计算机构概览与学情 CSV；`app/org_overview.go` 校验当前机构操作者和 `dashboard.read` / `learning.export` 后调用，`org_access.go` 负责当前身份与退出撤销。统计排除重复/停用/跨租户成员、过期课时和未来活动时间，教师仅看负责班级；内部成员统计不进入概览 JSON。回归为 `orgadmin/overview_test.go`、`app/org_overview_test.go`、HTTP `org_entry_test.go` 及机构 `tests/entry.test.cjs`、`entry.browser.cjs`。浏览器通过 `tests/browser-helper.cjs` 加载真实构建和隔离 API，不监听开发端口；真实机构业务及领域数据库事务仍待验收。
+
+机构成员页 `views/MembersView.vue`、私有 `views/members/model.ts` / `members.css` 和 `tests/members.*.cjs` 管理搜索分页、CSV 引号/逐行失败、监护资料与启停确认。`identity/org_member.go` 规范完整成员与监护输入；`app/education.go` 在密码哈希前后复核当前机构身份，并校验本机构班级及原状态/监护字段，`org_class_members.go` 按有效学生去重计算人数。教师职务复用已有 `org_members.title`，`000038_org_member_title.sql` 只增加新写入的长度约束，运行快照同步保存。
+
+课程与班级页 `views/CoursesView.vue` / `views/courses/` 保留班级、课程、模板、作业及点评。`education/institution.go`、`template.go`、`exhibition.go` 提供完整输入/独立副本与时间规则；`app/org_curriculum.go` 复用 `PrepareCourse` 并检查原版本、跨课程课时 ID 和学习引用；`org_templates.go` 校验当前角色、模板内容版本和使用请求。`education.go` 校验作业班级及已分配课程，HTTP 必填评分区分缺失/null 和合法零分，点评原提交/原点评时间冲突返回 409。
+
+`orgadmin/operation.go` 与 `app/org_operations.go` 定义当前机构及操作者隔离的成功请求记录。创建成员/班级/课程/模板/作业/展映、模板使用及积分分配携带可选 `requestKey`，同锁校验摘要并记录资源标识；`GET /api/org/v1/operations/{requestKey}` 查询前确认当前快照持久化，404 不代表原操作未执行。`000039_org_operation_requests.sql` 预留唯一约束及强制 RLS；当前运行仍使用 `application_state`，未切换多进程事务仓储。快照另存 API 隐藏的账号改密要求、失败计数、锁定及注销时间，避免重启丢失安全状态。
+
+校内作品 `GET /api/org/v1/works/{workID}/preview` 由 `app/org_work_preview.go` 返回真实结构化草稿及视频/卡牌项目；有效成员和教师班级范围与作品/素材列表共用。机构设置由 `identity/org_settings.go` 准备完整独立副本并推进既有更新时间。审计模型补齐既有数据库 `organization_id`，新记录按机构隔离，旧记录仅按可追溯主体归属回退。新增领域/应用回归为 `identity/org_member_test.go`、`org_settings_test.go`、`education/institution_test.go`、`app/org_console_test.go`，真实路由为 HTTP `org_console_test.go`；OpenAPI 引用及机构请求/版本校验通过 `api/openapi/verify_contracts.py` 执行。
+
+平台后台导航与登录、概览、用户管理的布局位于 `admin/src/layouts/AdminLayout.vue`、`views/LoginView.vue`、`DashboardView.vue`、`UsersView.vue` 及 `styles/console.css`。`lib/navigation.ts` 共用权限菜单和安全返回路径，无页面权限时进入 `/access`；`stores/session.ts` 合并并发恢复请求并隔离退出后的迟到响应。`components/AdminModal.vue` 使用原生对话框和 Tab 循环，维护嵌套滚动锁与焦点恢复。用户变更遇到 1504/网络错误时查询核对，不自动重复积分写入。
+
+后台概览 HTTP 通过 `internal/admin/dashboard.go` 的 `DashboardView` 按财务/任务/审计权限省略字段。用户处置的原因及注销账号状态校验位于 `internal/identity/administration.go`；应用服务仍在 `internal/app/admin.go`、`billing.go` 中实施角色检查、会话撤销、账本及审计。`internal/platform/httpserver/admin_console_test.go` 使用真实路由、隔离内存服务及临时目录验证权限和处置。`admin/tests/console.test.cjs` 覆盖 Vue 状态回归，`tests/browser.test.cjs` 通过 `playwright-core` 驱动本地 Chrome/Edge 加载构建文件和模拟 API，不启动服务器。执行 `pnpm --filter @starpage/admin test:browser` 会先构建；可用 `STARPAGE_BROWSER_EXECUTABLE` 指定浏览器、`STARPAGE_BROWSER_OUTPUT` 保存测试截图。当前数据库持久化方式未改变。
+
+管理员账号页 `admin/src/views/AdminsView.vue` + `views/admins/accounts.css` 提供搜索/角色/状态筛选、分页、权限详情、创建、资料编辑和独立密码重置；未知结果或版本冲突后只查询核对，提交与未保存内容阻止意外离开。资料输入模型和完整校验位于 `internal/identity/admin_account.go`；`app/admin_accounts.go` 在当前操作者权限、超管保留及版本检查后提交独立副本，审计只记录资料前后值及密码是否重置。`identity/token.go` 为管理员签发包含会话版本的访问/刷新令牌；`app/admin.go`、`service.go` 对照当前版本验证。模型、OpenAPI、前端类型与迁移 `000033_admin_session_version.sql` 同步，实际数据仍在应用快照中。相关测试为 `identity/admin_account_test.go`、`app/admin_accounts_test.go`、HTTP 后台测试及前端后台测试。
+
+作品与审核入口为 `admin/src/views/WorksView.vue`、`ReviewsView.vue`，共享私有样式 `views/content/operations.css` 与 `components/ContentPreview.vue` 的结构化页面预览。后台新增 `/api/admin/v1/publications/{publicationID}`，按 `works.preview` 读取准确快照；作品详情在 `works.read` 下返回资料，额外内容按预览权限裁剪。举报读写分别使用 `reports.read` / `reports.write`，不再借用发布审核写权限。
+
+`internal/content/curation.go` 准备独立分类副本并验证标签/风格/适龄；`app.AdminPatchWork` 检查同作者系列和可选版本后提交。`app/admin_publications.go` 提供快照选择、审核目标验证、待审队列取消/替代及整作品下架辅助；作者重新发布、撤回、删除同步维护待审记录。批准只操作当前有效 pending 快照，恢复只选曾经公开且被撤回的快照，举报下架停止所有公开与待审版本。新字段为查询模型，不新增表；分类与状态仍在聚合快照持久化，后续领域仓储工作见重构记录。
+
+AI 配置 `admin/src/views/AiView.vue` 按供应商/模型、创作目录、模板和主题独立加载，页面私有样式在 `views/ai/operations.css`，所有写入都有显式确认、错误恢复和只读限制。`ai/configuration.go` 提供完整模型 patch 校验；`app.UpdateModel` 在提交前检查原能力覆盖并刷新供应商模型列表。供应商配置只在 `resetCircuit=true` 时清除熔断，人工修改不更新运行观测时间。音乐读取字段 `copyrightStatus` 与写入字段 `copyright` 在页面正确映射。
+
+任务页 `admin/src/views/JobsView.vue` 调用 `/api/admin/v1/jobs?page=…` 获取服务端分页，`app/admin_jobs.go` 提供准确总数、查询和按 ID 详情；无 page 仍兼容旧的 200 条数组响应。新增 `jobs.write` 限定运营/超级管理员执行取消或重试，读权限不再隐含写权限。重试先访问 `/{jobID}/retry-estimate`，POST 携带 `requestKey`、`expectedCost`、`reason`；`CreateJob` 核对当前管理员、请求去重及价格，预扣账本关联新任务 ID，任务保留原任务/请求/管理员。`000034` 的重试字段现随 `000045` 生成仓储投影写入关系表，与兼容快照/预扣/队列同事务提交；完整平台读取仓储继续迁移。页面串行刷新、隐藏暂停，未知结果只在 sessionStorage 保存管理员隔离的任务标识并查询恢复。
+
+计费入口 `admin/src/views/BillingView.vue` 保留订单、实体书、发票、套餐、价格、优惠券、渠道、积分对账和邀请九个分区，页面私有 `views/billing/schema.ts` 定义字段与列表，`values.ts` 处理金额精度、日期本地化与价格维度，`console.css` 管理响应式。分区独立加载，变更确认后提交；未知结果只保留管理员隔离的记录标识并查询，历史价格恢复包含全部维度及条件版本。
+
+`internal/billing/administration.go` 提供套餐完整校验及两种账本结算格式计算；`app/admin_billing.go` 的 `AdminLedger` 通过 `/api/admin/v1/points/users/{userID}/ledger` 返回账户和每页 50 条账本，要求 `billing.read`。财务写入验证当前有效管理员的 `billing.write`，邀请处置使用 `users.write`；退款阶段可校验 `expectedStatus`、价格可校验 `expectedVersion`，不新增持久字段。发票目前仅保存开具/交付/作废登记，真实税务文件未对接，不能返回不存在的下载地址。交付执行的瞬时互斥状态保存在 Service 内存中，不写入数据库。业务仍由聚合快照持久化，完整财务事务与渠道联调继续待办。
+
+平台课程入口 `admin/src/views/CoursesView.vue` 与私有 `views/courses/catalog.css` 提供公共/机构来源筛选、课时排序、视频地址、正文预览、编辑确认及冲突核对；课程、机构、学情分别加载。`lib/download.ts` 通过统一 API Client 下载学情 CSV，不在页面手工处理令牌。独立 `courses.export` 仅授予运营与超级管理员，读取权限不自动授权导出。
+
+`internal/education/course.go` 的 `PrepareCourse` 在独立副本上校验整门课程和课时，不丢弃空标题或截断内容；`app/admin_courses.go` 检查当前操作者、机构、课时 ID、引用及可选 `expectedUpdatedAt` 后提交。新增 `PATCH /api/admin/v1/courses/{courseID}/status` 只修改状态和更新时间，上架前验证课时有效，避免旧列表提交整份内容覆盖新编辑。课程的 `UpdatedAt` 和关系表已有字段继续复用，无新迁移。
+
+学情 `app/admin_learning.go` 按有效机构与有效成员去重，学生的实际分配课程按 ID 去重，只计算可学习课程的当前课时进度，排除教师、跨机构课程、草稿课程和过期课时进度；平台完成率按有课程学生加权。作业统计校验成员与班级归属，导出重算相同口径并审计，CSV 中可触发公式的机构文本作为字面值输出。测试位于 `education/course_test.go`、`app/admin_courses_test.go`、后台 HTTP 测试及前端课程回归。
+
+CMS 入口 `admin/src/views/CmsView.vue` 使用私有 `views/cms/schema.ts`、`console.css` 和 `rich-text.ts`，九分区分别读取及按权限呈现。`components/CmsRichEditor.vue` 提供可视化编辑、原始源码输入、媒体插入、选区恢复和沙箱预览；提交阶段冻结表单，文章保存调用 `cms.ArticleInput` 的条件版本接口。文章正文与标签不再复用作品的八标签截断规则；系列八标签上限及长说明在前后端明确报错。
+
+系统入口 `admin/src/views/SystemView.vue` + 私有 `views/system/schema.ts`、`csv.ts`、`console.css` 提供审计、灰度、站点配置、通知、机构、咨询和数据导出。分区分别读取，弹窗固定操作快照，sessionStorage 仅保存管理员隔离的操作标识；未知结果先查询核对，账号切换清理旧状态。`lib/download.ts` 共用 Blob 保存，业务下载经 API Client；异步导出列表可见时串行刷新。Vue 回归位于 `tests/system-console.test.cjs`，构建路由及四档宽度浏览器回归为 `system-console.browser.test.cjs`，纳入后台脚本。
+
+`internal/admin/settings.go` 定义配置输入与完整验证，`app/settings.go` 核对当前 `system.write` 和可选更新时间后提交；`admin.go`、`feature_flags.go` 维护零灰度及有效租户/环境策略。`identity/organization.go` 规范机构与账号输入，`app/admin_organizations.go` 在独立副本检查额度、状态、套餐及原版本，同套餐不续期，空套餐解绑；`Organization.UpdatedAt` 对应已有关系表字段。
+
+`cms/notifications.go` 规范发送对象、路径、长度与时间；`app/notifications_admin.go` 校验当前 `cms.write`，按当前管理员和请求标识去重通知与模板，取消/模板编辑可携带原更新时间，调度重新核对有效目标。`app/admin_export_jobs.go` 与 `admin.go` 校验 `data.export`，维护导出请求去重、错误、过期及文件完整性。`000036_admin_export_request.sql` 增加导出请求字段和唯一索引；`000037_notification_operations.sql` 预留完整通知与模板关系表及请求索引，当前运行仍使用 `application_state`。领域与 HTTP 验证位于两处 `system_console_test.go`，真实供应商、跨进程事务和关系表回填仍待完成。
+
+`views/cms/ActivityRoster.vue` 负责活动报名与赛事名单、准确发布快照、审核、本人评分及 CSV。组件向父页发送 busy，写入和未知结果核对期间禁止更换活动或离开。sessionStorage 的 CMS/名单恢复记录只包含管理员隔离的分区、活动、记录及操作标识，不包含正文、说明或个人资料；刷新只恢复查询。浏览器回归为 `tests/cms-console.browser.test.cjs`、`cms-rich.browser.test.cjs`、`cms-roster.browser.test.cjs`，Vue 状态回归为 `cms-console.test.cjs`、`cms-roster.test.cjs`，统一纳入后台测试脚本。
+
+`internal/cms/editorial.go` 定义文章输入、URL/字段验证及文章标签规范化；`app/cms.go` 在当前管理员权限、短链接唯一性和 `expectedUpdatedAt` 校验后保存独立副本，维护服务端发布时间与审核排期。`app/activities.go` 报名审核使用独立 `reviewNote`，由 `000035_signup_review_note.sql` 预留关系表字段；投稿审核/评分位于 `activity_competition.go`，校验投稿精确快照和原更新时间，合法零分与缺失评分在 HTTP 解码处区分。`admin.go` 负责系列副本提交与反馈历史/CSV，`feedback_archive.go` 校验当前导出权限、提交人附件归属及读取完整性。相关验证为 `cms/editorial_test.go`、`app/editorial_test.go`、`httpserver/cms_console_test.go`。业务仍由 `application_state` 持久化，跨进程版本与领域仓储继续待办。
+
+Studio 首批页面优化集中在 `src/App.vue`、`src/views/HomeView.vue`、`WorksView.vue` 与 `BookCreateView.vue`。页面私有视觉规则与 Vue 页面放在一起，共享字号/控件尺寸位于 `src/styles/main.css`。作品分页复用 `/api/v1/works` 的 `page/pageSize`，任务摘要分别读取 `running/queued`；`tests/pages.test.cjs` 使用真实 Vue setup 与生命周期、替换 API 验证请求竞态、分页回退、错误恢复和创建校验，通过 `pnpm --filter @starpage/studio test:pages` 执行。完整逐页进度见 `docs/verification/UI_OPTIMIZATION.md`。
+
+创作向导的故事/角色/分镜步骤继续位于 `BookCreateView.vue`：串行保存快照并等待补存后跳转，生成确认复用 `/api/v1/jobs/estimate`，分镜排序保留原 ID。`components/AppModal.vue` 管理弹窗焦点循环、叠层顺序、滚动锁定和忙碌时禁止关闭，`tests/modal.test.cjs` 覆盖其键盘与叠层状态。Studio `router/index.ts` 对各页面使用动态导入，画布字体及页面私有样式随路由加载；不改鉴权守卫和路由契约。
+
+编辑器优化由 `views/EditorView.vue` 与页面私有 `views/editor/editor.css` 承担：页面/属性面板开关、按视口宽高适配、键盘图层操作、串行保存、保存失败阻断副作用、预览、发布和导出状态。`AppModal.vue` 的全屏模式用于作品预览。相应交互回归继续位于 `tests/pages.test.cjs`。
+
+后端保存路径为 `httpserver.saveDocument → app.Service.SaveDocument → editor.PrepareSave → editor.Repository`。`internal/editor/save.go` 负责 Schema/结构/ID/几何与版本校验、默认值和独立文档快照；`app/editor_repository.go` 准备候选，`platform/database/editor.go` / `state.go` 把文档、作品元信息、不可变历史、保存回执和兼容快照同事务提交，确认前不推进自动保存缓存。文档与历史读取来自作者隔离的 SQL 仓储。测试包括领域、应用、真实 PostgreSQL 两实例及真实 HTTP 回归；其他领域快照仍保留，后续仓储见 `docs/architecture/BACKEND_REFACTOR.md`。
+
+`app/state_mutation.go` 协调请求、后台步骤和刷新，`BeginStateMutation` / `RefreshCommittedState` 等待可取消；`httpserver.persistMutations` 在写入前刷新并在成功响应前提交，内部生成 Worker 按步骤自行提交。`000040` 及 `StateStore` 的条件版本拒绝跨实例覆盖；`000041` 定义作者 RLS、同文档版本的多份历史与回填标记；`000042` 的 `application_state_commits` 保存提交 ID/版本/摘要，等待原事务结束后可核对未知 COMMIT。迁移、初次回填、响应丢失及事务失败证据在 `database/*_test.go`、`app/editor_postgres_test.go`、`state_mutation_test.go` 与 HTTP `state_postgres_test.go`。
+
+作者作品、系列和创作设定读取由 `content.Repository → database/content.go` 提供，事务中的文档/设定/角色/分镜/系列详情保持同一快照。写入由 `content/work.go` / `book.go` 准备独立副本，经兼容提交的 `database/content_projection.go` 同步规范表，`000043` 补系列顺序、动作/表情及独立角色/历史的字段和作者 RLS。`app/series.go` 的 `GetSeries` 对应完整作者系列 GET，Studio 系列资料和排序一次 PATCH，向导用原更新时间和新增角色的 `bookUpdatedAt` 衔接。
+
+素材读取由 `media.Repository → database/media.go` 提供；`media/snapshot_references.go` 与 `media_projection.go` 把结构/CMS/缩略图/ID/SQL历史引用写入 `asset_references`。`000044` 的 `asset_cleanup_jobs` 与素材删除同事务入队，`app/media_cleanup.go` 认领后清理上传目录内普通文件，失败重试且用租约令牌拒绝旧认领。作品彻底删除共用 `app/work_removal.go`，复制同步页面与来源角色映射；相关领域、应用、真实 PostgreSQL 和 HTTP 回归在新 `*_test.go` 文件。
+
+生成、积分读取由 `ai.Repository` / `billing.Repository → database/generation.go` 提供，任务计数/筛选/分页以及账户与流水采用重复读事务。`generation_projection.go` 在兼容快照事务内同步供应商、模型、任务和只追加账本；`000045` 补原引用、请求 ID/键/摘要、私有执行哈希、账本顺序/不可改写/单次终态与作者 RLS。`ai/execution.go` 与 `billing/reservation.go` 分别准备状态转换和预扣/结算/释放，原请求、金额、已结束结果与流水不可改写。
+
+持久生成队列由 `StateStore.EnableWorkerQueue` 与 `database.syncWorkerQueue` 同事务写入 `async_worker_tasks`，原独立 `app/external_jobs.go` 已移除。数据库模式本地 Worker 经 `app/local_worker.go` 的直接端口调用 `worker.Runner`；独立 Worker 使用 HTTP。认领随机租约、各步骤/提交前复核、同租约重复开始拒绝、旧完成/重排拒绝；缺失的未完成任务可恢复，有效租约与尝试次数不重置。重试耗尽通过 `/internal/jobs/{jobID}/fail` 先确认业务失败和积分退回，API 不可达时保留重排。相关真实回归为 `database/tasks_test.go`、`generation_test.go`、`app/generation*_postgres_test.go`、HTTP `worker_postgres_test.go` 及 Runner 测试。
+
+供应商请求由 `app/generation_plan.go` 准备，等待发生在共享锁和提交入口之外，应用结果前核对目标版本；不同页/卡牌可以独立提交，目标已改变或取消时不应用迟到内容。`ai/gateway.go`、`speech.go` 定义生成/TTS 端口与 HTTP 适配，`platform/upstream` 固定 DNS 解析地址并拒绝默认私网及跨来源重定向；内部服务通过 `AI_UPSTREAM_PRIVATE_HOSTS` 显式指定。`app/ai_gateway.go` 只解析已准备好的响应，`tts.go` 只负责保存音频与本地波形，不再在锁内等待供应商。
+
+写响应在 `httpserver/mutation_response.go` 中缓冲，`app.Service.Persist` 成功后发出；失败返回 503/1504，GET/SSE 透传。应用快照通过 `snapshotStore`（`app/persistence.go`）连接适配器，队列与领域表在同一提交中同步。用户/管理员任务重试通过 `ai.RetryInput` 保留工具计价上下文。任务中心 `JobsView.vue` 使用服务端分页/筛选、独立任务 ID 查询、可见页面串行轮询与积分预估；`ApiError.commitUnconfirmed` 也包含写请求传输中断及响应无法确认，编辑器、向导和任务页有专门恢复路径。
+
+工具目录为 `ToolsView.vue`，通用工作区为 `ToolView.vue` 与私有样式 `views/tools/workspace.css`。`lib/jobs.ts` 统一 SSE 断线/超时降级、串行轮询、有限退避和观察取消。工具页按作者/工具在 sessionStorage 只保存请求键或任务 ID，刷新查询原请求而不重建；跨工具、账号及迟到响应隔离。`api-client` 写请求固定原 `X-Request-ID` 与正文，认证刷新不重建；`ai/request.go` 使用显式请求键或按请求/目标派生的键，同作者重放只创建一任务并预扣一次。`GET /api/v1/jobs?requestKey=…` / `requestId=…` 查询原任务；查不到仍不视为未执行。`app/job_inputs.go → ai.BindToolInput` 保留启用工具与能力绑定验证，相关共享 Client/Vue/真实构建回归分别位于新请求追踪测试、`pages.test.cjs` 与 `studio.browser.cjs`。
+
+素材与音频页面 `AssetsView.vue`、`AudioView.vue` 共享 `lib/media-library.ts` 的列表与变更状态，`FavoritesView.vue` 分别加载作品和素材收藏。三页样式位于 `views/media/library.css`，素材预览复用 `components/AssetPreview.vue`。下载通过 API Client `assetBlob` 完成，登录令牌仅发给配置的 API 来源，外部文件不带会话；`tests/asset-download.test.cjs` 覆盖此边界。
+
+删除素材的嵌套引用识别位于 `internal/media/references.go`，应用服务在写锁下检查草稿、文档/角色/卡牌主题历史、视频、任务输入与结果；相应测试位于 `internal/media/references_test.go`、`internal/app/media_test.go`。素材内容/缩略图的 GET 与 HEAD 通过 `httpserver.serveAssetBytes` 返回，支持 Range 和 416；`media_content_test.go` 验证读取行为。机构素材列表要求成员归属与资产 `organizationId` 同时匹配。
+
+角色库页面 `RolesView.vue` 与私有样式 `views/roles/library.css` 提供搜索/形象筛选、编辑、预估生成、历史与分页选择目标作品。复用路由 `/api/v1/characters/{characterID}/use` 调用 `app.UseLibraryCharacter`；`internal/content/character.go` 负责独立角色快照与可编辑字段更新，`app/characters.go` 负责来源幂等、使用计数、生成目标归属和形象版本。迁移 `000030_character_library_source.sql` 为 `book_characters` 增加 `source_library_id` 及非空来源的作品内唯一索引；Go/Web/OpenAPI 都同步该可选字段。
+
+视频与卡牌页面分别使用 `VideoCreateView.vue` + `views/video/workspace.css`、`CardWorkshopView.vue` + `views/cards/workshop.css`。前端按独立快照串行补存，切换/生成/导出等待保存，生成复用积分预估和任务监听；录制器和媒体轨道在失败/卸载时清理。后端 `internal/video/validation.go`、`internal/cards/validation.go` 在应用字段前验证整次 patch；`app/creative_patch_test.go` 验证失败不产生部分修改与缺画面导出不消耗额度。`000055` 的当前关系读取及完整源数据回归见上方仓储补充，视频录制方式仍保留原浏览器实现。
+
+Studio 账户入口 `LoginView.vue`、`RegisterView.vue` 共用私有 `views/account/auth.css`；个人中心 `ProfileView.vue` + `views/account/profile.css` 分区管理加载/失败/提交状态。资料保存使用独立表单快照；未确认结果通过读取与显式核对恢复，通知/签到/设备操作不覆盖未保存输入。实际响应 `PATCH /api/v1/me` 为 `User`，协议版本字段同步到 Studio `types.ts`。
+
+身份资料更新路径为 `app.UpdateProfile → identity.PrepareProfile`（`internal/identity/profile.go`），在独立用户值上校验昵称、简介、邮箱、语言和水印，再由应用服务提交。`identity.Repository` 由 `database/identity.go` 实现精确哈希别名登录、当前 SQL 身份/登记会话核验、用户设备和当前机构成员读取；`identity_projection.go` 与兼容快照一起同步完整身份字段、私有密码记录、三类会话、撤销、失败桶及成员班级。`000046` 保存敏感授权版本和会话 JTI 绑定，`identity/session.go` 维护三类边界，HTTP 核验使用请求上下文。`billing_projection.go` 的套餐锚点与 `education_projection.go` 的班级锚点先满足机构/成员外键。回归包括 `identity/session_test.go`、`database/identity_test.go`、`app/identity_postgres_test.go` 和 HTTP 同名真实 PostgreSQL 测试；未登记的历史管理端令牌要求重新登录，旧用户登记会话与 PBKDF2 原记录保留。
+
+积分与会员页面 `BillingView.vue` 使用私有 `views/billing/billing.css`，账户、账本、积分包、套餐、订单、发票、邀请与支付配置分别读取；订单前端筛选分页、账本按类型读取最近 100 条。`views/billing/checkout.ts` 管理两步购买、请求标识、原订单恢复、二维码轮询与取消；只在当前用户的 sessionStorage 中保留小型购买参数和订单 ID，不缓存二维码或账户数据。
+
+后端 `internal/billing/checkout.go` 负责购买/开票输入规范化、积分包目录和结算前校验，`app.CreateOrder` 在同一写锁内处理请求标识重放与优惠预留。新增 `GET /api/v1/billing/point-packages` 与下单共用目录。`Order.idempotencyKey` 与既有 `orders.idempotency_key` 全局唯一约束对齐，目前由聚合快照保存；无需新增迁移。直接退款、审批退款、渠道退款共用 `markOrderRefundedLocked`，校验失败不修改订单/渠道/账本。测试位于 `billing/checkout_test.go`、`app/billing_checkout_test.go`、Studio `tests/billing-tests.cjs`。
+
+学生学习空间 `LearningView.vue` 与作业页 `AssignmentsView.vue` 使用私有 `views/education/education.css`；`learning.ts` 共用作业状态、时间与作品路由映射。学习空间按课程完整目录和作品服务端总数统计，课时弹窗 `CourseStudyModal.vue` 读取正文/视频、保存完成进度与查询未确认结果。作业页服务端分页查询可选作品，提交说明只在页面内存保存，冲突后通过显式查询/核对恢复。
+
+学生课程入口为 `GET /api/v1/me/courses`、`GET /api/v1/me/courses/{courseID}`，由 `app/student_learning.go` 根据有效用户、机构、学生成员与实际班级关系授权；公共课程接口排除 `Course.SchoolID` 非空的校本内容。课时进度归纳与提交更新规则位于 `internal/education/learning.go`。`StudentSubmissionInput.expectedSubmittedAt` 为可选原提交时间校验，不增加数据库字段；相同内容重放保留点评，零分进入响应。对应测试在 `education/learning_test.go`、`app/student_learning_test.go` 和 Studio `tests/education-tests.cjs`。
+
+公共站 `layouts/default.vue` 与 `pages/index.vue`、`pages/square.vue` 使用 `assets/css/public-refresh.css` 提升字号和控件尺寸；主页与广场复用 `components/PublicationCard.vue`。`components/SiteDialog.vue` 用原生 dialog 管理移动导航/客服入口、焦点归还与滚动锁；通知面板保留独立错误及重试。`utils/public-navigation.ts` 统一可用链接和跨应用通知地址，运行入口读取 `runtimeConfig.public.studioBase`，联系信息读取公开配置。
+
+广场查询由 `utils/square-query.ts` 规范化 URL 参数，Nuxt 动态数据 key 随查询和用户变化；`usePublicationActions.ts` 提供单作品互动互斥、未确认状态查询。`useSquareState.ts` 使用 Nuxt useState，避免 SSR 共享可变浏览状态；`useSiteApi.ts` 按 Nuxt app 缓存请求客户端与认证查询，网络失败保留登录凭据并允许重试。公共站回归由 `pnpm --filter @starpage/site test:pages` 执行。
+
+`internal/app/public_catalog.go` 提供公开快照/系列可见视图；广场、阅读、收藏、系列、首页统计和专题入口复用公开作品约束。`internal/community/pagination.go` 在乘法前限制页码，列表排序以发布时间和 ID 打破同分，避免地图遍历顺序导致翻页不稳定。首页在单次锁内取得作品和计数；系列仅返回公开作品计数/排序，保留私有内部数据。
+
+阅读器 `pages/read/[id].vue` 使用私有 `assets/css/reading-refresh.css`，按宽高适配画布、缩放、键盘、全屏与弹窗。`useReaderAudio.ts` 统一作品配音/设备朗读、暂停继续和连续翻页清理；`useReadingPosition.ts` 按账号与作品分隔本机记录，串行提交/读取超时及未确认恢复。`BookCanvas.vue` 共用 document-schema 的 RATIO_SIZES，保留作品字体、字重、字距和竖排。
+
+系列/专题页动态读取路由数据，共用 `components/CollectionContent.vue` 的介绍、顺序列表、筛选分页与返回路径。服务端 `latestPublicationsLocked` 为目录/系列/专题选取每作品最新可读快照，专题一次锁内保持元信息与内容一致。`community/reading.go` 处理阅读页码与举报证据规范化；新增 `GET /api/v1/community/reports?publicationId=…` 仅查询本人举报，带登录态的阅读详情附本人待审核留言以核对未确认提交。前端新增 `tests/reader-tests.cjs`，后端 `community/reading_test.go`、`app/reading_test.go`。
+
+博客与活动使用 `assets/css/editorial-refresh.css`，列表页分别以 URL 驱动文章分类/关键词/页码和活动级别/时间筛选；`utils/editorial.ts` 规范化查询和日期，`ContentShare.vue` 管理读取分享开关、设备分享及复制反馈。文章目录从已净化正文标题产生，不添加固定结论。活动详情由 `useActivityParticipation.ts` 分别管理报名、赛事、作品分页、草稿和不确定结果查询，页面不把查询故障当成未报名。
+
+后端 `cms/participation.go` 提供报名规范化、活动完整校验和参赛更新准备；`app/activities.go` 保留名额与账号检查，`app/activity_competition.go` 负责作品快照归属、相同内容重放、原更新时间冲突和排行榜公开范围。审核备注 `ActivitySubmission.reviewNote` 由 `000031_activity_submission_review_note.sql` 添加，Site/Admin 类型同步；校验和并发回归位于 `cms/participation_test.go`、`app/editorial_test.go`、Site `tests/editorial-tests.cjs`。
+
+公共会员页 `pages/membership.vue` 分别读取套餐、FAQ、当前会员、订单和支付配置；`useMembershipPurchase.ts` 负责登录后选择套餐、原请求标识恢复、金额核对、支付/二维码观察和账号切换隔离，沿用已有订单接口与服务端幂等。Site 保留自己的 Cookie 会话与 sessionStorage 购买记录，不复用 Studio 登录存储。
+
+教育公开页 `pages/edu/index.vue`、`edu/courses/index.vue`、`edu/courses/[id].vue` 与 `components/CourseCard.vue` 使用 `academy-refresh.css`。课程列表 URL 参数位于 `utils/course-query.ts`，详情通过 `useCourseStudy.ts` 管理进度读取、课时变更与未知结果查询；咨询表单通过 requestKey 重放同一次提交。`education.PublishedCourse` 统一公共与学生课程摘要/详情课时数、时长与排序；`education.NormalizeConsultation` 校验输入，应用服务在锁内处理重放。迁移 `000032_consultation_request_key.sql` 为咨询记录添加可选请求标识唯一索引。
+
+公共登录、儿童首页、关于、条款/隐私和存证验真页面使用 `assets/css/information-refresh.css`。公共登录在 `pages/login.vue` 中管理三种表单、用途独立验证码计时与未确认结果，返回路径由 `utils/public-navigation.ts` 校验；儿童首页通过 KidsHome 返回的真实基础工具摘要和公开课程展示，不使用普通用户私有工具接口，也不自动修改 kidMode。
+
+`internal/notary/verification.go` 保留既有签名格式，统一验证有效状态、算法、签名、快照哈希与元数据，应用层负责读取快照和作品公开状态。`Verification` 新增 statusValid/snapshotAvailable/metadataMatches/publicationReadable，不改变数据库存储。存证查询和下载使用最新有效签发记录；测试位于 `notary/verification_test.go`、`app/public_remaining_test.go`。公开短信入口只允许 login/reset，监护验证码保留独立授权入口；真实短信未配置环境返回 503/1505，不伪报送达。
+
 ## 3. API 分区
 
 | 前缀 | 用途 | 鉴权 |
@@ -94,7 +266,7 @@ starpage/
 | ROLE-001~008 角色创作 | `studio: /roles`, `/roles/new` | `/api/v1/characters*`, `/api/v1/catalog/character-motion` | `internal/content` + `internal/ai` | `characters`, `character_assets`, `character_versions` | `ai.character`, 角色版本与动作/表情一致性 |
 | CARD-001~011 卡牌工坊 | `studio: /cards/:id`; `admin: /ai` | `/api/v1/cards/*`, `/api/v1/catalog/card-themes`, `/api/admin/v1/card-themes*` | `internal/cards` | `card_themes`, `card_sets`, `cards` | `ai.card` 卡面主图, 主题模板版本管理 |
 | TOOL-001~018 AI 工具 | `studio: /tools/*, /audio, /editor/:workId` | `/api/v1/tools/*`, `/api/v1/jobs/estimate`, `/api/v1/works/{workID}/pages/{pageID}/tts` | `internal/ai` + `internal/media` | `tool_runs`, `generation_jobs`, `assets`, `tool_presets` | `ai.text`, `ai.image`, `ai.video`, `ai.audio`, `ai.voice`, `ai.moderation`；TTS 供应商/本地降级音轨写入媒体资产 |
-| EXPORT-001~012 导出交付 | `studio: /editor/:id/export`, `/works` → 数字存证/实体书; `site: /notary/:certificateNo` | `/api/v1/exports/*`, `/api/v1/works/{workID}/notary*`, `/api/v1/print/*`, `/api/public/v1/notary/*`, `cmd/renderer /render/pdf` | `internal/editor` + `internal/media` + `internal/notary` + `internal/print` + `cmd/renderer` | `export_jobs`, `export_artifacts`, `print_products`, `print_addresses`, `print_orders`, `notary_records` | Chromium PDF（本地 Go PDF 降级）、PNG ZIP/PPTX/骑马钉/剪映草稿、浏览器视频合成、实体书生产/物流 |
+| EXPORT-001~012 导出交付 | `studio: /editor/:id/export`, `/works` → 数字存证/实体书; `site: /notary/:certificateNo` | `/api/v1/exports/*`, `/api/v1/works/{workID}/notary*`, `/api/v1/print/*`, `/api/public/v1/notary/*`, `cmd/renderer /render/document`, `/render/pdf` | `internal/editor` + `internal/media` + `internal/notary` + `internal/print` + `cmd/renderer` | `document_export_requests`, `export_artifacts`, `generated_file_intents`, `print_products`, `print_addresses`, `print_orders`, `notary_records` | 结构化文档 Chromium PDF、PNG ZIP/PPTX/骑马钉/剪映草稿、浏览器视频合成、实体书生产/物流 |
 | COMM-001~020 社区阅读 | `site: /square, /read/:id, /series/:id` | `/api/public/v1/community/*` | `internal/community` | `publications`, `publication_pages`, `likes`, `favorites`, `reports`, `view_events` | `community.counter`, `moderation.publish`; 阅读器本地进度与广场返回状态 |
 | BILL-001~020 商业化 | `site: /membership`, `studio: /billing`, admin `/billing` | `/api/v1/billing/*`, `/api/v1/billing/orders/{orderID}/wechat-native`, `/api/admin/v1/points/reconciliation`, `/api/admin/v1/invites*`, `/api/admin/v1/coupons*`, `/api/admin/v1/channels*`, `/webhooks/payment`, `/webhooks/wechat-pay` | `internal/billing` + `internal/app` + `internal/platform/wechatpay` | `point_accounts`, `point_ledger`, `plans`, `subscriptions`, `entitlements`, `orders`, `payments`, `invoices`, `invites`, `coupons`, `coupon_redemptions`, `channels` | 微信 Native 下单/二维码/证书验签/AES-GCM 回调、`billing.grant`, `billing.expire`, `billing.reconcile`, 优惠券核销、渠道归因/佣金、邀请风控与人工补发 |
 | CMS-001~013 内容运营 | `site: /blog, /activities, /activities/:id, /topics/:id`; `admin: /cms` | `/api/public/v1/cms/*`, `/api/v1/me/activity-signups`, `/api/admin/v1/activities/*`, `/api/admin/v1/activity-signups*`, `/api/admin/v1/activity-submissions*`, `/api/admin/v1/topics*`, `/api/admin/v1/banners*`, `/api/admin/v1/notices*`, `/api/admin/v1/faqs*`, `/api/admin/v1/feedback*` | `internal/cms` + `internal/app` + `internal/admin` | `articles`, `activities`, `activity_signups`, `activity_submissions`, `activity_judge_scores`, `topics`, `banners`, `notices`, `faqs`, `feedbacks` | `cms.publish`, 报名审核, 赛事征稿/评审/排行榜, 人工专题编排, Banner/公告/FAQ 编辑, 反馈附件 ZIP 归档 |
@@ -202,5 +374,6 @@ orgadmin  <- education / billing / content
 | `web/apps/admin` | 平台独立后台与 RBAC 页面 |
 | `web/apps/org-admin` | 机构独立后台与租户页面 |
 
-当前 `internal/<domain>` 子包提供共享领域模型；跨域用例集中在 `internal/app`，
-后续接入 PostgreSQL repository 时再按领域拆分实现，避免在迁移前固化错误依赖。
+当前 `internal/<domain>` 子包负责结构化模型、校验、状态准备、统计计算与领域仓储端口；
+`internal/platform/database` 实现已接入的关系仓储和事务，`internal/app` 协调身份及跨域用例。
+兼容应用快照仍协调多数业务写入，剩余查询和直接命令继续拆分；当前边界见本文件仓储补充与 `BACKEND_REFACTOR.md`。

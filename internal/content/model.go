@@ -69,21 +69,22 @@ type Book struct {
 }
 
 type Character struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Category    string    `json:"category"`
-	Role        string    `json:"role"`
-	Age         string    `json:"age"`
-	Gender      string    `json:"gender"`
-	Appearance  string    `json:"appearance"`
-	Style       string    `json:"style"`
-	Prompt      string    `json:"prompt"`
-	ImageURL    string    `json:"imageUrl"`
-	RefImageURL string    `json:"refImageUrl,omitempty"`
-	Actions     []string  `json:"actions,omitempty"`
-	Expressions []string  `json:"expressions,omitempty"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID              string    `json:"id"`
+	SourceLibraryID string    `json:"sourceLibraryId,omitempty"`
+	Name            string    `json:"name"`
+	Category        string    `json:"category"`
+	Role            string    `json:"role"`
+	Age             string    `json:"age"`
+	Gender          string    `json:"gender"`
+	Appearance      string    `json:"appearance"`
+	Style           string    `json:"style"`
+	Prompt          string    `json:"prompt"`
+	ImageURL        string    `json:"imageUrl"`
+	RefImageURL     string    `json:"refImageUrl,omitempty"`
+	Actions         []string  `json:"actions,omitempty"`
+	Expressions     []string  `json:"expressions,omitempty"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 type Shot struct {
@@ -129,21 +130,22 @@ type CreateWorkInput struct {
 }
 
 type BookPatch struct {
-	Step            *int         `json:"step"`
-	Theme           *string      `json:"theme"`
-	Genre           *string      `json:"genre"`
-	AgeRange        *string      `json:"ageRange"`
-	Language        *string      `json:"language"`
-	Perspective     *string      `json:"perspective"`
-	WordTarget      *int         `json:"wordTarget"`
-	DeepThink       *bool        `json:"deepThink"`
-	WebSearch       *bool        `json:"webSearch"`
-	Personification *bool        `json:"personification"`
-	Story           *string      `json:"story"`
-	Synopsis        *string      `json:"synopsis"`
-	Moral           *string      `json:"moral"`
-	Characters      *[]Character `json:"characters"`
-	Shots           *[]Shot      `json:"shots"`
+	ExpectedUpdatedAt *time.Time   `json:"expectedUpdatedAt,omitempty"`
+	Step              *int         `json:"step"`
+	Theme             *string      `json:"theme"`
+	Genre             *string      `json:"genre"`
+	AgeRange          *string      `json:"ageRange"`
+	Language          *string      `json:"language"`
+	Perspective       *string      `json:"perspective"`
+	WordTarget        *int         `json:"wordTarget"`
+	DeepThink         *bool        `json:"deepThink"`
+	WebSearch         *bool        `json:"webSearch"`
+	Personification   *bool        `json:"personification"`
+	Story             *string      `json:"story"`
+	Synopsis          *string      `json:"synopsis"`
+	Moral             *string      `json:"moral"`
+	Characters        *[]Character `json:"characters"`
+	Shots             *[]Shot      `json:"shots"`
 }
 
 type CreateCharacterInput struct {

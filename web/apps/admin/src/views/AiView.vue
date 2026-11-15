@@ -1,374 +1,72 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
-import { formatApiError } from "@starpage/api-client";
-
-import AdminIcon from "../components/AdminIcon.vue";
-import AdminModal from "../components/AdminModal.vue";
-import { api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { AdminCardTheme, ModelInfo, OfficialPreset, Provider } from "../types";
-
-const session = useAdminSession();
-const toast = useToast();
-const providers = ref<Provider[]>([]);
-const models = ref<ModelInfo[]>([]);
-const loading = ref(true);
-const activeTab = ref<"providers" | "models" | "catalog" | "presets" | "cardThemes">("providers");
-const editOpen = ref(false);
-const editingProvider = ref<Provider | null>(null);
-const form = reactive({ status: "healthy", priority: 1, capacity: 50, resetCircuit: false });
-const modelOpen = ref(false);
-const editingModel = ref<ModelInfo | null>(null);
-const modelForm = reactive({ enabled: true, weight: 100, providerId: "", name: "", capabilities: "", upstreamCostMicros: 0 });
-const saving = ref(false);
-const catalogVoices = ref<Array<{ id: string; name: string; style: string; description: string; premium: boolean; enabled: boolean }>>([]);
-const catalogMusic = ref<Array<{ id: string; title: string; mood: string; copyright: string; premium: boolean; enabled: boolean }>>([]);
-const catalogStyles = ref<Array<{ id: string; name: string; category: string; prompt: string; version: number; enabled: boolean }>>([]);
-const catalogOpen = ref(false);
-const catalogKind = ref<"voice" | "music" | "style">("voice");
-const catalogTarget = ref<Record<string, unknown> | null>(null);
-const catalogForm = reactive({ name: "", description: "", prompt: "", copyright: "", copyrightFileUrl: "", providerId: "", enabled: true, premium: false });
-const officialPresets = ref<OfficialPreset[]>([]);
-const presetOpen = ref(false);
-const editingPreset = ref<OfficialPreset | null>(null);
-const presetForm = reactive({ name: "", prompt: "", description: "", toolKey: "" });
-const cardThemes = ref<AdminCardTheme[]>([]);
-const cardThemeOpen = ref(false);
-const editingCardTheme = ref<AdminCardTheme | null>(null);
-const cardThemeForm = reactive({ name: "", faction: "", description: "", coverUrl: "", color: "#8A5A44", tags: "", prompt: "", enabled: true });
-
-const healthyCount = computed(() => providers.value.filter((provider) => provider.status === "healthy").length);
-const enabledModels = computed(() => models.value.filter((model) => model.enabled).length);
-const capabilities = computed(() => new Set(models.value.flatMap((model) => model.capabilities)));
-
-async function load() {
-  loading.value = true;
-  try {
-    const response = await api.get<{ providers: Provider[]; models: ModelInfo[] }>("/api/admin/v1/ai/providers");
-    providers.value = response.providers;
-    models.value = response.models;
-    const catalog = await api.get<{
-      voices: typeof catalogVoices.value;
-      music: typeof catalogMusic.value;
-      styles: typeof catalogStyles.value;
-    }>("/api/admin/v1/ai/catalog");
-    catalogVoices.value = catalog.voices;
-    catalogMusic.value = catalog.music;
-    catalogStyles.value = catalog.styles;
-    officialPresets.value = await api.get<OfficialPreset[]>("/api/admin/v1/ai/presets");
-    cardThemes.value = await api.get<AdminCardTheme[]>("/api/admin/v1/card-themes");
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
+import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
+import {onBeforeRouteLeave} from 'vue-router';
+import {ApiError,formatApiError} from '@starpage/api-client';
+import AdminModal from '../components/AdminModal.vue';
+import {api} from '../lib/api';
+import {useAdminSession} from '../stores/session';
+import './ai/operations.css';
+type Tab='providers'|'models'|'catalog'|'presets'|'cardThemes';
+type Kind='provider'|'model'|'voice'|'music'|'style'|'preset'|'theme';
+type Data=Record<string,unknown>;
+type Row={id:string;name:string;kind:Kind;data:Data};
+type Field={key:string;label:string;type?:'number'|'textarea'|'bool'|'provider'|'status';max?:number;min?:number;required?:boolean};
+const session=useAdminSession();
+const tabs=[{key:'providers' as Tab,label:'供应商与渠道'},{key:'models' as Tab,label:'模型映射'},{key:'catalog' as Tab,label:'音色 · 音乐 · 风格'},{key:'presets' as Tab,label:'提示词模板'},{key:'cardThemes' as Tab,label:'卡牌主题'}];
+const active=ref<Tab>('providers'),query=ref(''),stateFilter=ref('all'),page=ref(1),message=ref('');
+const rows=reactive<Record<Tab,Row[]>>({providers:[],models:[],catalog:[],presets:[],cardThemes:[]});
+const loading=reactive<Record<Tab,boolean>>({providers:false,models:false,catalog:false,presets:false,cardThemes:false}),loaded=reactive<Record<Tab,boolean>>({providers:false,models:false,catalog:false,presets:false,cardThemes:false}),errors=reactive<Record<Tab,string>>({providers:'',models:'',catalog:'',presets:'',cardThemes:''});
+const modalOpen=ref(false),discardOpen=ref(false),mode=ref<'edit'|'create'|'delete'|'detail'>('edit'),target=ref<Row|null>(null),kind=ref<Kind>('provider'),source=ref<Tab>('providers');
+const form=reactive<Record<string, any>>({}),original=ref(''),confirmed=ref(false),saving=ref(false),checking=ref(false),needsCheck=ref(false),checked=ref(false),actionError=ref(''),inspected=ref<Row[]>([]);
+let disposed=false;const versions={providers:0,models:0,catalog:0,presets:0,cardThemes:0};
+const fieldSets:Record<Kind,Field[]>={
+ provider:[{key:'status',label:'路由状态',type:'status'},{key:'priority',label:'优先级',type:'number',min:1,max:1000},{key:'capacity',label:'配置容量',type:'number',min:1,max:100000},{key:'resetCircuit',label:'明确重置熔断状态',type:'bool'}],
+ model:[{key:'name',label:'模型名称',required:true,max:40},{key:'providerId',label:'所属供应商',type:'provider'},{key:'capabilities',label:'能力，用逗号分隔',required:true,max:250},{key:'weight',label:'路由权重',type:'number',min:0,max:1000},{key:'upstreamCostYuan',label:'单次上游成本（元，最多 6 位小数）',required:true},{key:'enabled',label:'启用模型',type:'bool'}],
+ voice:[{key:'name',label:'音色名称',required:true,max:40},{key:'description',label:'音色描述',type:'textarea',max:200},{key:'style',label:'音色风格',max:40},{key:'providerVoiceId',label:'供应商音色 ID',max:80},{key:'copyrightFileUrl',label:'版权凭证地址',max:300},{key:'premium',label:'会员专属',type:'bool'},{key:'enabled',label:'启用音色',type:'bool'}],
+ music:[{key:'title',label:'音乐名称',required:true,max:60},{key:'mood',label:'情绪',max:40},{key:'copyright',label:'版权状态说明',max:80},{key:'providerTrackId',label:'供应商曲目 ID',max:80},{key:'copyrightFileUrl',label:'版权凭证地址',max:300},{key:'premium',label:'会员专属',type:'bool'},{key:'enabled',label:'启用音乐',type:'bool'}],
+ style:[{key:'name',label:'风格名称',required:true,max:40},{key:'prompt',label:'风格提示词',required:true,type:'textarea',max:500},{key:'tags',label:'标签，用逗号分隔',max:250},{key:'enabled',label:'启用风格',type:'bool'}],
+ preset:[{key:'name',label:'模板名称',required:true,max:40},{key:'description',label:'模板说明',type:'textarea',max:120},{key:'toolKey',label:'关联工具键，留空用于全部工具',max:80},{key:'prompt',label:'提示词',required:true,type:'textarea',max:2000}],
+ theme:[{key:'name',label:'主题名称',required:true,max:40},{key:'faction',label:'阵营',max:30},{key:'description',label:'主题说明',type:'textarea',max:300},{key:'coverUrl',label:'封面地址，留空生成预览',max:300},{key:'color',label:'主题颜色（#RRGGBB）',required:true,max:7},{key:'tags',label:'标签，用逗号分隔',max:250},{key:'prompt',label:'主视觉提示词',required:true,type:'textarea',max:500},{key:'enabled',label:'启用主题',type:'bool'}],
+};
+const fields=computed(()=>fieldSets[kind.value]);
+const filtered=computed(()=>rows[active.value].filter(row=>`${row.name} ${row.id} ${String(row.data.prompt||'')} ${String(row.data.capabilities||'')}`.toLowerCase().includes(query.value.toLowerCase().trim())&&(stateFilter.value==='all'||enabled(row)===(stateFilter.value==='enabled'))));
+const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/20))),visible=computed(()=>filtered.value.slice((page.value-1)*20,page.value*20));
+const dirty=computed(()=>['edit','create'].includes(mode.value)&&JSON.stringify(form)!==original.value);
+const modalTitle=computed(()=>`${mode.value==='create'?'新增':mode.value==='delete'?'删除':mode.value==='detail'?'查看':'配置'}${kindLabel(kind.value)}`);
+function kindLabel(value:Kind){return {provider:'供应商',model:'模型',voice:'音色',music:'音乐',style:'风格',preset:'提示词模板',theme:'卡牌主题'}[value];}
+function enabled(row:Row){return row.kind==='provider'?['healthy','degraded'].includes(String(row.data.status)):row.data.enabled!==false;}
+function statusLabel(value:unknown){return ({healthy:'可用',degraded:'降级',down:'不可用',disabled:'停用',closed:'未熔断',open:'熔断中',half_open:'等待探测'} as Record<string,string>)[String(value)]||String(value||'未记录');}
+function date(value:unknown){return typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'—';}
+function normalize(values:Data[],rowKind:Kind):Row[]{return values.map(data=>({id:String(data.id),name:String(data.name||data.title||data.id),kind:rowKind,data}));}
+async function fetchRows(tab:Tab){if(tab==='providers'||tab==='models'){const data=await api.get<{providers:Data[];models:Data[]}>('/api/admin/v1/ai/providers');return {providers:normalize(data.providers,'provider'),models:normalize(data.models,'model')};}if(tab==='catalog'){const data=await api.get<{voices:Data[];music:Data[];styles:Data[]}>('/api/admin/v1/ai/catalog');return {catalog:[...normalize(data.voices,'voice'),...normalize(data.music,'music'),...normalize(data.styles,'style')]};}if(tab==='presets')return {presets:normalize(await api.get<Data[]>('/api/admin/v1/ai/presets'),'preset')};return {cardThemes:normalize(await api.get<Data[]>('/api/admin/v1/card-themes'),'theme')};}
+function group(tab:Tab):Tab{return tab==='models'?'providers':tab;}
+async function load(tab=active.value){if(saving.value)return;const key=group(tab),version=++versions[key];loading[tab]=true;errors[tab]='';try{const data=await fetchRows(tab);if(disposed||version!==versions[key])return;for(const [key,value]of Object.entries(data)){rows[key as Tab]=value;loaded[key as Tab]=true;}page.value=Math.min(page.value,pages.value);}catch(failure){if(!disposed&&version===versions[key])errors[tab]=formatApiError(failure);}finally{loading[tab]=false;}}
+function open(rowKind:Kind,row?:Row,nextMode:'edit'|'create'|'delete'|'detail'='edit'){if(saving.value||checking.value)return;if(needsCheck.value){modalOpen.value=true;return;}if(nextMode!=='detail'&&!session.can('ai.write'))return;kind.value=rowKind;target.value=row?{...row,data:{...row.data}}:null;mode.value=nextMode;source.value=active.value;for(const key of Object.keys(form))delete form[key];const data=row?.data||{};for(const field of fieldSets[rowKind])form[field.key]=data[field.key]??(field.type==='bool'?true:field.type==='number'?field.min||0:'');if(rowKind==='provider')form.resetCircuit=false;if(rowKind==='model'){form.capabilities=(data.capabilities as string[]||[]).join(', ');form.upstreamCostYuan=(Number(data.upstreamCostMicros||0)/1000000).toFixed(6);}if(rowKind==='music')form.copyright=data.copyrightStatus||'';if(rowKind==='style'||rowKind==='theme')form.tags=(data.tags as string[]||[]).join('、');if(rowKind==='theme')form.color=data.color||'#8A5A44';original.value=JSON.stringify(form);confirmed.value=false;checked.value=false;inspected.value=[];actionError.value='';modalOpen.value=true;}
+function close(){if(saving.value||checking.value)return;if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
+function discard(){discardOpen.value=false;modalOpen.value=false;original.value=JSON.stringify(form);}
+function payload():Data{const body:Data={...form};for(const [key,value]of Object.entries(body))if(typeof value==='string')body[key]=value.trim();if(kind.value==='model'){body.capabilities=String(body.capabilities).split(/[,，\s]+/).filter(Boolean);body.upstreamCostMicros=Math.round(Number(body.upstreamCostYuan)*1000000);delete body.upstreamCostYuan;}if(kind.value==='style'||kind.value==='theme')body.tags=String(body.tags||'').split(/[、,，]/).map(value=>value.trim()).filter(Boolean);return body;}
+function pathFor(){const id=encodeURIComponent(target.value?.id||'');return kind.value==='provider'?`/api/admin/v1/ai/providers/${id}`:kind.value==='model'?`/api/admin/v1/ai/models/${id}`:kind.value==='preset'?`/api/admin/v1/ai/presets${id?'/'+id:''}`:kind.value==='theme'?`/api/admin/v1/card-themes${id?'/'+id:''}`:`/api/admin/v1/ai/catalog/${kind.value==='voice'?'voices':kind.value==='music'?'music':'styles'}/${id}`;}
+function validate(){if(!confirmed.value)return '请核对配置内容并勾选确认。';if(mode.value==='delete')return '';for(const field of fields.value){const value=form[field.key];if(field.type==='number'){if(!Number.isInteger(value)||Number(value)<(field.min??0)||Number(value)>(field.max??Infinity))return `${field.label}必须是允许范围内的整数。`;}else if(field.type!=='bool'){const text=String(value??'').trim();if(field.required&&!text||field.max&&[...text].length>field.max)return `${field.label}为空或超过允许长度。`;if(['copyrightFileUrl','coverUrl'].includes(field.key)&&text){try{const parsed=new URL(text);if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)return '资源地址需为无嵌入凭据的 HTTP(S) 地址。';}catch{return '资源地址格式无效。';}}}}if(kind.value==='model'&&(!/^\d+(\.\d{1,6})?$/.test(String(form.upstreamCostYuan))||Number(form.upstreamCostYuan)>100))return '上游成本需为 0–100 元，最多 6 位小数。';if(kind.value==='theme'&&!/^#[0-9a-fA-F]{6}$/.test(String(form.color)))return '颜色需为 #RRGGBB 格式。';return '';}
+async function save(){
+  if(saving.value||checking.value||needsCheck.value||!session.can('ai.write')||mode.value==='detail')return;
+  actionError.value=validate();if(actionError.value)return;
+  const body=payload(),path=pathFor(),operation=mode.value,tab=source.value;
+  saving.value=true;versions[group(tab)]++;loading[tab]=false;
+  try{
+    if(operation==='delete')await api.delete(path);else if(operation==='create')await api.post(path,body);else await api.patch(path,body);
+    if(disposed)return;
+    modalOpen.value=false;original.value=JSON.stringify(form);message.value=`${kindLabel(kind.value)}${operation==='delete'?'已删除':'配置已保存'}。`;
+  }catch(failure){
+    if(disposed)return;
+    needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500;
+    actionError.value=needsCheck.value?'结果尚未确认，请重新读取配置核对，禁止直接重复提交。':formatApiError(failure);
+  }finally{saving.value=false;}
+  if(!disposed&&!needsCheck.value&&!actionError.value)await load(tab);
 }
-
-function edit(provider: Provider) {
-  editingProvider.value = provider;
-  form.status = provider.status;
-  form.priority = provider.priority;
-  form.capacity = provider.capacity;
-  form.resetCircuit = provider.circuitState === "open" || provider.circuitState === "half_open";
-  editOpen.value = true;
-}
-
-async function save() {
-  if (!editingProvider.value) return;
-  saving.value = true;
-  try {
-    await api.patch(`/api/admin/v1/ai/providers/${editingProvider.value.id}`, form);
-    toast.success("供应商配置已更新");
-    editOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function editModel(model: ModelInfo) {
-  editingModel.value = model;
-  modelForm.enabled = model.enabled;
-  modelForm.weight = model.weight;
-  modelForm.providerId = model.providerId;
-  modelForm.name = model.name;
-  modelForm.capabilities = model.capabilities.join(", ");
-  modelForm.upstreamCostMicros = model.upstreamCostMicros;
-  modelOpen.value = true;
-}
-
-function updateUpstreamCost(event: Event) {
-  const value = Number((event.target as HTMLInputElement).value || 0);
-  modelForm.upstreamCostMicros = Math.round(value * 1_000_000);
-}
-
-async function saveModel() {
-  if (!editingModel.value) return;
-  const capabilities = modelForm.capabilities.split(/[,，\s]+/).map((item) => item.trim()).filter(Boolean);
-  if (!capabilities.length) {
-    toast.error("请至少填写一项能力");
-    return;
-  }
-  saving.value = true;
-  try {
-    await api.patch(`/api/admin/v1/ai/models/${editingModel.value.id}`, {
-      enabled: modelForm.enabled,
-      weight: modelForm.weight,
-      providerId: modelForm.providerId,
-      name: modelForm.name,
-      capabilities,
-      upstreamCostMicros: modelForm.upstreamCostMicros,
-    });
-    toast.success("模型映射已更新，新任务将按新权重路由");
-    modelOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function statusLabel(value: string) {
-  return { healthy: "正常", degraded: "降级", down: "不可用", disabled: "已停用" }[value] || value;
-}
-
-function circuitLabel(value?: string) {
-  return { closed: "熔断已关闭", open: "熔断中", half_open: "半开探测" }[value || "closed"] || "熔断已关闭";
-}
-
-function circuitTime(value?: string) {
-  if (!value) return "";
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function openCatalog(kind: "voice" | "music" | "style", item: Record<string, unknown>) {
-  catalogKind.value = kind;
-  catalogTarget.value = item;
-  catalogForm.name = String(item.name || item.title || "");
-  catalogForm.description = String(item.description || item.mood || "");
-  catalogForm.prompt = String(item.prompt || "");
-  catalogForm.copyright = String(item.copyright || "");
-  catalogForm.copyrightFileUrl = String(item.copyrightFileUrl || "");
-  catalogForm.providerId = String(item.providerVoiceId || item.providerTrackId || "");
-  catalogForm.enabled = Boolean(item.enabled);
-  catalogForm.premium = Boolean(item.premium);
-  catalogOpen.value = true;
-}
-
-async function saveCatalog() {
-  if (!catalogTarget.value) return;
-  saving.value = true;
-  try {
-    if (catalogKind.value === "voice") {
-      await api.patch(`/api/admin/v1/ai/catalog/voices/${String(catalogTarget.value.id)}`, {
-        name: catalogForm.name,
-        description: catalogForm.description,
-        copyrightFileUrl: catalogForm.copyrightFileUrl,
-        providerVoiceId: catalogForm.providerId,
-        premium: catalogForm.premium,
-        enabled: catalogForm.enabled,
-      });
-    } else if (catalogKind.value === "music") {
-      await api.patch(`/api/admin/v1/ai/catalog/music/${String(catalogTarget.value.id)}`, {
-        title: catalogForm.name,
-        mood: catalogForm.description,
-        copyright: catalogForm.copyright,
-        copyrightFileUrl: catalogForm.copyrightFileUrl,
-        providerTrackId: catalogForm.providerId,
-        premium: catalogForm.premium,
-        enabled: catalogForm.enabled,
-      });
-    } else {
-      await api.patch(`/api/admin/v1/ai/catalog/styles/${String(catalogTarget.value.id)}`, {
-        name: catalogForm.name,
-        prompt: catalogForm.prompt,
-        enabled: catalogForm.enabled,
-      });
-    }
-    toast.success("目录配置已更新");
-    catalogOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-function openPreset(preset?: OfficialPreset) {
-  editingPreset.value = preset || null;
-  Object.assign(presetForm, preset ? {
-    name: preset.name, prompt: preset.prompt, description: preset.description, toolKey: preset.toolKey || "",
-  } : { name: "", prompt: "", description: "", toolKey: "" });
-  presetOpen.value = true;
-}
-
-async function savePreset() {
-  if (!presetForm.name.trim() || !presetForm.prompt.trim()) {
-    toast.error("请填写模板名称和提示词");
-    return;
-  }
-  saving.value = true;
-  try {
-    const body = { ...presetForm, official: true };
-    if (editingPreset.value) await api.patch(`/api/admin/v1/ai/presets/${editingPreset.value.id}`, body);
-    else await api.post("/api/admin/v1/ai/presets", body);
-    toast.success("官方提示词模板已保存");
-    presetOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function deletePreset(preset: OfficialPreset) {
-  if (!window.confirm(`删除官方模板「${preset.name}」？用户已保存的个人预设不会受影响。`)) return;
-  try {
-    await api.delete(`/api/admin/v1/ai/presets/${preset.id}`);
-    toast.success("官方模板已删除");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function openCardTheme(theme?: AdminCardTheme) {
-  editingCardTheme.value = theme || null;
-  Object.assign(cardThemeForm, theme ? {
-    name: theme.name, faction: theme.faction, description: theme.description, coverUrl: theme.coverUrl,
-    color: theme.color, tags: theme.tags.join("、"), prompt: theme.prompt, enabled: theme.enabled,
-  } : {
-    name: "", faction: "", description: "", coverUrl: "", color: "#8A5A44", tags: "", prompt: "", enabled: true,
-  });
-  cardThemeOpen.value = true;
-}
-
-async function saveCardTheme() {
-  if (!cardThemeForm.name.trim() || !cardThemeForm.prompt.trim()) {
-    toast.error("请填写主题名称和主视觉提示词");
-    return;
-  }
-  saving.value = true;
-  try {
-    const body = {
-      ...cardThemeForm,
-      tags: cardThemeForm.tags.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-    };
-    if (editingCardTheme.value) await api.patch(`/api/admin/v1/card-themes/${editingCardTheme.value.id}`, body);
-    else await api.post("/api/admin/v1/card-themes", body);
-    toast.success("卡牌主题已保存");
-    cardThemeOpen.value = false;
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function deleteCardTheme(theme: AdminCardTheme) {
-  if (!window.confirm(`删除卡牌主题「${theme.name}」？仍被套组使用时会被拒绝。`)) return;
-  try {
-    await api.delete(`/api/admin/v1/card-themes/${theme.id}`);
-    toast.success("卡牌主题已删除");
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function date(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-onMounted(load);
+async function inspect(){if(saving.value||checking.value)return;checking.value=true;checked.value=false;try{const data=await fetchRows(source.value);if(disposed)return;const values=data[source.value as keyof typeof data] as Row[]||[];inspected.value=values.filter(row=>target.value?row.id===target.value.id:row.name===String(form.name||form.title).trim());checked.value=true;for(const [tab,value]of Object.entries(data)){rows[tab as Tab]=value;loaded[tab as Tab]=true;}}catch(failure){if(!disposed)actionError.value=`查询失败：${formatApiError(failure)}`;}finally{checking.value=false;}}
+function accept(){if(!checked.value||checking.value)return;needsCheck.value=false;modalOpen.value=false;original.value=JSON.stringify(form);message.value='已读取最新配置，请核对后重新打开需要的操作。';}
+watch(active,()=>{page.value=1;query.value='';void load();});watch([query,stateFilter],()=>page.value=1);watch(()=>JSON.stringify(form),()=>confirmed.value=false,{flush:'sync'});
+onMounted(()=>void load());onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value&&!needsCheck.value&&!(modalOpen.value&&dirty.value));onBeforeUnmount(()=>{disposed=true;for(const key of Object.keys(versions))versions[key as Tab]++;});
 </script>
-
-<template>
-  <div class="admin-ai-view">
-    <div class="admin-page-head"><div><p class="admin-eyebrow">MODEL OPERATIONS</p><h2>AI 与模型</h2><p>统一查看供应商健康度、模型能力、渠道优先级和密钥配置状态。密钥只保存在服务端。</p></div><div class="admin-head-actions"><span class="admin-env"><i /> {{ healthyCount }} / {{ providers.length }} 供应商正常</span><button class="admin-secondary" @click="load"><AdminIcon name="refresh" :size="15" /> 健康检查</button></div></div>
-    <div class="ai-stat-grid"><article><span class="ai-stat-icon"><AdminIcon name="ai" :size="20" /></span><div><strong>{{ providers.length }}</strong><small>AI 供应商</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="chart" :size="20" /></span><div><strong>{{ enabledModels }}</strong><small>启用模型</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="shield" :size="20" /></span><div><strong>{{ capabilities.size }}</strong><small>能力类型</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="jobs" :size="20" /></span><div><strong>{{ providers.reduce((sum, provider) => sum + provider.capacity, 0) }}</strong><small>总并发容量</small></div></article></div>
-    <div class="admin-main-tabs"><button :class="{ active: activeTab === 'providers' }" @click="activeTab = 'providers'">供应商与渠道</button><button :class="{ active: activeTab === 'models' }" @click="activeTab = 'models'">模型映射</button><button :class="{ active: activeTab === 'catalog' }" @click="activeTab = 'catalog'">音色 · 音乐 · 风格</button><button :class="{ active: activeTab === 'presets' }" @click="activeTab = 'presets'">提示词模板</button><button :class="{ active: activeTab === 'cardThemes' }" @click="activeTab = 'cardThemes'">卡牌主题</button></div>
-
-    <div v-if="loading" class="ai-provider-grid"><div v-for="i in 4" :key="i" class="admin-panel skeleton-card"><div class="skeleton" /></div></div>
-    <div v-else-if="activeTab === 'providers'" class="ai-provider-grid">
-      <article v-for="provider in providers" :key="provider.id" class="ai-provider-card">
-        <div class="ai-provider-head"><span class="provider-glyph">{{ provider.kind.slice(0, 1).toUpperCase() }}</span><div><h3>{{ provider.name }}</h3><p>{{ provider.id }}</p></div><span class="admin-status" :class="provider.status">{{ statusLabel(provider.status) }}</span></div>
-        <div class="provider-health"><span><i :class="provider.status" /> 最近检查 {{ date(provider.lastCheckedAt) }}</span><span>{{ provider.keyConfigured ? "密钥已配置" : "未配置密钥" }}</span></div>
-        <div v-if="provider.circuitState || provider.circuitFailures" class="provider-circuit" :class="{ open: provider.circuitState === 'open', half: provider.circuitState === 'half_open' }"><AdminIcon name="shield" :size="13" /><span>{{ circuitLabel(provider.circuitState) }}</span><small v-if="provider.circuitFailures">{{ provider.circuitFailures }} 次连续失败</small><small v-if="provider.circuitState === 'open' && provider.circuitRetryAt">将于 {{ circuitTime(provider.circuitRetryAt) }} 恢复探测</small><small v-else-if="provider.circuitState === 'closed' && provider.circuitFailures === 0">连续失败已清零</small></div>
-        <div class="provider-metrics"><div><span>优先级</span><strong>P{{ provider.priority }}</strong></div><div><span>容量</span><strong>{{ provider.capacity }}</strong></div><div><span>模型</span><strong>{{ provider.models.length }}</strong></div></div>
-        <div class="provider-models"><span v-for="model in provider.models" :key="model">{{ model }}</span></div>
-        <div class="provider-foot"><code>{{ provider.baseUrl }}</code><button v-if="session.can('ai.write')" class="admin-secondary small" @click="edit(provider)">配置</button></div>
-      </article>
-    </div>
-    <section v-else-if="activeTab === 'models'" class="admin-panel"><div class="admin-panel-head"><div><p class="admin-eyebrow">MODEL REGISTRY</p><h3>模型映射</h3></div><span class="admin-security-note">密钥不会在此展示</span></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>模型</th><th>供应商</th><th>能力</th><th>权重</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="model in models" :key="model.id"><td><div class="table-stack"><strong>{{ model.name }}</strong><small>{{ model.id }}</small></div></td><td>{{ model.providerId }}</td><td><div class="tag-row"><span v-for="capability in model.capabilities" :key="capability">{{ capability }}</span></div></td><td>{{ model.weight }}</td><td><span class="admin-status" :class="model.enabled ? 'approved' : 'disabled'">{{ model.enabled ? "启用" : "停用" }}</span></td><td><button v-if="session.can('ai.write')" class="admin-text-btn" @click="editModel(model)">配置</button></td></tr></tbody></table></div></section>
-
-    <section v-else-if="activeTab === 'catalog'" class="catalog-admin-grid">
-      <article class="admin-panel"><div class="admin-panel-head"><div><p class="admin-eyebrow">VOICE CATALOG</p><h3>音色</h3></div><span class="admin-result-count">{{ catalogVoices.filter((item) => item.enabled).length }} / {{ catalogVoices.length }} 启用</span></div><div class="catalog-admin-list"><div v-for="voice in catalogVoices" :key="voice.id"><span><strong>{{ voice.name }}</strong><small>{{ voice.style }} · {{ voice.premium ? "会员" : "通用" }}</small></span><span class="admin-status" :class="voice.enabled ? 'approved' : 'disabled'">{{ voice.enabled ? "启用" : "停用" }}</span><button v-if="session.can('ai.write')" class="admin-text-btn" @click="openCatalog('voice', voice)">编辑</button></div></div></article>
-      <article class="admin-panel"><div class="admin-panel-head"><div><p class="admin-eyebrow">MUSIC LIBRARY</p><h3>背景音乐</h3></div><span class="admin-result-count">{{ catalogMusic.filter((item) => item.enabled).length }} / {{ catalogMusic.length }} 启用</span></div><div class="catalog-admin-list"><div v-for="track in catalogMusic" :key="track.id"><span><strong>{{ track.title }}</strong><small>{{ track.mood }} · {{ track.copyright }}</small></span><span class="admin-status" :class="track.enabled ? 'approved' : 'disabled'">{{ track.enabled ? "启用" : "停用" }}</span><button v-if="session.can('ai.write')" class="admin-text-btn" @click="openCatalog('music', track)">编辑</button></div></div></article>
-      <article class="admin-panel catalog-styles-panel"><div class="admin-panel-head"><div><p class="admin-eyebrow">STYLE PROMPTS</p><h3>风格与提示词</h3></div><span class="admin-result-count">{{ catalogStyles.filter((item) => item.enabled).length }} / {{ catalogStyles.length }} 启用</span></div><div class="catalog-admin-list"><div v-for="style in catalogStyles" :key="style.id"><span><strong>{{ style.name }} <i class="catalog-version">v{{ style.version }}</i></strong><small>{{ style.category }} · {{ style.prompt.slice(0, 40) }}</small></span><span class="admin-status" :class="style.enabled ? 'approved' : 'disabled'">{{ style.enabled ? "启用" : "停用" }}</span><button v-if="session.can('ai.write')" class="admin-text-btn" @click="openCatalog('style', style)">编辑</button></div></div></article>
-    </section>
-
-    <section v-else-if="activeTab === 'presets'" class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">OFFICIAL PROMPT LIBRARY</p><h3>官方提示词模板</h3><p>模板会出现在所有用户对应的 AI 工具预设条中；留空工具键时对所有工具可见。</p></div><button v-if="session.can('ai.write')" class="admin-primary" @click="openPreset()"><AdminIcon name="plus" :size="14" /> 新建模板</button></div>
-      <div v-if="loading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else-if="officialPresets.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>模板</th><th>适用工具</th><th>提示词</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="preset in officialPresets" :key="preset.id"><td><div class="table-stack"><strong>{{ preset.name }}</strong><small>{{ preset.description }}</small></div></td><td><span class="role-badge">{{ preset.toolKey || "全部工具" }}</span></td><td><div class="prompt-table-cell">{{ preset.prompt }}</div></td><td>{{ date(preset.createdAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('ai.write')" class="admin-text-btn" @click="openPreset(preset)">编辑</button><button v-if="session.can('ai.write')" class="admin-text-btn danger" @click="deletePreset(preset)">删除</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="ai" :size="26" /><strong>还没有官方模板</strong><p>新建模板后，创作者可以在 AI 工具中一键套用。</p></div>
-    </section>
-
-    <section v-else class="admin-panel">
-      <div class="admin-panel-head"><div><p class="admin-eyebrow">CARD THEME LIBRARY</p><h3>卡牌主题模板</h3><p>管理卡组主题、阵营、标签与主视觉提示词；停用主题会从创作者卡牌工坊隐藏。</p></div><button v-if="session.can('ai.write')" class="admin-primary" @click="openCardTheme()"><AdminIcon name="plus" :size="14" /> 新建主题</button></div>
-      <div v-if="loading" class="admin-table-loading"><div v-for="i in 4" :key="i" class="skeleton" /></div>
-      <div v-else-if="cardThemes.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>主题</th><th>阵营</th><th>标签</th><th>版本</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="theme in cardThemes" :key="theme.id"><td><div class="table-article"><img :src="theme.coverUrl" :alt="theme.name" /><div><strong>{{ theme.name }}</strong><small>{{ theme.description }}</small></div></div></td><td>{{ theme.faction }}</td><td><div class="tag-row"><span v-for="tag in theme.tags" :key="tag">{{ tag }}</span></div></td><td>v{{ theme.version }}</td><td><span class="admin-status" :class="theme.enabled ? 'approved' : 'disabled'">{{ theme.enabled ? "启用" : "停用" }}</span></td><td>{{ date(theme.updatedAt) }}</td><td><div class="moderation-actions"><button v-if="session.can('ai.write')" class="admin-text-btn" @click="openCardTheme(theme)">编辑</button><button v-if="session.can('ai.write')" class="admin-text-btn danger" @click="deleteCardTheme(theme)">删除</button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="ai" :size="26" /><strong>还没有卡牌主题</strong><p>新建主题后即可在卡牌工坊创建套组。</p></div>
-    </section>
-
-    <AdminModal :open="editOpen" :title="editingProvider ? `配置 ${editingProvider.name}` : '供应商配置'" subtitle="PROVIDER SETTINGS" width="540px" @close="editOpen = false">
-      <div class="admin-form-grid"><label class="admin-field"><span>健康状态</span><select v-model="form.status"><option value="healthy">正常</option><option value="degraded">降级</option><option value="down">不可用</option><option value="disabled">停用</option></select></label><label class="admin-field"><span>优先级</span><input v-model.number="form.priority" type="number" min="1" /></label><label class="admin-field"><span>容量</span><input v-model.number="form.capacity" type="number" min="1" /></label><div v-if="editingProvider?.circuitState === 'open' || editingProvider?.circuitState === 'half_open'" class="admin-field full"><span>自动熔断恢复</span><div class="admin-toggle-row compact"><span><strong>立即关闭熔断并清零失败次数</strong><small>仅在后端确认供应商已恢复时使用</small></span><label class="admin-switch"><input v-model="form.resetCircuit" type="checkbox" /><i /></label></div></div></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>密钥仅能通过服务端环境或密钥管理服务注入，后台不会读取或显示明文。</span></div>
-      <template #footer><button class="admin-secondary" @click="editOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="save">{{ saving ? "保存中…" : "保存配置" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="modelOpen" :title="editingModel ? `配置 ${editingModel.name}` : '模型映射'" subtitle="MODEL ROUTING" width="560px" @close="modelOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>模型名称</span><input v-model="modelForm.name" maxlength="40" /></label><label class="admin-field"><span>供应商</span><select v-model="modelForm.providerId"><option v-for="provider in providers" :key="provider.id" :value="provider.id">{{ provider.name }}</option></select></label><label class="admin-field"><span>路由权重</span><input v-model.number="modelForm.weight" type="number" min="0" max="1000" /></label><label class="admin-field"><span>单次上游成本（元）</span><input :value="modelForm.upstreamCostMicros / 1000000" type="number" min="0" max="100" step="0.01" @input="updateUpstreamCost" /><small class="admin-field-hint">用于任务上游成本与毛利报表，不包含零售积分收入。</small></label><label class="admin-field full"><span>能力（逗号分隔）</span><input v-model="modelForm.capabilities" placeholder="story, storyboard" /></label></div>
-      <div class="admin-toggle-row"><span><strong>启用模型</strong><small>停用前必须已有其他模型覆盖相同能力</small></span><label class="admin-switch"><input v-model="modelForm.enabled" type="checkbox" /><i /></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>只有健康且容量大于 0 的供应商会参与路由；权重越高越优先。</span></div>
-      <template #footer><button class="admin-secondary" @click="modelOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveModel">{{ saving ? "保存中…" : "保存模型" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="catalogOpen" :title="catalogKind === 'voice' ? '音色配置' : catalogKind === 'music' ? '音乐版权配置' : '风格提示词'" subtitle="CREATIVE CATALOG" width="560px" @close="catalogOpen = false">
-      <div class="admin-form-grid">
-        <label class="admin-field full"><span>{{ catalogKind === "music" ? "曲目标题" : "名称" }}</span><input v-model="catalogForm.name" maxlength="60" /></label>
-        <label v-if="catalogKind === 'voice'" class="admin-field full"><span>描述</span><textarea v-model="catalogForm.description" rows="3" /></label>
-        <label v-if="catalogKind === 'music'" class="admin-field full"><span>情绪 / 场景</span><input v-model="catalogForm.description" maxlength="40" /></label>
-        <label v-if="catalogKind === 'music'" class="admin-field full"><span>版权状态</span><input v-model="catalogForm.copyright" maxlength="80" placeholder="例如：星页原创授权" /></label>
-        <label v-if="catalogKind !== 'style'" class="admin-field"><span>版权文件地址</span><input v-model="catalogForm.copyrightFileUrl" maxlength="300" placeholder="授权书、合同或版权凭证地址" /></label>
-        <label v-if="catalogKind !== 'style'" class="admin-field"><span>供应商映射 ID</span><input v-model="catalogForm.providerId" maxlength="80" :placeholder="catalogKind === 'voice' ? '例如 aliyun_voice_xxx' : '例如 music_track_xxx'" /></label>
-        <label v-if="catalogKind === 'style'" class="admin-field full"><span>提示词</span><textarea v-model="catalogForm.prompt" rows="5" maxlength="500" /></label>
-      </div>
-      <div v-if="catalogKind !== 'style'" class="admin-toggle-row"><span><strong>会员专属</strong><small>仅会员可选择</small></span><label class="admin-switch"><input v-model="catalogForm.premium" type="checkbox" /><i /></label></div>
-      <div class="admin-toggle-row"><span><strong>启用</strong><small>停用后不再出现在编辑器与公开目录</small></span><label class="admin-switch"><input v-model="catalogForm.enabled" type="checkbox" /><i /></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>风格提示词变更会自动递增版本并生成新预览；配置会持久化并在服务重启后保留。</span></div>
-      <template #footer><button class="admin-secondary" @click="catalogOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveCatalog">{{ saving ? "保存中…" : "保存配置" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="presetOpen" :title="editingPreset ? '编辑官方模板' : '新建官方模板'" subtitle="OFFICIAL PROMPT PRESET" width="640px" @close="presetOpen = false">
-      <div class="admin-form-grid"><label class="admin-field full"><span>模板名称</span><input v-model="presetForm.name" maxlength="40" /></label><label class="admin-field full"><span>关联工具 Key</span><input v-model="presetForm.toolKey" placeholder="留空表示全部工具，例如 text-to-image" /><small class="admin-field-hint">关联工具必须存在且已启用。</small></label><label class="admin-field full"><span>提示词</span><textarea v-model="presetForm.prompt" rows="7" maxlength="2000" /></label><label class="admin-field full"><span>模板说明</span><input v-model="presetForm.description" maxlength="120" /></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>官方模板对所有用户可见；修改不会覆盖用户已经保存的个人预设。</span></div>
-      <template #footer><button class="admin-secondary" @click="presetOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="savePreset">{{ saving ? "保存中…" : "保存模板" }}</button></template>
-    </AdminModal>
-
-    <AdminModal :open="cardThemeOpen" :title="editingCardTheme ? '编辑卡牌主题' : '新建卡牌主题'" subtitle="CARD THEME TEMPLATE" width="660px" @close="cardThemeOpen = false">
-      <div class="admin-form-grid"><label class="admin-field"><span>主题名称</span><input v-model="cardThemeForm.name" maxlength="40" /></label><label class="admin-field"><span>阵营</span><input v-model="cardThemeForm.faction" maxlength="30" /></label><label class="admin-field full"><span>主题简介</span><textarea v-model="cardThemeForm.description" rows="3" maxlength="300" /></label><label class="admin-field"><span>主题色</span><input v-model="cardThemeForm.color" maxlength="7" placeholder="#8A5A44" /></label><label class="admin-field"><span>标签（逗号分隔）</span><input v-model="cardThemeForm.tags" /></label><label class="admin-field full"><span>主视觉提示词</span><textarea v-model="cardThemeForm.prompt" rows="5" maxlength="500" /></label><label class="admin-field full"><span>封面地址（留空自动生成）</span><input v-model="cardThemeForm.coverUrl" /></label></div>
-      <div class="admin-toggle-row"><span><strong>启用主题</strong><small>停用后不再出现在创作者卡牌工坊</small></span><label class="admin-switch"><input v-model="cardThemeForm.enabled" type="checkbox" /><i /></label></div>
-      <div class="admin-warning"><AdminIcon name="shield" :size="15" /><span>主题编辑会追加版本；已被套组使用的主题不能删除。</span></div>
-      <template #footer><button class="admin-secondary" @click="cardThemeOpen = false">取消</button><button class="admin-primary" :disabled="saving" @click="saveCardTheme">{{ saving ? "保存中…" : "保存主题" }}</button></template>
-    </AdminModal>
-  </div>
-</template>
+<template><div class="ai-console"><header class="admin-page-head"><div><p class="admin-eyebrow">MODEL OPERATIONS</p><h2>AI 与模型</h2><p>管理路由配置、创作目录和官方模板；密钥保留在服务端。</p></div><button class="admin-secondary" :disabled="loading[active]||saving" @click="load()">刷新当前配置</button></header><div class="ai-tabs"><button v-for="tab in tabs" :key="tab.key" :aria-pressed="active===tab.key" :disabled="saving" @click="active=tab.key">{{ tab.label }}</button></div><form class="console-filters" @submit.prevent><label>搜索当前配置<input v-model="query" type="search" placeholder="名称、ID、能力或提示词" /></label><label>启用状态<select v-model="stateFilter"><option value="all">全部</option><option value="enabled">启用 / 可用</option><option value="disabled">停用 / 不可用</option></select></label><span>{{ filtered.length }} 个结果</span><button v-if="session.can('ai.write')&&['presets','cardThemes'].includes(active)" type="button" class="admin-primary" @click="open(active==='presets'?'preset':'theme',undefined,'create')">{{ active==='presets'?'新建模板':'新建主题' }}</button></form><div v-if="errors[active]" class="console-error" role="alert">{{ errors[active] }}<button @click="load()">重新读取配置</button></div><div v-if="message" class="console-message" role="status">{{ message }}</div><div v-if="needsCheck" class="console-error" role="alert">有配置变更待核对。<button @click="modalOpen=true">核对变更结果</button></div><p v-if="active==='providers'" class="ai-console-note">这里展示已保存的路由状态和最近运行观测；刷新配置不会主动探测供应商。配置容量不等于当前可用并发。</p><p v-if="active==='models'" class="ai-console-note">当前路由优先选择可用供应商中权重较高的启用模型。单次上游成本用于估算报表，应根据供应商账单维护。</p><p v-if="loading[active]&&!loaded[active]" class="console-empty" role="status">读取配置…</p><template v-else-if="visible.length"><div v-if="active==='providers'" class="ai-console-cards"><article v-for="row in visible" :key="row.id" class="admin-panel ai-console-card"><h3>{{ row.name }}</h3><p>{{ row.id }} · {{ statusLabel(row.data.status) }}</p><dl><dt>优先级</dt><dd>{{ row.data.priority }}</dd><dt>配置容量</dt><dd>{{ row.data.capacity }}</dd><dt>熔断状态</dt><dd>{{ statusLabel(row.data.circuitState||'closed') }}</dd><dt>连续失败</dt><dd>{{ row.data.circuitFailures||0 }}</dd></dl><p>最近观测：{{ date(row.data.lastCheckedAt) }}<br />{{ row.data.keyConfigured?'密钥已配置':'密钥未配置' }}<br />{{ row.data.baseUrl }}</p><p v-if="row.data.circuitRetryAt">最早可探测时间：{{ date(row.data.circuitRetryAt) }}，需后续请求触发。</p><div class="ai-console-actions"><button class="admin-secondary" @click="open(row.kind,row,'detail')">查看配置</button><button v-if="session.can('ai.write')" class="admin-primary" @click="open(row.kind,row)">配置供应商</button></div></article></div><section v-else class="admin-panel"><div class="console-table-wrap" tabindex="0" role="region" aria-label="AI 配置列表"><table class="admin-table ai-console-table"><thead><tr><th>名称 / 标识</th><th>类型 / 范围</th><th>配置摘要</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="row in visible" :key="row.kind+row.id"><td><strong>{{ row.name }}</strong><code>{{ row.id }}</code><small v-if="row.data.version">版本 {{ row.data.version }}</small></td><td>{{ kindLabel(row.kind) }}<small>{{ row.data.providerId||row.data.toolKey||row.data.category||row.data.faction||'通用' }}</small></td><td><template v-if="row.kind==='model'">{{ (row.data.capabilities as string[]||[]).join('、') }}<small>权重 {{ row.data.weight }} · ¥{{ (Number(row.data.upstreamCostMicros||0)/1000000).toFixed(6) }}/次</small></template><template v-else-if="row.kind==='music'">{{ row.data.mood }}<small>版权：{{ row.data.copyrightStatus||'未填写' }}</small></template><template v-else-if="row.kind==='voice'">{{ row.data.style }}<small>{{ row.data.description }}</small></template><div v-else class="ai-console-prompt">{{ row.data.prompt }}</div></td><td>{{ enabled(row)?'启用':'停用' }}<small v-if="row.data.premium">会员专属</small></td><td><div class="ai-console-actions"><button class="admin-text-btn" @click="open(row.kind,row,'detail')">查看详情</button><template v-if="session.can('ai.write')"><button class="admin-text-btn" @click="open(row.kind,row)">编辑配置</button><button v-if="['preset','theme'].includes(row.kind)" class="admin-text-btn danger" @click="open(row.kind,row,'delete')">删除</button></template></div></td></tr></tbody></table></div></section></template><p v-else-if="!errors[active]" class="console-empty">暂无匹配配置，请调整条件或新增支持的项目。</p><nav v-if="pages>1" class="console-pagination" aria-label="AI 配置分页"><button class="admin-secondary" :disabled="page<=1" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages" @click="page++">下一页</button></nav>
+<AdminModal :open="modalOpen" :title="modalTitle" width="760px" :busy="saving||checking" @close="close"><div class="ai-console-detail"><h3 v-if="target">{{ target.name }}</h3><p v-if="target">{{ target.id }}</p><div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div><template v-if="needsCheck"><button class="admin-secondary" :disabled="checking" @click="inspect">读取服务器配置</button><p v-if="checked&&!inspected.length">未找到匹配项目；创建操作请同时核对审计，避免重复创建。</p><div v-for="row in inspected" :key="row.id"><strong>{{ row.name }} · {{ row.id }}</strong><pre class="ai-console-json">{{ JSON.stringify(row.data,null,2) }}</pre></div><button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，关闭操作</button></template><template v-else-if="mode==='detail'&&target"><img v-if="target.data.coverUrl||target.data.previewUrl&&kind==='style'" class="ai-console-media" v-media-src="String(target.data.coverUrl||target.data.previewUrl)" :alt="target.name" /><audio v-if="kind==='music'&&target.data.previewUrl" controls preload="none" v-media-src="String(target.data.previewUrl)" /><dl><template v-for="field in fields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ field.type==='bool'?(form[field.key]?'是':'否'):form[field.key]||'未填写' }}</dd></template></dl></template><template v-else><p v-if="mode==='delete'" class="ai-console-note">确认删除此{{ kindLabel(kind) }}。{{ kind==='theme'?'被套组引用的主题不能删除，可先停用。':'用户已保存的个人预设不受影响。' }}</p><fieldset v-else class="ai-console-fields" :disabled="saving"><label v-for="field in fields" :key="field.key" class="admin-field"><span>{{ field.label }}</span><select v-if="field.type==='bool'" v-model="form[field.key]"><option :value="true">是</option><option :value="false">否</option></select><select v-else-if="field.type==='status'" v-model="form[field.key]"><option v-for="value in ['healthy','degraded','down','disabled']" :key="value" :value="value">{{ statusLabel(value) }}</option></select><select v-else-if="field.type==='provider'" v-model="form[field.key]"><option v-for="row in rows.providers" :key="row.id" :value="row.id">{{ row.name }}</option></select><textarea v-else-if="field.type==='textarea'" v-model="form[field.key]" :maxlength="field.max" rows="4" /><input v-else-if="field.type==='number'" v-model.number="form[field.key]" type="number" step="1" :min="field.min" :max="field.max" /><input v-else v-model="form[field.key]" :maxlength="field.max" /></label></fieldset><p v-if="kind==='provider'" class="ai-console-note">修改路由状态不代表已完成健康检测。只有明确选择重置熔断时，才清除连续失败与冷却记录。</p><label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="saving" /><span>已核对本次配置与影响，确认{{ mode==='delete'?'删除':'保存' }}。</span></label></template></div><template #footer><button class="admin-secondary" :disabled="saving||checking" @click="close">关闭</button><button v-if="mode!=='detail'&&!needsCheck" class="admin-primary" :disabled="saving||!confirmed" @click="save">{{ saving?'提交中…':mode==='delete'?'确认删除':'保存配置' }}</button></template></AdminModal><AdminModal :open="discardOpen" title="放弃未保存配置？" width="440px" @close="discardOpen=false"><p class="ai-console-note">关闭后将丢弃本次输入，服务器配置保持不变。</p><template #footer><button class="admin-secondary" @click="discardOpen=false">继续编辑</button><button class="admin-primary" @click="discard">放弃修改</button></template></AdminModal></div></template>

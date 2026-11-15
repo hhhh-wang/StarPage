@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -97,11 +99,8 @@ func (s *Service) UploadAsset(ownerID, filename, contentType string, data []byte
 	}
 	relative := filepath.Join(append(storageParts, assetID+extension)...)
 	fullPath := filepath.Join(s.cfg.UploadDir, relative)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o750); err != nil {
-		return nil, apperr.Internal("创建上传目录失败")
-	}
-	if err := os.WriteFile(fullPath, data, 0o640); err != nil {
-		return nil, apperr.Internal("保存上传文件失败")
+	if err := s.writeLocalGeneratedFile(ownerID, assetID, "asset", fullPath, s.absoluteURL("/api/public/v1/assets/"+assetID+"/content"), data); err != nil {
+		return nil, apperr.ServiceUnavailable("上传文件尚未完成保存，请稍后重试")
 	}
 	asset, createErr := s.createUploadedAssetLocked(user, assetID, filename, fullPath, contentType, data, externalRisk, externalReason)
 	if createErr != nil {
@@ -126,7 +125,7 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 	hash := sha256.Sum256(data)
 	width, height, thumbPath := 0, 0, ""
 	if kind == media.KindImage {
-		width, height, thumbPath = s.writeImageThumbnailLocked(assetID, contentType, data)
+		width, height, thumbPath = s.writeImageThumbnailLocked(user.ID, assetID, contentType, data)
 	}
 	asset := &media.Asset{
 		ID:             assetID,
@@ -172,6 +171,7 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 		CreatedAt: time.Now().UTC(),
 	}
 	s.moderation[moderation.ID] = moderation
+	s.markDirtyLocked()
 	result := copyValue(*asset)
 	return &result, nil
 }
@@ -179,7 +179,7 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 // writeImageThumbnailLocked decodes the upload, records its pixel size and
 // writes a max-512px JPEG thumbnail next to the original. Undecodable images
 // are kept as-is so a corrupt file still surfaces through manual moderation.
-func (s *Service) writeImageThumbnailLocked(assetID, contentType string, data []byte) (int, int, string) {
+func (s *Service) writeImageThumbnailLocked(ownerID, assetID, contentType string, data []byte) (int, int, string) {
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return 0, 0, ""
@@ -210,50 +210,17 @@ func (s *Service) writeImageThumbnailLocked(assetID, contentType string, data []
 		}
 	}
 	thumbDirectory := filepath.Join(s.cfg.UploadDir, "generated-thumbnails")
-	if err := os.MkdirAll(thumbDirectory, 0o750); err != nil {
-		return width, height, ""
-	}
 	thumbPath := filepath.Join(thumbDirectory, assetID+"-thumb"+extension)
-	file, err := os.Create(thumbPath)
-	if err != nil {
-		return width, height, ""
-	}
-	defer file.Close()
-	if _, err := file.Write(thumbBody); err != nil {
-		_ = os.Remove(thumbPath)
+	if err := s.writeLocalGeneratedFile(ownerID, assetID, "thumbnail", thumbPath, s.absoluteURL("/api/public/v1/assets/"+assetID+"/thumb"), thumbBody); err != nil {
 		return width, height, ""
 	}
 	return width, height, thumbPath
 }
 
 func (s *Service) AssetThumbnail(assetID string) (*media.Asset, []byte, error) {
-	s.mu.RLock()
-	asset := s.assets[assetID]
-	if asset == nil {
-		s.mu.RUnlock()
-		return nil, nil, apperr.NotFound("素材不存在")
-	}
-	if asset.Status == "rejected" {
-		s.mu.RUnlock()
-		return nil, nil, apperr.NotFound("素材审核未通过")
-	}
-	if asset.ThumbURL == "" {
-		s.mu.RUnlock()
-		return nil, nil, apperr.NotFound("该素材没有缩略图")
-	}
-	meta := copyValue(*asset)
-	baseThumbPath := filepath.Join(s.cfg.UploadDir, "generated-thumbnails", asset.ID+"-thumb")
-	s.mu.RUnlock()
-	for _, extension := range []string{".avif", ".webp", ".jpg"} {
-		body, readErr := os.ReadFile(filepath.Clean(baseThumbPath + extension))
-		if readErr != nil {
-			continue
-		}
-		meta.MimeType = map[string]string{".avif": "image/avif", ".webp": "image/webp", ".jpg": "image/jpeg"}[extension]
-		meta.Size = int64(len(body))
-		return &meta, body, nil
-	}
-	return nil, nil, apperr.NotFound("缩略图不存在")
+	ctx, cancel := publicMediaContext()
+	defer cancel()
+	return s.AssetThumbnailContext(ctx, media.AccessPrincipal{Kind: media.AccessPublic}, assetID)
 }
 
 // assetWithStorageKey returns a copy that keeps the private storage path for
@@ -279,33 +246,37 @@ func (s *Service) assetWithStorageKey(assetID string) (*media.Asset, []byte, err
 	return &meta, body, nil
 }
 
-func (s *Service) Assets(ownerID string) []media.Asset {
+func (s *Service) Assets(ownerID string) ([]media.Asset, error) {
+	if s.mediaStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.mediaStore.LoadOwnedAssets(ctx, ownerID, false)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]media.Asset, 0)
 	for _, asset := range s.assets {
-		if asset.OwnerID == ownerID {
+		if asset.OwnerID == ownerID && asset.Status != "deleted" {
 			item := copyValue(*asset)
 			item.Favorited = !s.assetFavorites[asset.ID][ownerID].IsZero()
 			result = append(result, item)
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
-	return result
+	return result, nil
 }
 
 func (s *Service) OrgAssets(actor identity.Actor) []media.Asset {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	memberUsers := map[string]bool{}
-	for _, member := range s.orgMembers {
-		if member.OrganizationID == actor.OrganizationID && member.Status == identity.StatusActive {
-			memberUsers[member.UserID] = true
-		}
-	}
 	result := make([]media.Asset, 0)
+	actor, err := s.orgActorLocked(actor, "works.read")
+	if err != nil {
+		return result
+	}
+	memberUsers := s.orgVisibleMembersLocked(actor)
 	for _, asset := range s.assets {
-		if !memberUsers[asset.OwnerID] || asset.Status == "rejected" || asset.Status == "deleted" {
+		if asset == nil || asset.OrganizationID != actor.OrganizationID || !memberUsers[asset.OwnerID] || asset.Status == "rejected" || asset.Status == "deleted" {
 			continue
 		}
 		item := copyValue(*asset)
@@ -321,27 +292,23 @@ func (s *Service) OrgAssets(actor identity.Actor) []media.Asset {
 }
 
 func (s *Service) AssetContent(assetID string) (*media.Asset, []byte, error) {
-	s.mu.RLock()
-	asset := s.assets[assetID]
-	if asset == nil {
-		s.mu.RUnlock()
-		return nil, nil, apperr.NotFound("素材不存在")
-	}
-	if asset.Status == "rejected" {
-		s.mu.RUnlock()
-		return nil, nil, apperr.NotFound("素材审核未通过")
-	}
-	meta := copyValue(*asset)
-	storageKey := asset.StorageKey
-	s.mu.RUnlock()
-	body, err := s.readStorageKey(storageKey)
-	if err != nil {
-		return nil, nil, apperr.NotFound("素材文件不存在")
-	}
-	return &meta, body, nil
+	ctx, cancel := publicMediaContext()
+	defer cancel()
+	return s.AssetContentContext(ctx, media.AccessPrincipal{Kind: media.AccessPublic}, assetID)
 }
 
 func (s *Service) DeleteAsset(ownerID, assetID string) error {
+	if s.mediaStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		references, err := s.mediaStore.LoadAssetReferences(ctx, ownerID, assetID)
+		if err != nil {
+			return apperr.ServiceUnavailable("素材引用暂时无法核对，请稍后重试")
+		}
+		if len(references) > 0 {
+			return apperr.Conflict("素材正在被已保存内容或历史版本引用，不能删除")
+		}
+	}
 	s.mu.Lock()
 	asset := s.assets[assetID]
 	if asset == nil || asset.OwnerID != ownerID {
@@ -353,6 +320,18 @@ func (s *Service) DeleteAsset(ownerID, assetID string) error {
 		return apperr.Conflict("素材正在被作品、页面或任务引用，不能删除")
 	}
 	storageKey := asset.StorageKey
+	if s.mediaStore == nil {
+		var err error
+		if strings.HasPrefix(storageKey, "object:") {
+			err = s.deleteStorageKey(storageKey)
+		} else {
+			err = s.removeUploadFile(storageKey)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return apperr.ServiceUnavailable("文件删除失败，素材记录已保留，请稍后重试")
+		}
+	}
 	delete(s.assets, assetID)
 	delete(s.assetFavorites, assetID)
 	for moderationID, item := range s.moderation {
@@ -361,9 +340,12 @@ func (s *Service) DeleteAsset(ownerID, assetID string) error {
 		}
 	}
 	s.mu.Unlock()
-	_ = s.deleteStorageKey(storageKey)
+	if s.mediaStore != nil {
+		s.MarkDirty()
+		return nil
+	}
 	for _, extension := range []string{".avif", ".webp", ".jpg"} {
-		_ = os.Remove(filepath.Join(s.cfg.UploadDir, "generated-thumbnails", asset.ID+"-thumb"+extension))
+		_ = s.removeUploadFile(filepath.Join(s.cfg.UploadDir, "generated-thumbnails", asset.ID+"-thumb"+extension))
 	}
 	return nil
 }
@@ -381,6 +363,9 @@ func (s *Service) ToggleAssetFavorite(userID, assetID string) (*community.Toggle
 	if asset.Kind != media.KindImage && asset.Kind != media.KindVideo {
 		return nil, apperr.BadRequest("仅图片和视频素材支持收藏")
 	}
+	if s.assetFavorites == nil {
+		s.assetFavorites = map[string]map[string]time.Time{}
+	}
 	if s.assetFavorites[assetID] == nil {
 		s.assetFavorites[assetID] = map[string]time.Time{}
 	}
@@ -394,7 +379,12 @@ func (s *Service) ToggleAssetFavorite(userID, assetID string) (*community.Toggle
 	return &community.ToggleResult{Active: active, Count: int64(len(s.assetFavorites[assetID]))}, nil
 }
 
-func (s *Service) FavoriteAssets(userID string) []media.Asset {
+func (s *Service) FavoriteAssets(userID string) ([]media.Asset, error) {
+	if s.mediaStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.mediaStore.LoadOwnedAssets(ctx, userID, true)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]media.Asset, 0)
@@ -411,72 +401,88 @@ func (s *Service) FavoriteAssets(userID string) []media.Asset {
 		result = append(result, item)
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
-	return result
+	return result, nil
 }
 
 func (s *Service) assetReferencedLocked(asset *media.Asset) bool {
+	state, _, _ := s.snapshotLocked()
+	if payload, err := json.Marshal(state); err != nil {
+		return true
+	} else if references, err := media.FindSnapshotReferences(payload, *asset); err != nil || len(references) > 0 {
+		return true
+	}
 	// 作品封面、系列封面、发布快照与卡面同样属于引用，遗漏会导致线上图片失效。
 	for _, work := range s.works {
-		if work.CoverURL == asset.URL {
+		if media.ReferencesURL(work.CoverURL, asset.URL) {
 			return true
 		}
 	}
 	for _, series := range s.series {
-		if series.CoverURL == asset.URL {
+		if media.ReferencesURL(series.CoverURL, asset.URL) {
 			return true
 		}
 	}
 	for _, publication := range s.publications {
-		if publication.CoverURL == asset.URL {
+		if media.ReferencesURL(publication.CoverURL, asset.URL) || media.ReferencesURL(publication.Pages, asset.URL) {
 			return true
-		}
-		for _, page := range publication.Pages {
-			if page.Background == asset.URL || page.AudioURL == asset.URL {
-				return true
-			}
-			for _, object := range page.Objects {
-				if src, ok := object.Props["src"].(string); ok && src == asset.URL {
-					return true
-				}
-			}
 		}
 	}
 	for _, card := range s.cardsByID {
-		if card.ImageURL == asset.URL {
+		if media.ReferencesURL(card.ImageURL, asset.URL) {
 			return true
 		}
 	}
 	for _, character := range s.characters {
-		if character.ImageURL == asset.URL {
+		if media.ReferencesURL([]string{character.ImageURL, character.RefImageURL}, asset.URL) {
 			return true
 		}
 	}
 	for _, book := range s.books {
 		for _, character := range book.Characters {
-			if character.ImageURL == asset.URL || character.RefImageURL == asset.URL {
+			if media.ReferencesURL([]string{character.ImageURL, character.RefImageURL}, asset.URL) {
 				return true
 			}
 		}
 	}
 	for _, document := range s.documents {
-		for _, page := range document.Pages {
-			if page.Background == asset.URL || page.AudioURL == asset.URL {
+		if media.ReferencesURL(document.Pages, asset.URL) {
+			return true
+		}
+	}
+	for _, revisions := range s.revisions {
+		for _, revision := range revisions {
+			if media.ReferencesURL(revision.Document.Pages, asset.URL) {
 				return true
 			}
-			for _, object := range page.Objects {
-				if src, ok := object.Props["src"].(string); ok && src == asset.URL {
-					return true
-				}
+		}
+	}
+	for _, versions := range s.characterVersions {
+		for _, version := range versions {
+			if media.ReferencesURL([]string{version.Snapshot.ImageURL, version.Snapshot.RefImageURL}, asset.URL) {
+				return true
+			}
+		}
+	}
+	for _, video := range s.videos {
+		if media.ReferencesURL(video.CoverURL, asset.URL) || media.ReferencesURL(video.Shots, asset.URL) {
+			return true
+		}
+	}
+	for _, theme := range s.cardThemes {
+		if media.ReferencesURL(theme.CoverURL, asset.URL) {
+			return true
+		}
+	}
+	for _, versions := range s.cardThemeVersions {
+		for _, version := range versions {
+			if media.ReferencesURL(version.Snapshot.CoverURL, asset.URL) {
+				return true
 			}
 		}
 	}
 	for _, job := range s.jobsByID {
-		if job.Status == "running" || job.Status == "queued" {
-			for _, value := range job.Input {
-				if fmt.Sprint(value) == asset.URL {
-					return true
-				}
-			}
+		if media.ReferencesURL(job.Input, asset.URL) || media.ReferencesURL(job.Output, asset.URL) {
+			return true
 		}
 	}
 	return false

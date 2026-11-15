@@ -2,26 +2,20 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/education"
 	"github.com/hhhh-wang/starpage/internal/identity"
+	"github.com/hhhh-wang/starpage/internal/orgadmin"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type OrgTemplateInput struct {
-	Title   string   `json:"title"`
-	Type    string   `json:"type"`
-	Grade   string   `json:"grade"`
-	Subject string   `json:"subject"`
-	Summary string   `json:"summary"`
-	Content string   `json:"content"`
-	Tags    []string `json:"tags"`
-	Status  string   `json:"status"`
-}
+type OrgTemplateInput = education.InstitutionTemplateInput
 
 func (s *Service) OrgTemplates(actor identity.Actor, query, status string) []education.OrgTemplate {
 	query = strings.ToLower(strings.TrimSpace(query))
@@ -29,8 +23,12 @@ func (s *Service) OrgTemplates(actor identity.Actor, query, status string) []edu
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]education.OrgTemplate, 0)
+	actor, err := s.orgActorLocked(actor, "courses.read")
+	if err != nil {
+		return result
+	}
 	for _, template := range s.orgTemplates {
-		if template.OrganizationID != actor.OrganizationID {
+		if template == nil || template.OrganizationID != actor.OrganizationID || actor.Role == identity.RoleTeacher && template.Status != "published" {
 			continue
 		}
 		if status != "" && status != "all" && template.Status != status {
@@ -46,35 +44,33 @@ func (s *Service) OrgTemplates(actor identity.Actor, query, status string) []edu
 }
 
 func (s *Service) UpsertOrgTemplate(actor identity.Actor, templateID string, input OrgTemplateInput) (*education.OrgTemplate, error) {
-	if !identity.OrgRoleCanManage(actor.Role) {
-		return nil, apperr.Forbidden("当前机构角色无内容模板管理权限")
+	var err error
+	input.RequestKey, err = orgadmin.ValidateRequestKey(input.RequestKey)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	title := strings.TrimSpace(input.Title)
-	if title == "" || len([]rune(title)) > 80 {
-		return nil, apperr.BadRequest("模板标题需为 1-80 个字符")
-	}
-	kind := strings.TrimSpace(input.Type)
-	if kind == "" {
-		kind = "lesson-plan"
-	}
-	switch kind {
-	case "lesson-plan", "activity", "worksheet", "rubric":
-	default:
-		return nil, apperr.BadRequest("模板类型无效")
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "draft"
-	}
-	if status != "draft" && status != "published" && status != "archived" {
-		return nil, apperr.BadRequest("模板状态需为 draft、published 或 archived")
-	}
-	content := strings.TrimSpace(input.Content)
-	if len([]rune(content)) > 8000 {
-		return nil, apperr.BadRequest("模板内容不能超过 8000 个字符")
+	digest, err := orgInputDigest(input)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.orgActorLocked(actor, "courses.write")
+	if err != nil {
+		return nil, err
+	}
+	if templateID == "" {
+		if operation, operationErr := s.orgOperationLocked(actor, input.RequestKey, "template.create", digest); operationErr != nil {
+			return nil, operationErr
+		} else if operation != nil {
+			template := s.orgTemplates[operation.ResourceID]
+			if template == nil || template.OrganizationID != actor.OrganizationID {
+				return nil, apperr.Conflict("原模板创建已完成，但当前记录不可读")
+			}
+			result := copyValue(*template)
+			return &result, nil
+		}
+	}
 	now := time.Now().UTC()
 	template := s.orgTemplates[templateID]
 	action := "org.template.update"
@@ -91,51 +87,60 @@ func (s *Service) UpsertOrgTemplate(actor identity.Actor, templateID string, inp
 	} else {
 		before = map[string]any{"title": template.Title, "type": template.Type, "status": template.Status}
 	}
-	template.Title = title
-	template.Type = kind
-	template.Grade = truncateRunes(strings.TrimSpace(input.Grade), 40)
-	template.Subject = truncateRunes(strings.TrimSpace(input.Subject), 40)
-	template.Summary = truncateRunes(strings.TrimSpace(input.Summary), 400)
-	template.Content = content
-	template.Tags = normalizeOrgTemplateTags(input.Tags)
-	template.Status = status
-	template.UpdatedAt = now
-	s.orgTemplates[template.ID] = template
-	s.auditChangeLocked(actor, action, "org_template", template.ID, "保存教学内容模板《"+template.Title+"》",
-		before, map[string]any{"title": template.Title, "type": template.Type, "status": template.Status})
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, template.UpdatedAt) {
+		return nil, apperr.Conflict("模板已被修改，请重新读取后核对")
+	}
+	next, err := education.PrepareInstitutionTemplate(*template, input, now)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	s.orgTemplates[next.ID] = &next
+	s.auditChangeLocked(actor, action, "org_template", next.ID, "保存教学内容模板《"+next.Title+"》",
+		before, map[string]any{"title": next.Title, "type": next.Type, "status": next.Status})
+	if templateID == "" {
+		s.recordOrgOperationLocked(actor, input.RequestKey, "template.create", digest, next.ID, "", 0)
+	}
 	s.markDirtyLocked()
-	result := copyValue(*template)
+	result := copyValue(next)
 	return &result, nil
 }
 
 func (s *Service) UseOrgTemplate(actor identity.Actor, templateID string) (*education.OrgTemplate, error) {
+	return s.UseOrgTemplateWithKey(actor, templateID, "")
+}
+
+func (s *Service) UseOrgTemplateWithKey(actor identity.Actor, templateID, requestKey string) (*education.OrgTemplate, error) {
+	key, err := orgadmin.ValidateRequestKey(requestKey)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	digest, err := orgInputDigest(templateID)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.orgActorLocked(actor, "courses.read")
+	if err != nil {
+		return nil, err
+	}
 	template := s.orgTemplates[templateID]
 	if template == nil || template.OrganizationID != actor.OrganizationID || template.Status != "published" {
 		return nil, apperr.NotFound("教学内容模板不存在或未发布")
 	}
+	if operation, operationErr := s.orgOperationLocked(actor, key, "template.use", digest); operationErr != nil {
+		return nil, operationErr
+	} else if operation != nil {
+		result := copyValue(*template)
+		return &result, nil
+	}
+	if template.UsageCount == math.MaxInt {
+		return nil, apperr.Conflict("模板使用次数已达到上限")
+	}
 	template.UsageCount++
-	template.UpdatedAt = time.Now().UTC()
 	s.auditLocked(actor, "org.template.use", "org_template", template.ID, fmt.Sprintf("使用教学内容模板《%s》", template.Title))
+	s.recordOrgOperationLocked(actor, key, "template.use", digest, template.ID, "", 0)
 	s.markDirtyLocked()
 	result := copyValue(*template)
 	return &result, nil
-}
-
-func normalizeOrgTemplateTags(tags []string) []string {
-	result := make([]string, 0, len(tags))
-	seen := map[string]bool{}
-	for _, tag := range tags {
-		tag = truncateRunes(strings.TrimSpace(tag), 20)
-		if tag == "" || seen[tag] {
-			continue
-		}
-		seen[tag] = true
-		result = append(result, tag)
-		if len(result) == 10 {
-			break
-		}
-	}
-	return result
 }

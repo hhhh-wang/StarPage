@@ -1,102 +1,31 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import SiteIcon from "~/components/SiteIcon.vue";
+import PublicationCardView from "~/components/PublicationCard.vue";
 import { useSiteApi } from "~/composables/useSiteApi";
+import { publicLink, studioLink } from "~/utils/public-navigation";
 import type { Activity, Article, Plan, PublicationCard } from "~/types";
-
-type HomeData = {
-  heroTitle: string;
-  heroSubtitle: string;
-  heroImageUrl: string;
-  featuredWorks: PublicationCard[];
-  banners: Array<{ id: string; title: string; subtitle: string; imageUrl: string; link: string }>;
-  latestArticles: Article[];
-  activities: Activity[];
-  plans: Plan[];
-  stats: Record<string, number>;
-  topics: Array<{ name: string; count: number }>;
-};
-
+type HomeData = { heroSubtitle: string; featuredWorks: PublicationCard[]; banners: Array<{ id: string; title: string; subtitle: string; imageUrl: string; link: string }>; latestArticles: Article[]; activities: Activity[]; plans: Plan[]; stats: Record<string, number> };
 const api = useSiteApi();
-const { data: home } = await useAsyncData("public-home", () => api.get<HomeData>("/api/public/v1/home"));
-
-const works = computed(() => home.value?.featuredWorks?.slice(0, 6) ?? []);
-const heroMain = computed(() => works.value[0]);
-const heroSecond = computed(() => works.value[1]);
-const heroThird = computed(() => works.value[2]);
-const stats = computed(() => home.value?.stats ?? { works: 0, creators: 0, chapters: 0, courses: 0 });
-const paidPlans = computed(() => (home.value?.plans ?? []).filter((plan) => plan.id === "enjoy" || plan.id === "omni"));
-const chapterCountLabel = computed(() => {
-  const chapters = stats.value.chapters || 0;
-  return chapters >= 1000 ? `${(chapters / 1000).toFixed(1)}k+` : String(chapters || 47);
-});
-
-useSeoMeta({
-  title: "星页 StarPage · AI 绘本创作与 AIGC 教育平台",
-  description: "从故事、角色、分镜到画布、配音与发布，用一套温柔而完整的 AI 创作工具，把想象变成可以翻阅的作品。",
-  ogTitle: "星页 StarPage · 让每个孩子把自己的故事变成一本书",
-  ogDescription: "AI 绘本创作、作品社区与 AIGC 教育。",
-  ogType: "website",
-});
+const studioBase = String(useRuntimeConfig().public.studioBase);
+const { data: home, pending, error, refresh } = await useAsyncData("public-home", () => api.get<HomeData>("/api/public/v1/home"));
+const works = computed(() => home.value?.featuredWorks || []);
+const heroWork = computed(() => works.value[0]);
+const paidPlans = computed(() => home.value?.plans.filter(plan => plan.priceCents > 0 && plan.enabled && plan.id !== "education").slice(0, 3) || []);
+const banners = computed(() => (home.value?.banners || []).filter(item => publicLink(item.link)));
+const steps = [{ name: "写下故事", text: "从一个想法开始，修改故事走向和文字。", icon: "edit" }, { name: "设计角色", text: "设定外观与性格，让主角有自己的样子。", icon: "users" }, { name: "安排分镜", text: "拆分情节，决定每一页的画面与节奏。", icon: "grid" }, { name: "编辑与分享", text: "调整画布、配音与页面，完成后预览和发布。", icon: "book" }];
+useSeoMeta({ title: "星页 StarPage · AI 故事创作与 AIGC 教育", description: "从故事、角色、分镜到画布与配音，用星页完成原创作品。发现创作者的故事，探索课堂中的 AIGC 学习。", ogTitle: "星页 · 把灵感变成可以翻阅的故事", ogType: "website" });
 </script>
-
 <template>
-  <div class="home-page">
-    <section class="public-hero">
-      <div class="hero-left">
-        <div class="hero-badge"><span>✦</span> AI 绘本创作 · 从一句话开始</div>
-        <h1>把想象<br />做成一本<em>会发光的书</em></h1>
-        <p class="hero-description">{{ home?.heroSubtitle }}</p>
-        <div class="hero-cta-row"><a class="public-primary-cta" href="http://localhost:5180">开始创作 <SiteIcon name="arrow-right" :size="17" /></a><NuxtLink class="public-secondary-cta" to="/square">去广场看看 <SiteIcon name="compass" :size="17" /></NuxtLink></div>
-        <div class="hero-proof"><div class="proof-avatars"><span v-for="(work, index) in works.slice(0, 4)" :key="work.id" :style="{ backgroundImage: `url(${work.coverUrl})`, zIndex: 5 - index }" /></div><p><strong>{{ stats.creators || 1280 }}+ 位创作者</strong><span>已经在这里写下自己的故事</span></p></div>
-      </div>
-      <div class="hero-collage">
-        <div class="hero-collage-glow" />
-        <div class="collage-main"><div class="collage-main-art" :style="{ backgroundImage: heroMain ? `url(${heroMain.coverUrl})` : undefined }"><span class="collage-label">本周精选</span><div class="collage-caption"><strong>{{ heroMain?.title || "月亮邮递员" }}</strong><span>{{ heroMain?.authorName || "林小满" }} · {{ heroMain?.pageCount || 8 }} 页</span></div></div></div>
-        <div class="collage-side-card"><div class="collage-side-art" :style="{ backgroundImage: heroSecond ? `url(${heroSecond.coverUrl})` : undefined }" /><span>{{ heroSecond?.title || "会飞的种子" }}</span></div>
-        <div class="collage-note"><span class="note-star">✦</span><p>“故事不是从完美的第一句话开始的，而是从你愿意写下的第一个念头开始。”</p><small>星页创作手记</small></div>
-        <div class="collage-metric"><strong>{{ chapterCountLabel }}</strong><span>个被创造的故事页面</span><i /></div>
-        <div class="collage-small-cover" :style="{ backgroundImage: heroThird ? `url(${heroThird.coverUrl})` : undefined }" />
-        <span class="collage-doodle">once upon<br />a time…</span>
-      </div>
-    </section>
-
-    <div class="public-trust-strip"><span>为每一个认真讲故事的人而做</span><div><strong>1200+</strong><small>合作学校</small></div><i /><div><strong>{{ stats.works || 4320 }}</strong><small>公开原创作品</small></div><i /><div><strong>98%</strong><small>创作者满意度</small></div><i /><div><strong>7 × 12h</strong><small>创作支持</small></div></div>
-
-    <section class="home-section workflow-section">
-      <div class="section-intro"><p class="public-eyebrow">FROM A SPARK TO A BOOK</p><h2>创作不是一串按钮，<br />而是一段<em>被陪伴的旅程</em></h2><p>星页把复杂的 AI 能力藏在温柔的流程后面。你只需要做决定，剩下的交给工具。</p></div>
-      <div class="workflow-bento">
-        <article class="workflow-featured">
-          <div class="workflow-feature-head"><div><span class="section-number">01</span><h3>一本绘本的完整旅程</h3><p>从故事到角色，从分镜到可翻阅的页面，所有内容都在同一份结构化文档里。</p></div><a href="http://localhost:5180/create/book">现在开始 <SiteIcon name="arrow-right" :size="15" /></a></div>
-          <div class="workflow-steps"><div><span>01</span><strong>故事</strong><small>AI 初稿<br />由你决定</small><i class="step-line" /></div><div><span>02</span><strong>角色</strong><small>外观锚点<br />保持一致</small><i class="step-line" /></div><div><span>03</span><strong>分镜</strong><small>安排节奏<br />和每一次翻页</small><i class="step-line" /></div><div><span>04</span><strong>场景</strong><small>画布、文字<br />配音与发布</small></div></div>
-          <div class="workflow-book-demo"><div class="demo-page demo-page-back" /><div class="demo-page demo-page-front" :style="{ backgroundImage: heroMain ? `url(${heroMain.coverUrl})` : undefined }"><div><strong>{{ heroMain?.title || "月亮邮递员" }}</strong><span>一本属于夜晚的温柔故事</span></div></div><span class="demo-spark spark-a">✦</span><span class="demo-spark spark-b">✧</span></div>
-        </article>
-        <article class="workflow-mini editor-mini"><span class="mini-icon"><SiteIcon name="grid" :size="21" /></span><h3>真正的编辑器</h3><p>页面、图层、文字、图片、旁白和背景音乐，随时可以回头修改。</p><div class="mini-editor-ui"><span class="mini-sidebar"><i /><i /><i /></span><span class="mini-canvas"><i /><i /><b /></span><span class="mini-properties"><i /><i /></span></div></article>
-        <article class="workflow-mini community-mini"><span class="mini-icon"><SiteIcon name="compass" :size="21" /></span><h3>被看见的故事</h3><p>不可变发布快照、审核、阅读、收藏与分享，让作品找到自己的读者。</p><div class="mini-community"><div v-for="work in works.slice(0, 3)" :key="work.id" :style="{ backgroundImage: `url(${work.coverUrl})` }"><span>{{ work.likeCount }}</span></div></div></article>
-        <article class="workflow-mini education-mini"><span class="mini-icon"><SiteIcon name="graduation" :size="21" /></span><h3>让创作走进课堂</h3><p>教师、班级、课程、作业与学情，为学校提供一套完整的 AIGC 教育空间。</p><NuxtLink to="/edu">探索教育方案 <SiteIcon name="arrow-right" :size="14" /></NuxtLink></article>
-      </div>
-    </section>
-
-    <section class="home-section featured-section">
-      <div class="section-head-row"><div class="section-intro"><p class="public-eyebrow">STORIES WORTH SHARING</p><h2>最近，<em>这些故事</em>正在被翻开</h2></div><NuxtLink class="outline-link" to="/square">浏览全部作品 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></div>
-      <div class="home-works-grid"><NuxtLink v-for="(work, index) in works" :key="work.id" class="home-work-card" :class="`card-${index + 1}`" :to="`/read/${work.id}`"><div class="home-work-cover" :style="{ backgroundImage: `url(${work.coverUrl})` }"><span class="home-work-ratio">{{ work.ratio }}</span><div class="home-work-meta"><span><SiteIcon name="heart" :size="13" /> {{ work.likeCount }}</span><span><SiteIcon name="eye" :size="13" /> {{ work.viewCount }}</span></div></div><div class="home-work-copy"><div><strong>{{ work.title }}</strong><span>{{ work.authorName }} · {{ work.pageCount }} 页</span></div><div class="home-work-tags"><span v-for="tag in work.tags.slice(0, 2)" :key="tag">{{ tag }}</span></div><p>{{ work.summary }}</p></div></NuxtLink></div>
-    </section>
-
-    <section class="home-education-section">
-      <div class="education-copy"><p class="public-eyebrow">AIGC EDUCATION</p><h2>让每一个孩子，<br />都拥有<em>讲述自己故事的能力</em></h2><p>从一节创作课，到一套校本课程，再到学校级创作空间。星页为教师和学生提供安全、可管理、可追溯的 AIGC 教育方案。</p><div class="education-points"><div><span>01</span><strong>课程与教案</strong><small>跨学科项目式学习</small></div><div><span>02</span><strong>班级与作业</strong><small>教师分配、学生完成</small></div><div><span>03</span><strong>学情与安全</strong><small>租户隔离与未成年人保护</small></div></div><NuxtLink class="education-cta" to="/edu">了解星页教育 <SiteIcon name="arrow-right" :size="16" /></NuxtLink></div>
-      <div class="education-visual"><div class="edu-paper edu-paper-one"><span>今天，我们把家乡<br />写成一本绘本。</span><small>三年级 · 星光班</small></div><div class="edu-paper edu-paper-two"><div v-for="(work, index) in works.slice(0, 4)" :key="work.id" :class="`edu-work edu-work-${index}`" :style="{ backgroundImage: `url(${work.coverUrl})` }" /></div><div class="edu-float-card"><SiteIcon name="graduation" :size="20" /><div><strong>1,286 名学生</strong><span>本学期已完成自己的第一本书</span></div></div><span class="edu-star">✦</span></div>
-    </section>
-
-    <section class="home-section membership-preview">
-      <div class="section-intro membership-intro"><p class="public-eyebrow">MEMBERSHIP</p><h2>把每一次灵感，<br />都留在<em>足够大的空间里</em></h2><p>更多页数、更丰富的模型、更多音色与无水印导出。选择适合你的创作节奏。</p><NuxtLink class="outline-link" to="/membership">比较全部权益 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></div>
-      <div class="home-plan-row"><article v-for="plan in paidPlans" :key="plan.id" class="home-plan-card" :class="{ featured: plan.highlight }"><span v-if="plan.badge" class="home-plan-badge">{{ plan.badge }}</span><h3>{{ plan.name }}</h3><p>{{ plan.tagline }}</p><div class="home-plan-price"><strong>{{ plan.priceCents ? `¥${plan.priceCents / 100}` : "联系顾问" }}</strong><span>/ {{ plan.period }}</span></div><ul><li v-for="benefit in plan.benefits.slice(0, 4)" :key="benefit"><SiteIcon name="check" :size="14" /> {{ benefit }}</li></ul><NuxtLink :to="`/membership#${plan.id}`" :class="plan.highlight ? 'plan-cta featured' : 'plan-cta'">{{ plan.highlight ? "选择畅享版" : "查看全能版" }}</NuxtLink></article></div>
-    </section>
-
-    <section class="home-section editorial-section">
-      <div class="section-head-row"><div class="section-intro"><p class="public-eyebrow">FROM THE STUDIO</p><h2>阅读、活动与创作灵感</h2></div><NuxtLink class="outline-link" to="/blog">全部文章 <SiteIcon name="arrow-right" :size="15" /></NuxtLink></div>
-      <div class="editorial-grid"><NuxtLink v-if="home?.latestArticles[0]" :to="`/blog/${home.latestArticles[0].slug}`" class="featured-article"><div class="featured-article-cover" :style="{ backgroundImage: `url(${home.latestArticles[0].coverUrl})` }" /><div class="featured-article-copy"><span>{{ home.latestArticles[0].tags[0] || "创作方法" }} · {{ formatDate(home.latestArticles[0].publishedAt) }}</span><h3>{{ home.latestArticles[0].title }}</h3><p>{{ home.latestArticles[0].summary }}</p><i>阅读全文 <SiteIcon name="arrow-right" :size="14" /></i></div></NuxtLink><div class="editorial-side-list"><NuxtLink v-for="article in home?.latestArticles.slice(1)" :key="article.id" :to="`/blog/${article.slug}`"><span class="article-date">{{ new Date(article.publishedAt).getDate() }}<small>{{ new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(article.publishedAt)).toUpperCase() }}</small></span><div><strong>{{ article.title }}</strong><p>{{ article.summary }}</p><span>{{ article.tags[0] }}</span></div></NuxtLink></div></div>
-      <div v-if="home?.activities.length" class="home-activities-strip"><div class="activity-strip-head"><span><SiteIcon name="calendar" :size="16" /> 近期活动</span><NuxtLink to="/activities">全部活动 <SiteIcon name="arrow-right" :size="13" /></NuxtLink></div><div class="activity-strip-items"><NuxtLink v-for="activity in home.activities" :key="activity.id" :to="`/activities/${activity.id}`"><span class="activity-level">{{ activity.level }}</span><div><strong>{{ activity.title }}</strong><small>{{ formatDate(activity.startAt, { month: "long", day: "numeric" }) }} · {{ activity.location }}</small></div><SiteIcon name="arrow-right" :size="15" /></NuxtLink></div></div>
-    </section>
-
-    <section class="home-final-cta"><div><p class="public-eyebrow">YOUR STORY STARTS HERE</p><h2>今天，就写下一个<br />只有你能讲的故事。</h2><p>不需要准备好所有答案。从一句话开始，星页会陪你把故事做完。</p><div><a class="public-primary-cta light" href="http://localhost:5180">免费开始创作 <SiteIcon name="arrow-right" :size="17" /></a><NuxtLink class="final-secondary" to="/square">先看看别人的故事</NuxtLink></div></div><div class="final-cta-art"><div v-for="(work, index) in works.slice(0, 3)" :key="work.id" :class="`final-work final-work-${index}`" :style="{ backgroundImage: `url(${work.coverUrl})` }" /><span>✦</span><small>一本一本书，正在长出来。</small></div></section>
+  <div class="site-home-refresh">
+    <section class="home-intro"><div><p class="public-eyebrow">STARPAGE · CREATE & LEARN</p><h1>把灵感，<br />变成可以翻阅的<em>故事</em></h1><p>{{ home?.heroSubtitle || '从故事、角色到分镜与画布，用 AI 辅助创作，把每一个想法慢慢写成自己的星页。' }}</p><div class="site-cta-row"><a class="public-primary-cta" :href="studioLink(studioBase, '/create/book')">开始创作星页 <SiteIcon name="arrow-right" :size="18" /></a><NuxtLink class="public-secondary-cta" to="/edu">探索 AIGC 教育 <SiteIcon name="graduation" :size="18" /></NuxtLink></div><NuxtLink class="home-browse-link" to="/square">先读读大家的故事 <SiteIcon name="arrow-right" :size="16" /></NuxtLink></div><NuxtLink v-if="heroWork" class="home-feature-cover" :to="`/read/${encodeURIComponent(heroWork.id)}`"><img v-if="heroWork.coverUrl" v-media-src="heroWork.coverUrl" alt="" fetchpriority="high" /><div><span>从广场发现</span><strong>{{ heroWork.title }}</strong><small>{{ heroWork.authorName }} · {{ heroWork.pageCount }} 页</small></div></NuxtLink><div v-else class="home-intro-placeholder"><SiteIcon name="book" :size="60" /><strong>每个故事，都从第一页开始</strong><span>写下你想讲述的世界</span></div></section>
+    <div v-if="error" class="site-error home-data-error" role="alert"><strong>首页内容暂时无法加载</strong><p>{{ error.message }}</p><button :disabled="pending" @click="refresh()">重新加载</button></div>
+    <div v-if="home" class="home-real-stats"><div><strong>{{ home.stats.works ?? 0 }}</strong><span>公开作品</span></div><div><strong>{{ home.stats.creators ?? 0 }}</strong><span>公开作品创作者</span></div><div><strong>{{ home.stats.chapters ?? 0 }}</strong><span>公开作品页面</span></div><div><strong>{{ home.stats.courses ?? 0 }}</strong><span>公开课程</span></div></div>
+    <section class="home-refresh-section"><header><div><p class="public-eyebrow">YOUR CREATIVE WORKSPACE</p><h2>从一个想法，到完整作品</h2><p>每一步都可以修改，按照自己的节奏完成创作。</p></div><a :href="studioLink(studioBase)" class="site-text-link">进入创作台 →</a></header><div class="home-step-grid"><article v-for="(step, index) in steps" :key="step.name"><span class="home-step-number">0{{ index + 1 }}</span><SiteIcon :name="step.icon" :size="24" /><h3>{{ step.name }}</h3><p>{{ step.text }}</p></article></div><div class="home-product-links"><a :href="studioLink(studioBase, '/create/video')"><SiteIcon name="video" :size="24" /><div><strong>视频创作</strong><span>用镜头和字幕编排故事</span></div><SiteIcon name="arrow-right" :size="18" /></a><a :href="studioLink(studioBase, '/cards')"><SiteIcon name="grid" :size="24" /><div><strong>卡牌工坊</strong><span>设计主题与角色卡面</span></div><SiteIcon name="arrow-right" :size="18" /></a><a :href="studioLink(studioBase, '/tools')"><SiteIcon name="sparkles" :size="24" /><div><strong>AI 工具</strong><span>探索文字、画面和声音</span></div><SiteIcon name="arrow-right" :size="18" /></a></div></section>
+    <section class="home-refresh-section"><header><div><p class="public-eyebrow">STORIES TO DISCOVER</p><h2>在别人的故事里，遇见灵感</h2></div><NuxtLink to="/square" class="site-text-link">浏览作品广场 →</NuxtLink></header><div v-if="pending && !home" class="public-work-grid" role="status" aria-label="正在加载作品"><div v-for="i in 3" :key="i" class="public-work-skeleton" /></div><div v-else-if="works.length" class="public-work-grid"><PublicationCardView v-for="work in works" :key="work.id" :work="work" /></div><div v-else-if="!error" class="site-empty"><h3>还没有公开作品</h3><p>你可以先进入创作台，开始自己的星页。</p></div></section>
+    <section class="home-education-refresh"><div><p class="public-eyebrow">AIGC EDUCATION</p><h2>让创作走进课堂</h2><p>老师布置项目，学生学习课程、完成作品，再带着点评继续修改。把观察、表达和数字创作连成一次完整的学习。</p><NuxtLink class="public-primary-cta" to="/edu">了解教育方案 <SiteIcon name="arrow-right" :size="18" /></NuxtLink></div><div class="home-education-path"><div><span>01</span><strong>课程与课堂</strong><p>结合教学目标安排图文、视频与创作任务。</p></div><div><span>02</span><strong>班级与作业</strong><p>学生提交自己的作品，老师评分和点评。</p></div><div><span>03</span><strong>成长与管理</strong><p>查看学习记录，按机构和班级管理访问范围。</p></div></div></section>
+    <section v-if="paidPlans.length" class="home-refresh-section"><header><div><p class="public-eyebrow">MEMBERSHIP</p><h2>选择适合你的创作节奏</h2><p>查看套餐周期和权益，购买前核对价格。</p></div><NuxtLink to="/membership" class="site-text-link">比较全部权益 →</NuxtLink></header><div class="home-pricing-grid"><article v-for="plan in paidPlans" :key="plan.id"><span v-if="plan.badge" class="home-plan-tag">{{ plan.badge }}</span><h3>{{ plan.name }}</h3><p>{{ plan.tagline }}</p><div><strong>¥{{ (plan.priceCents / 100).toFixed(2) }}</strong><span> / {{ plan.period }}</span></div><ul><li v-for="benefit in plan.benefits.slice(0, 4)" :key="benefit">{{ benefit }}</li></ul><NuxtLink class="public-secondary-cta" :to="`/membership#${encodeURIComponent(plan.id)}`">查看{{ plan.name }}</NuxtLink></article></div></section>
+    <section v-if="home?.latestArticles.length || home?.activities.length || banners.length" class="home-refresh-section"><header><div><p class="public-eyebrow">READ & EXPLORE</p><h2>创作之外，继续发现</h2></div><NuxtLink to="/blog" class="site-text-link">创作博客 →</NuxtLink></header><div class="home-editorial-grid"><NuxtLink v-for="article in home?.latestArticles" :key="article.id" :to="`/blog/${encodeURIComponent(article.slug)}`"><img v-if="article.coverUrl" v-media-src="article.coverUrl" alt="" loading="lazy" /><span>创作阅读</span><h3>{{ article.title }}</h3><p>{{ article.summary }}</p></NuxtLink><NuxtLink v-for="activity in home?.activities" :key="activity.id" :to="`/activities/${encodeURIComponent(activity.id)}`"><img v-if="activity.coverUrl" v-media-src="activity.coverUrl" alt="" loading="lazy" /><span>活动</span><h3>{{ activity.title }}</h3><p>{{ activity.summary }}</p></NuxtLink><a v-for="banner in banners" :key="banner.id" :href="publicLink(banner.link)"><img v-if="banner.imageUrl" v-media-src="banner.imageUrl" alt="" loading="lazy" /><span>站点推荐</span><h3>{{ banner.title }}</h3><p>{{ banner.subtitle }}</p></a></div></section>
+    <section class="home-final-cta"><p class="public-eyebrow">START YOUR NEXT PAGE</p><h2>下一个故事，由你开始</h2><p>写下一个念头，让想象有自己的形状。</p><div class="site-cta-row"><a class="public-primary-cta" :href="studioLink(studioBase, '/create/book')">开始创作</a><NuxtLink class="public-secondary-cta" to="/edu">教育合作</NuxtLink></div></section>
   </div>
 </template>

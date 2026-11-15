@@ -14,7 +14,7 @@ func (s *server) adminRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	session, appErr := s.service.RefreshAdminSession(input.RefreshToken)
+	session, appErr := s.service.RefreshAdminSessionContext(r.Context(), input.RefreshToken)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -23,7 +23,13 @@ func (s *server) adminRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminAccounts(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminAccounts())
+	rows, err := s.service.AdminAccountsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminCreateAccount(w http.ResponseWriter, r *http.Request) {

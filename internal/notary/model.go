@@ -22,9 +22,13 @@ type Record struct {
 }
 
 type Verification struct {
-	Valid              bool   `json:"valid"`
-	ContentHashMatches bool   `json:"contentHashMatches"`
-	SignatureValid     bool   `json:"signatureValid"`
-	Message            string `json:"message"`
-	Certificate        Record `json:"certificate"`
+	Valid               bool   `json:"valid"`
+	ContentHashMatches  bool   `json:"contentHashMatches"`
+	SignatureValid      bool   `json:"signatureValid"`
+	StatusValid         bool   `json:"statusValid"`
+	SnapshotAvailable   bool   `json:"snapshotAvailable"`
+	MetadataMatches     bool   `json:"metadataMatches"`
+	PublicationReadable bool   `json:"publicationReadable"`
+	Message             string `json:"message"`
+	Certificate         Record `json:"certificate"`
 }

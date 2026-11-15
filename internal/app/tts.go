@@ -2,16 +2,10 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,110 +16,15 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-var ttsHTTPClient = &http.Client{Timeout: 15 * time.Second}
-
-type ttsProviderResult struct {
-	AudioBase64 string `json:"audioBase64"`
-	MimeType    string `json:"mimeType"`
-}
-
-// synthesizeTTSTrackLocked creates a real downloadable track. When a provider
-// is configured, its audio bytes are persisted under the owner's media
-// namespace; otherwise a deterministic local waveform keeps the workflow
-// available for development and offline verification.
-func (s *Service) synthesizeTTSTrackLocked(ownerID, text, voice string, speed float64) (string, string, string, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", "", "", apperr.BadRequest("请填写需要朗读的文本")
+func (s *Service) storePreparedSpeechLocked(ownerID string, track *speechTrack) (string, string, string, error) {
+	if track == nil || len(track.Body) == 0 || track.MimeType == "" {
+		return "", "", "", apperr.Internal("语音生成结果尚未准备完成")
 	}
-	if len([]rune(text)) > 5000 {
-		return "", "", "", apperr.BadRequest("单次语音合成最多 5000 个字符")
-	}
-	if speed <= 0 {
-		speed = 1
-	}
-	speed = math.Max(0.6, math.Min(1.5, speed))
-	body, mimeType, mode := localNarrationWAV(text, speed), "audio/wav", "local-synthesis"
-	if strings.TrimSpace(s.cfg.TTSProviderURL) != "" {
-		providerBody, providerMime, err := s.callTTSProviderLocked(text, voice, speed)
-		if err != nil {
-			mode = "local-fallback"
-		} else {
-			body, mimeType, mode = providerBody, providerMime, "provider"
-		}
-	}
-	audioURL, err := s.storeTTSAudioLocked(ownerID, body, mimeType)
+	audioURL, err := s.storeTTSAudioLocked(ownerID, track.Body, track.MimeType)
 	if err != nil {
 		return "", "", "", err
 	}
-	return audioURL, mode, mimeType, nil
-}
-
-func (s *Service) callTTSProviderLocked(text, voice string, speed float64) ([]byte, string, error) {
-	payload, err := json.Marshal(map[string]any{
-		"text": text, "voice": voice, "speed": speed, "format": "wav",
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, s.cfg.TTSProviderURL, bytes.NewReader(payload))
-	if err != nil {
-		return nil, "", err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "audio/*, application/json")
-	if token := strings.TrimSpace(s.cfg.TTSProviderToken); token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := ttsHTTPClient.Do(request)
-	if err != nil {
-		return nil, "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, "", fmt.Errorf("tts provider status %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 16<<20+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(body) == 0 || len(body) > 16<<20 {
-		return nil, "", fmt.Errorf("tts provider returned an invalid audio length")
-	}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
-	if strings.HasPrefix(contentType, "audio/") {
-		contentType = normalizeTTSMimeType(contentType)
-		if contentType == "" {
-			return nil, "", fmt.Errorf("tts provider returned an unsupported audio type")
-		}
-		return body, contentType, nil
-	}
-	var decoded ttsProviderResult
-	if err := json.Unmarshal(body, &decoded); err != nil || strings.TrimSpace(decoded.AudioBase64) == "" {
-		return nil, "", fmt.Errorf("tts provider response is not audio")
-	}
-	audio, err := base64.StdEncoding.DecodeString(strings.TrimSpace(decoded.AudioBase64))
-	if err != nil || len(audio) == 0 || len(audio) > 16<<20 {
-		return nil, "", fmt.Errorf("tts provider audio payload is invalid")
-	}
-	contentType = normalizeTTSMimeType(decoded.MimeType)
-	if contentType == "" {
-		contentType = "audio/wav"
-	}
-	return audio, contentType, nil
-}
-
-func normalizeTTSMimeType(value string) string {
-	switch strings.ToLower(strings.TrimSpace(strings.Split(value, ";")[0])) {
-	case "audio/wav", "audio/x-wav", "audio/wave":
-		return "audio/wav"
-	case "audio/mpeg", "audio/mp3":
-		return "audio/mpeg"
-	case "audio/mp4", "audio/m4a":
-		return "audio/mp4"
-	default:
-		return ""
-	}
+	return audioURL, track.Mode, track.MimeType, nil
 }
 
 func (s *Service) storeTTSAudioLocked(ownerID string, body []byte, mimeType string) (string, error) {
@@ -143,11 +42,8 @@ func (s *Service) storeTTSAudioLocked(ownerID string, body []byte, mimeType stri
 	}
 	relative := filepath.Join(append(storageParts, "generated-audio", assetID+extension)...)
 	fullPath := filepath.Join(s.cfg.UploadDir, relative)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o750); err != nil {
-		return "", apperr.Internal("创建语音目录失败")
-	}
-	if err := os.WriteFile(fullPath, body, 0o640); err != nil {
-		return "", apperr.Internal("保存语音文件失败")
+	if err := s.writeLocalGeneratedFile(ownerID, assetID, "asset", fullPath, s.absoluteURL("/api/public/v1/assets/"+assetID+"/content"), body); err != nil {
+		return "", apperr.ServiceUnavailable("语音文件尚未完成保存，请稍后重试")
 	}
 	hash := sha256.Sum256(body)
 	asset := &media.Asset{
@@ -168,6 +64,7 @@ func (s *Service) storeTTSAudioLocked(ownerID string, body []byte, mimeType stri
 		asset.OrganizationID = user.OrganizationID
 	}
 	s.assets[assetID] = asset
+	s.markDirtyLocked()
 	return asset.URL, nil
 }
 

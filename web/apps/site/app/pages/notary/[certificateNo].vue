@@ -1,44 +1,18 @@
 <script setup lang="ts">
-import type { NotaryVerification } from "~/types";
-
-const route = useRoute();
-const api = useSiteApi();
-const certificateNo = String(route.params.certificateNo || "");
-const { data, error } = await useAsyncData(`notary-${certificateNo}`, () =>
-  api.get<NotaryVerification>(`/api/public/v1/notary/${encodeURIComponent(certificateNo)}`),
-);
+import { computed, ref, watch } from 'vue';
+import SiteIcon from '~/components/SiteIcon.vue';
+import { useSiteApi } from '~/composables/useSiteApi';
+import { editorialDate } from '~/utils/editorial';
+import type { NotaryVerification } from '~/types';
+const route = useRoute(), router = useRouter(), api = useSiteApi();
+const certificateNo = computed(() => String(route.params.certificateNo || '').trim());
+const input = ref(certificateNo.value), inputError = ref(''), copied = ref('');
+const { data, error, pending, refresh } = await useAsyncData(() => `notary:${certificateNo.value}`, () => api.get<NotaryVerification>(`/api/public/v1/notary/${encodeURIComponent(certificateNo.value)}`));
 const certificate = computed(() => data.value?.certificate);
-
-useSeoMeta({
-  title: computed(() => `${certificate.value?.certificateNo || "数字存证"} · 星页验真`),
-  description: computed(() => certificate.value ? `${certificate.value.title} 的数字作品存证验真结果。` : "星页数字作品存证验真。"),
-});
+const checks = computed(() => data.value ? [{ name: '证书有效状态', passed: data.value.statusValid }, { name: '签名与算法', passed: data.value.signatureValid }, { name: '存证快照可读取', passed: data.value.snapshotAvailable }, { name: '快照哈希一致', passed: data.value.contentHashMatches }, { name: '作品与作者标识一致', passed: data.value.metadataMatches }] : []);
+async function search() { const value = input.value.trim(); if (!/^[A-Za-z0-9_-]{1,120}$/.test(value)) { inputError.value = '请输入完整证书编号，仅包含字母、数字、横线或下划线。'; return; } inputError.value = ''; if (value === certificateNo.value) await refresh(); else await router.push(`/notary/${encodeURIComponent(value)}`); }
+async function copy(value: string) { try { await navigator.clipboard.writeText(value); copied.value = '已复制。'; } catch { copied.value = '浏览器未允许复制，请选中编号或哈希手动复制。'; } }
+watch(certificateNo, value => { input.value = value; copied.value = ''; });
+useSeoMeta({ title: computed(() => `${certificate.value?.certificateNo || '数字存证'} · 星页验真`), description: '查询星页数字作品存证的签名、快照哈希与证书状态。' });
 </script>
-
-<template>
-  <div class="notary-verify-page">
-    <header><NuxtLink to="/" class="notary-brand">星页 · 数字作品存证</NuxtLink><NuxtLink to="/square">返回作品广场</NuxtLink></header>
-    <main v-if="error" class="notary-verify-result invalid">
-      <span class="notary-verify-symbol">×</span><p class="public-eyebrow">CERTIFICATE NOT FOUND</p><h1>未找到这张存证证书</h1><p>请检查证书编号或验真链接是否完整。</p>
-    </main>
-    <main v-else-if="data && certificate" class="notary-verify-result" :class="{ valid: data.valid, invalid: !data.valid }">
-      <span class="notary-verify-symbol">{{ data.valid ? "✓" : "!" }}</span>
-      <p class="public-eyebrow">STARPAGE CERTIFICATE VERIFICATION</p>
-      <h1>{{ data.valid ? "存证验真通过" : "存证验真未通过" }}</h1>
-      <p class="notary-verify-message">{{ data.message }}</p>
-      <div class="notary-verify-card">
-        <div><span>作品</span><strong>{{ certificate.title }}</strong></div>
-        <div><span>作者</span><strong>{{ certificate.ownerName }}</strong></div>
-        <div><span>证书编号</span><code>{{ certificate.certificateNo }}</code></div>
-        <div><span>签发机构</span><strong>{{ certificate.issuer }}</strong></div>
-        <div><span>签发时间</span><strong>{{ new Date(certificate.issuedAt).toLocaleString("zh-CN") }}</strong></div>
-        <div><span>哈希算法</span><strong>{{ certificate.hashAlgorithm }}</strong></div>
-        <div class="full"><span>内容哈希</span><code>{{ certificate.contentHash }}</code></div>
-        <div class="full"><span>签名方式</span><strong>{{ certificate.signatureMethod }}</strong></div>
-      </div>
-      <div class="notary-verify-checks"><span :class="{ ok: data.signatureValid }">签名校验</span><span :class="{ ok: data.contentHashMatches }">快照哈希比对</span><span :class="{ ok: data.valid }">证书完整性</span></div>
-      <NuxtLink :to="`/read/${certificate.publicationId}`" class="public-primary-cta">阅读作品</NuxtLink>
-      <p class="notary-verify-note">该证书是星页服务端对发布快照生成的哈希与签名记录，不等同于区块链公链存证或法律意义上的公证。</p>
-    </main>
-  </div>
-</template>
+<template><div class="verification-page"><header><p class="public-eyebrow">DIGITAL CERTIFICATE VERIFICATION</p><h1>数字作品存证验真</h1><p>输入证书编号，核对签名、快照哈希与当前有效状态。</p><form class="verification-search" @submit.prevent="search"><label class="site-sr-only" for="certificate-input">证书编号</label><input id="certificate-input" v-model="input" maxlength="120" placeholder="输入完整证书编号" /><button type="submit" :disabled="pending">{{ pending ? '核验中…' : '查询证书' }}</button></form><p v-if="inputError" class="site-error" role="alert">{{ inputError }}</p></header><div v-if="error" class="site-error" role="alert"><h2>证书查询未完成</h2><p>{{ error.message }}</p><p>请核对编号；网络故障时可以重试查询。</p><button :disabled="pending" @click="refresh()">重新查询</button></div><div v-else-if="pending || !data" class="site-empty" role="status">正在核验存证记录…</div><section v-else-if="certificate" class="verification-result" :class="{ valid: data.valid }"><div class="verification-status"><SiteIcon :name="data.valid ? 'check' : 'shield'" :size="30" /><div><h2>{{ data.valid ? '存证验真通过' : '存证验真未通过' }}</h2><p>{{ data.message }}</p></div></div><ul class="verification-checks"><li v-for="check in checks" :key="check.name"><SiteIcon :name="check.passed ? 'check' : 'close'" :size="18" /><span>{{ check.name }}</span><strong>{{ check.passed ? '通过' : '未通过' }}</strong></li></ul><dl class="verification-details"><div><dt>作品名称</dt><dd>{{ certificate.title }}</dd></div><div><dt>记录作者</dt><dd>{{ certificate.ownerName || '未记录显示名称' }}</dd></div><div><dt>证书状态</dt><dd>{{ certificate.status === 'active' ? '有效' : certificate.status === 'revoked' ? '已撤销' : certificate.status }}</dd></div><div><dt>证书编号</dt><dd><code>{{ certificate.certificateNo }}</code><button @click="copy(certificate.certificateNo)">复制编号</button></dd></div><div><dt>签发机构</dt><dd>{{ certificate.issuer }}</dd></div><div><dt>签发时间</dt><dd>{{ editorialDate(certificate.issuedAt, true) }}</dd></div><div><dt>内容哈希</dt><dd><code>{{ certificate.contentHash }}</code><button @click="copy(certificate.contentHash)">复制哈希</button></dd></div><div><dt>哈希 / 签名算法</dt><dd>{{ certificate.hashAlgorithm }} / {{ certificate.signatureMethod }}</dd></div></dl><p v-if="copied" class="site-help" role="status">{{ copied }}</p><div class="verification-actions"><NuxtLink v-if="data.valid && data.publicationReadable" :to="`/read/${encodeURIComponent(certificate.publicationId)}`">阅读对应作品 →</NuxtLink><p v-else-if="data.valid" class="site-help">证书记录通过核验，但作品当前未公开，无法进入阅读。</p><NuxtLink to="/square">返回作品广场</NuxtLink></div></section><p class="verification-note">该证书是星页对发布快照生成的哈希与服务端签名记录，不等同于区块链公链存证或法律意义上的公证。核验不代表独立确认作品著作权归属。</p></div></template>

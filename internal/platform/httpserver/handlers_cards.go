@@ -27,7 +27,7 @@ func (s *server) getCardSet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	project, err := s.service.GetCardSet(userID(r), workID)
+	project, err := s.service.GetCardSetContext(r.Context(), userID(r), workID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -121,7 +121,7 @@ func (s *server) generateCardArt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.GenerateCardArtJob(userID(r), workID, cardID)
+	job, err := s.service.GenerateCardArtJob(userID(r), workID, cardID, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -144,7 +144,12 @@ func (s *server) exportCardSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminCardThemes(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminCardThemes())
+	values, err := s.service.AdminCardThemesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminUpsertCardTheme(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +173,7 @@ func (s *server) adminCardThemeVersions(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	versions, appErr := s.service.CardThemeVersions(themeID)
+	versions, appErr := s.service.CardThemeVersionsContext(r.Context(), actorFrom(r), themeID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

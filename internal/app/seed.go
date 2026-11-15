@@ -191,7 +191,7 @@ func (s *Service) seed() {
 			Title:       "会飞的种子",
 			OwnerID:     demoID,
 			Summary:     "当风把最后一颗种子吹向城市，阿澈决定为它寻找一块能生长的地方。",
-			Style:       "东方绘本",
+			Style:       "东方手绘",
 			Tags:        []string{"自然", "勇气", "城市", "成长"},
 			AgeRange:    "5-8岁",
 			Likes:       186,
@@ -577,7 +577,7 @@ func (s *Service) seedTools() {
 		{Key: "outpaint", Name: "AI 扩图", Description: "自由扩展画布，补全更大的世界。", Category: "图像", Capability: ai.CapImageEdit, Points: 3, MemberPoints: 2, Accent: "#00A896", Inputs: []string{"image", "ratio"}, Enabled: true},
 		{Key: "cutout", Name: "AI 抠图", Description: "自动识别人物与物体，保留自然边缘。", Category: "图像", Capability: ai.CapImageEdit, Points: 5, MemberPoints: 3, Accent: "#457B9D", Inputs: []string{"image"}, Enabled: true},
 		{Key: "background", Name: "背景替换", Description: "用描述替换背景，保留主体光影。", Category: "图像", Capability: ai.CapImageEdit, Points: 4, MemberPoints: 3, Accent: "#E76F51", Inputs: []string{"image", "prompt", "style"}, Enabled: true},
-		{Key: "voice-clone", Name: "语音克隆", Description: "经授权创建专属音色，用于绘本旁白。", Category: "音频", Capability: ai.CapTTS, Points: 6, MemberPoints: 4, Accent: "#B56576", Inputs: []string{"audio", "consent"}, Enabled: true},
+		{Key: "voice-clone", Name: "语音克隆", Description: "经授权创建专属音色，用于星页旁白。", Category: "音频", Capability: ai.CapTTS, Points: 6, MemberPoints: 4, Accent: "#B56576", Inputs: []string{"audio", "consent"}, Enabled: true},
 		{Key: "tts", Name: "语音合成", Description: "把旁白变成自然、温柔的朗读。", Category: "音频", Capability: ai.CapTTS, Points: 1, MemberPoints: 1, Accent: "#6D597A", Inputs: []string{"text", "voice", "speed"}, Enabled: true},
 		{Key: "prompt-translate", Name: "提示词翻译", Description: "把中文场景描述转成结构化图像提示词。", Category: "文本", Capability: ai.CapText, Points: 1, MemberPoints: 1, Accent: "#577590", Inputs: []string{"prompt"}, Enabled: true},
 	}
@@ -586,9 +586,9 @@ func (s *Service) seedTools() {
 	}
 	preset := &ai.Preset{
 		ID:          idgen.New("pre"),
-		Name:        "月光下的温柔绘本",
+		Name:        "月光下的温柔星页",
 		Description: "低饱和蓝紫色、柔光、纸纤维质感。",
-		Prompt:      "月光、云朵、温柔的孩子、纸纤维质感、低饱和蓝紫配色、诗意的儿童绘本插画",
+		Prompt:      "月光、云朵、温柔的孩子、纸纤维质感、低饱和蓝紫配色、诗意的儿童故事插画",
 		Official:    true,
 		ToolKey:     "text-to-image",
 		CreatedAt:   time.Now().UTC().AddDate(0, -2, 0),
@@ -597,7 +597,7 @@ func (s *Service) seedTools() {
 	preset = &ai.Preset{
 		ID: idgen.New("pre"), Name: "雨夜城市插画",
 		Description: "湿润街道、暖色橱窗、电影感光影。",
-		Prompt:      "雨夜城市、湿润街道、暖色橱窗、电影感光影、儿童绘本插画",
+		Prompt:      "雨夜城市、湿润街道、暖色橱窗、电影感光影、儿童故事插画",
 		Official:    true, ToolKey: "text-to-image", CreatedAt: time.Now().UTC().AddDate(0, -1, 0),
 	}
 	s.presets[preset.ID] = preset
@@ -975,18 +975,18 @@ func (s *Service) seedBillingHistory(demoID, secondID string, now time.Time) {
 func (s *Service) seedCMS(now time.Time) {
 	articles := []cms.Article{
 		{
-			ID: idgen.New("art"), Type: cms.ArticleBlog, Title: "一本绘本从灵感到成书，要经过哪些步骤？",
+			ID: idgen.New("art"), Type: cms.ArticleBlog, Title: "一本星页从灵感到成书，要经过哪些步骤？",
 			Slug: "from-idea-to-picture-book", Summary: "我们拆解了星页创作流程里最重要的四个决定：故事、角色、分镜和场景。",
-			CoverURL: s.createArtwork("绘本创作四步流程", "编辑插画", "16:9"),
-			Tags:     []string{"创作方法", "绘本", "教程"}, Status: "published",
-			SEOKeywords: "AI绘本,绘本创作,星页",
+			CoverURL: s.createArtwork("星页创作四步流程", "编辑插画", "16:9"),
+			Tags:     []string{"创作方法", "星页", "教程"}, Status: "published",
+			SEOKeywords: "AI故事,星页创作,星页",
 			PublishedAt: now.AddDate(0, 0, -5), UpdatedAt: now.AddDate(0, 0, -5),
-			Content: `<p>真正让一本绘本成立的，不是单张漂亮的图，而是文字、画面和翻页节奏之间的互相成全。</p><h2>一、先找到情绪核心</h2><p>在写下情节之前，先写下你希望读者合上书时带走的那一种感觉。它可以是“被理解”，也可以是“世界仍然值得探索”。</p><h2>二、让角色拥有可被记住的特征</h2><p>不是每一个角色都需要复杂的背景，但主角应该有一件会反复出现的小物件或动作。它将成为画面的锚点。</p><h2>三、用分镜决定翻页</h2><p>绘本的悬念往往发生在翻页之前。每一页结尾都可以留下一个小问题，让读者愿意继续翻下去。</p><h2>四、让画面保留呼吸</h2><p>文字不必解释所有事情。留白、光线和角色视线，往往比完整的说明更有力量。</p>`,
+			Content: `<p>真正让一本星页成立的，不是单张漂亮的图，而是文字、画面和翻页节奏之间的互相成全。</p><h2>一、先找到情绪核心</h2><p>在写下情节之前，先写下你希望读者合上书时带走的那一种感觉。它可以是“被理解”，也可以是“世界仍然值得探索”。</p><h2>二、让角色拥有可被记住的特征</h2><p>不是每一个角色都需要复杂的背景，但主角应该有一件会反复出现的小物件或动作。它将成为画面的锚点。</p><h2>三、用分镜决定翻页</h2><p>星页的悬念往往发生在翻页之前。每一页结尾都可以留下一个小问题，让读者愿意继续翻下去。</p><h2>四、让画面保留呼吸</h2><p>文字不必解释所有事情。留白、光线和角色视线，往往比完整的说明更有力量。</p>`,
 		},
 		{
 			ID: idgen.New("art"), Type: cms.ArticleBlog, Title: "如何写好一段适合儿童阅读的旁白",
 			Slug: "narration-for-children", Summary: "短句、具体动作和可听见的声音，是让旁白自然流动的三个关键。",
-			CoverURL: s.createArtwork("儿童绘本旁白写作 月光", "暖色编辑插画", "16:9"),
+			CoverURL: s.createArtwork("儿童星页旁白写作 月光", "暖色编辑插画", "16:9"),
 			Tags:     []string{"写作", "旁白", "儿童"}, Status: "published",
 			PublishedAt: now.AddDate(0, 0, -14), UpdatedAt: now.AddDate(0, 0, -14),
 			Content: `<p>好的旁白不是把画面“讲一遍”，而是帮助读者听见画面里正在发生的声音。</p><p>试着把抽象的情绪换成具体动作：不说“她很难过”，而说“她把那封信折得很小，放进最里面的口袋”。</p><p>短句会让朗读更有呼吸，也能给插画留下空间。</p>`,
@@ -997,7 +997,7 @@ func (s *Service) seedCMS(now time.Time) {
 			CoverURL: s.createArtwork("星页 1.0 产品更新 星光", "产品视觉", "16:9"),
 			Tags:     []string{"更新日志", "产品"}, Status: "published",
 			PublishedAt: now.AddDate(0, 0, -2), UpdatedAt: now.AddDate(0, 0, -2),
-			Content: `<h2>新增</h2><ul><li>绘本四步创作向导与 AI 故事生成</li><li>可撤销、可保存版本的画布编辑器</li><li>作品审核、发布与公开阅读快照</li><li>平台管理后台的独立登录与审核队列</li></ul><h2>优化</h2><p>统一了创作积分预扣与失败退回规则，生成任务支持 SSE 与轮询恢复。</p>`,
+			Content: `<h2>新增</h2><ul><li>星页四步创作向导与 AI 故事生成</li><li>可撤销、可保存版本的画布编辑器</li><li>作品审核、发布与公开阅读快照</li><li>平台管理后台的独立登录与审核队列</li></ul><h2>优化</h2><p>统一了创作积分预扣与失败退回规则，生成任务支持 SSE 与轮询恢复。</p>`,
 		},
 		{
 			ID: idgen.New("art"), Type: cms.ArticleTutorial, Title: "第一次使用星页：从空白页到一本完整的书",
@@ -1005,7 +1005,7 @@ func (s *Service) seedCMS(now time.Time) {
 			CoverURL: s.createArtwork("星页新手教程 打开一本书", "教程插画", "16:9"),
 			Tags:     []string{"教程", "入门"}, Status: "published",
 			PublishedAt: now.AddDate(0, -1, 0), UpdatedAt: now.AddDate(0, -1, 0),
-			Content: `<p>打开创作台，选择“绘本创作”。输入主题后，你可以先生成故事，也可以导入已经写好的文档。</p><p>故事确认后再抽取角色。角色的外观描述会作为后续场景生成的统一参考。</p><p>完成分镜与画布后，点击右上角的发布。作品会先进入审核队列，通过后才出现在广场。</p>`,
+			Content: `<p>打开创作台，选择“星页创作”。输入主题后，你可以先生成故事，也可以导入已经写好的文档。</p><p>故事确认后再抽取角色。角色的外观描述会作为后续场景生成的统一参考。</p><p>完成分镜与画布后，点击右上角的发布。作品会先进入审核队列，通过后才出现在广场。</p>`,
 		},
 	}
 	for _, article := range articles {
@@ -1021,9 +1021,9 @@ func (s *Service) seedCMS(now time.Time) {
 		s.banners[item.ID] = &item
 	}
 	activities := []cms.Activity{
-		{ID: idgen.New("act"), Title: "2026 年全国青少年原创绘本征集", CoverURL: s.createArtwork("青少年原创绘本征集 星光奖杯", "活动主视觉", "16:9"), Level: "国家级", Kind: "竞赛", Summary: "用一页画，讲出你心里最想被听见的故事。", Content: "面向 6-15 岁青少年征集原创绘本作品，分幼儿组、小学组和中学组。作品需提交完整故事、插画和作者说明。", Location: "线上征集", StartAt: now.AddDate(-1, 0, 0), EndAt: now.AddDate(2, 2, 0), SignupCount: 1286, Capacity: 5000, Status: "published", Featured: true, AllowSubmissions: true, JudgingCriteria: "创意与原创性 30%；叙事完整度 30%；视觉一致性 25%；儿童适龄与安全 15%。"},
-		{ID: idgen.New("act"), Title: "城市里的自然观察员", CoverURL: s.createArtwork("城市自然观察员 植物 蓝天", "活动插画", "16:9"), Level: "市级", Kind: "展演", Summary: "在放学路上发现一朵花、一只鸟和一个新的故事。", Content: "提交一份自然观察记录，可以是绘本、摄影或短动画。优秀作品将在城市自然馆展出。", Location: "上海 · 城市自然馆", StartAt: now.AddDate(0, 1, 0), EndAt: now.AddDate(0, 4, 0), SignupCount: 846, Capacity: 2000, Status: "published", Featured: true},
-		{ID: idgen.New("act"), Title: "和爸爸妈妈一起做一本书", CoverURL: s.createArtwork("亲子绘本工作坊 桌上的书", "温馨活动主视觉", "16:9"), Level: "校级", Kind: "活动", Summary: "一个周末，一张桌子，两个人，一本属于你们的书。", Content: "亲子共同完成一本 6-12 页的绘本，鼓励使用家庭照片、手绘和声音。", Location: "星河实验小学", StartAt: now.AddDate(0, 0, 18), EndAt: now.AddDate(0, 0, 19), SignupCount: 62, Capacity: 80, Status: "published", Featured: true},
+		{ID: idgen.New("act"), Title: "2026 年全国青少年原创星页征集", CoverURL: s.createArtwork("青少年原创星页征集 星光奖杯", "活动主视觉", "16:9"), Level: "国家级", Kind: "竞赛", Summary: "用一页画，讲出你心里最想被听见的故事。", Content: "面向 6-15 岁青少年征集原创星页作品，分幼儿组、小学组和中学组。作品需提交完整故事、插画和作者说明。", Location: "线上征集", StartAt: now.AddDate(-1, 0, 0), EndAt: now.AddDate(2, 2, 0), SignupCount: 1286, Capacity: 5000, Status: "published", Featured: true, AllowSubmissions: true, JudgingCriteria: "创意与原创性 30%；叙事完整度 30%；视觉一致性 25%；儿童适龄与安全 15%。"},
+		{ID: idgen.New("act"), Title: "城市里的自然观察员", CoverURL: s.createArtwork("城市自然观察员 植物 蓝天", "活动插画", "16:9"), Level: "市级", Kind: "展演", Summary: "在放学路上发现一朵花、一只鸟和一个新的故事。", Content: "提交一份自然观察记录，可以是星页、摄影或短动画。优秀作品将在城市自然馆展出。", Location: "上海 · 城市自然馆", StartAt: now.AddDate(0, 1, 0), EndAt: now.AddDate(0, 4, 0), SignupCount: 846, Capacity: 2000, Status: "published", Featured: true},
+		{ID: idgen.New("act"), Title: "和爸爸妈妈一起做一本书", CoverURL: s.createArtwork("亲子星页工作坊 桌上的书", "温馨活动主视觉", "16:9"), Level: "校级", Kind: "活动", Summary: "一个周末，一张桌子，两个人，一本属于你们的书。", Content: "亲子共同完成一本 6-12 页的星页，鼓励使用家庭照片、手绘和声音。", Location: "星河实验小学", StartAt: now.AddDate(0, 0, 18), EndAt: now.AddDate(0, 0, 19), SignupCount: 62, Capacity: 80, Status: "published", Featured: true},
 	}
 	for _, activity := range activities {
 		item := activity
@@ -1064,7 +1064,7 @@ func (s *Service) seedCMS(now time.Time) {
 		}
 	}
 	faqs := []cms.FAQ{
-		{ID: idgen.New("faq"), Category: "会员", Question: "畅享版和全能版有什么区别？", Answer: "畅享版适合完整的个人绘本创作，包含 1200 积分和常用导出；全能版提供更大页数、角色一致性和 4K 动画，适合专业创作者。", Sort: 1},
+		{ID: idgen.New("faq"), Category: "会员", Question: "畅享版和全能版有什么区别？", Answer: "畅享版适合完整的个人星页创作，包含 1200 积分和常用导出；全能版提供更大页数、角色一致性和 4K 动画，适合专业创作者。", Sort: 1},
 		{ID: idgen.New("faq"), Category: "积分", Question: "生成失败的积分会退回吗？", Answer: "会。所有生成任务都会先预扣积分；如果任务失败或主动取消，预扣积分会自动退回，并在积分明细中留下记录。", Sort: 2},
 		{ID: idgen.New("faq"), Category: "创作", Question: "我可以导入已经写好的故事吗？", Answer: "可以。支持 docx、txt、md、pdf 和图片导入。导入后仍可编辑故事、角色和分镜。", Sort: 3},
 		{ID: idgen.New("faq"), Category: "版权", Question: "我创作的作品版权归谁？", Answer: "作品的原创表达权归创作者。使用 AI 生成内容时仍需遵守内容规范，并保留必要的 AIGC 标识。", Sort: 4},
@@ -1093,8 +1093,8 @@ func (s *Service) seedCMS(now time.Time) {
 func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time) {
 	courses := []education.Course{
 		{
-			ID: idgen.New("crs"), Title: "用 AI 讲一个家乡故事", Summary: "从地方文化调研到绘本成书，完成一次跨学科的创作项目。",
-			CoverURL: s.createArtwork("家乡故事 AI绘本课程 田野", "课程主视觉", "16:9"), Grade: "小学 3-6 年级",
+			ID: idgen.New("crs"), Title: "用 AI 讲一个家乡故事", Summary: "从地方文化调研到星页成书，完成一次跨学科的创作项目。",
+			CoverURL: s.createArtwork("家乡故事 AI故事课程 田野", "课程主视觉", "16:9"), Grade: "小学 3-6 年级",
 			Category: "AIGC 创作", Level: "精品课", LessonCount: 4, Duration: 180, TeacherName: "苏老师", TeacherTitle: "信息科技教师",
 			StudentCount: 1286, Rating: 4.9, Status: "published", Featured: true, CreatedAt: now.AddDate(0, -4, 0),
 			Lessons: []education.Lesson{
@@ -1110,7 +1110,7 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 			Category: "教师赋能", Level: "专题课", LessonCount: 3, Duration: 120, TeacherName: "周予安", TeacherTitle: "课程设计师",
 			StudentCount: 742, Rating: 4.8, Status: "published", Featured: true, CreatedAt: now.AddDate(0, -3, 0),
 			Lessons: []education.Lesson{
-				{ID: idgen.New("lsn"), Title: "绘本中的留白", Duration: 40, Sort: 1, Summary: "文字与图像如何互相补充。", Content: "不是所有信息都要被画出来，留白让读者参与。"},
+				{ID: idgen.New("lsn"), Title: "星页中的留白", Duration: 40, Sort: 1, Summary: "文字与图像如何互相补充。", Content: "不是所有信息都要被画出来，留白让读者参与。"},
 				{ID: idgen.New("lsn"), Title: "声音如何改变节奏", Duration: 40, Sort: 2, Summary: "旁白、音效和翻页之间的关系。", Content: "在翻页前留半拍，悬念会自然出现。"},
 				{ID: idgen.New("lsn"), Title: "课堂项目评估", Duration: 40, Sort: 3, Summary: "从创意、叙事、视觉和协作四个维度反馈。", Content: "避免只用画得像不像评价学生作品。"},
 			},
@@ -1149,11 +1149,11 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 			CreatedBy: "苏老师", CreatedAt: now.AddDate(0, -2, -8), UpdatedAt: now.AddDate(0, -1, -2),
 		},
 		{
-			ID: idgen.New("tpl"), OrganizationID: orgID, Title: "绘本创作四维评价量表",
+			ID: idgen.New("tpl"), OrganizationID: orgID, Title: "星页创作四维评价量表",
 			Type: "rubric", Grade: "小学全段", Subject: "语文 / 美术",
 			Summary: "从创意、叙事、视觉和协作四个维度提供可观察的课堂反馈。",
 			Content: "创意：是否有独特视角？\n叙事：人物愿望与变化是否清楚？\n视觉：角色与场景是否一致？\n协作：是否倾听并回应同伴建议？\n每条按 1-4 分记录证据，不只评价绘画技巧。",
-			Tags:    []string{"评价", "绘本", "课堂"}, Status: "published", UsageCount: 27,
+			Tags:    []string{"评价", "星页", "课堂"}, Status: "published", UsageCount: 27,
 			CreatedBy: "周予安", CreatedAt: now.AddDate(0, -3, 0), UpdatedAt: now.AddDate(0, 0, -6),
 		},
 	}
@@ -1163,7 +1163,7 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 	}
 	assignment := &education.Assignment{
 		ID: idgen.New("asg"), OrganizationID: orgID, ClassID: classID, CourseID: courses[2].ID,
-		Title: "我的家乡故事 · 6 页绘本", Description: "完成一个 6 页以内的原创绘本，包含角色卡、故事和至少三页场景画面。",
+		Title: "我的家乡故事 · 6 页星页", Description: "完成一个 6 页以内的原创星页，包含角色卡、故事和至少三页场景画面。",
 		DueAt: now.AddDate(0, 0, 12), Status: "active", SubmittedCount: 0, TotalCount: 28,
 		CreatedAt: now.AddDate(0, 0, -6),
 	}

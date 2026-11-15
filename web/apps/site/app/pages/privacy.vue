@@ -3,10 +3,10 @@ useSeoMeta({ title: "隐私政策与未成年人保护 · 星页", description: 
 </script>
 
 <template>
-  <div class="legal-page">
+  <div class="legal-page information-refresh">
     <section class="legal-hero"><p class="public-eyebrow">PRIVACY & CHILDREN</p><h1>隐私政策与<br /><em>未成年人保护</em></h1><p>版本 2026-01 · 数据最小化 · 可追溯的同意记录</p></section>
     <div class="public-content legal-layout">
-      <aside><a href="#collect">我们收集什么</a><a href="#use">如何使用</a><a href="#children">儿童与家长</a><a href="#rights">你的权利</a><a href="#security">存储与安全</a></aside>
+      <aside aria-label="隐私政策目录"><strong>本页目录</strong><a href="#collect">我们收集什么</a><a href="#use">如何使用</a><a href="#children">儿童与家长</a><a href="#rights">你的权利</a><a href="#security">存储与安全</a><NuxtLink to="/terms">用户协议 →</NuxtLink></aside>
       <article class="legal-body">
         <section id="collect"><h2>1. 我们收集哪些信息</h2><p>完成账号注册、登录和创作所必要的信息，例如手机号、昵称、作品内容和生成任务记录。支付、发票与退款信息由支付服务商和平台财务流程处理。</p><p>我们不会收集与提供服务无关的敏感个人信息。上传真实人物照片或语音前，请确认你拥有合法授权。</p></section>
         <section id="use"><h2>2. 信息如何被使用</h2><p>用于提供创作与阅读服务、保持会话安全、处理任务与积分、进行内容审核、提供客服与教育支持、履行法律义务及改善产品体验。</p><p>生成任务会记录必要的请求摘要与结果状态，以支持重试、退款和审计。供应商密钥、服务端配置和内部日志不对用户可见。</p></section>

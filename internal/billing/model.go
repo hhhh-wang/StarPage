@@ -89,6 +89,7 @@ type Subscription struct {
 
 type Order struct {
 	ID                      string     `json:"id"`
+	IdempotencyKey          string     `json:"idempotencyKey,omitempty"`
 	UserID                  string     `json:"userId"`
 	UserName                string     `json:"userName,omitempty"`
 	Kind                    string     `json:"kind"`

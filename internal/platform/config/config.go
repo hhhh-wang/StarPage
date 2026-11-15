@@ -2,10 +2,13 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hhhh-wang/starpage/internal/platform/upstream"
 )
 
 // Config contains process-level settings required by the API and worker.
@@ -33,6 +36,7 @@ type Config struct {
 	SMSWebhookToken            string
 	WeChatWebhookURL           string
 	WeChatWebhookToken         string
+	NotificationPrivateHosts   []string
 	SMTPAddr                   string
 	SMTPUsername               string
 	SMTPPassword               string
@@ -50,8 +54,14 @@ type Config struct {
 	ObjectStorageBrokerToken   string
 	AIGatewayURL               string
 	AIGatewayToken             string
+	AIUpstreamPrivateHosts     []string
 	RendererURL                string
 	RendererToken              string
+	RendererPrivateHosts       []string
+	RendererNodePath           string
+	RendererWorkerPath         string
+	RendererFontDirectory      string
+	MediaUpstreamPrivateHosts  []string
 	WeChatPayBaseURL           string
 	WeChatPayMchID             string
 	WeChatPayAppID             string
@@ -67,6 +77,7 @@ type Config struct {
 	WorkerAPIURL               string
 	UploadDir                  string
 	ChromePath                 string
+	FFprobePath                string
 	GlobalAPILimit             int
 	GlobalAPIWindow            time.Duration
 }
@@ -96,6 +107,7 @@ func Load() Config {
 		SMSWebhookToken:            os.Getenv("SMS_WEBHOOK_TOKEN"),
 		WeChatWebhookURL:           strings.TrimRight(valueOrDefault("WECHAT_WEBHOOK_URL", ""), "/"),
 		WeChatWebhookToken:         os.Getenv("WECHAT_WEBHOOK_TOKEN"),
+		NotificationPrivateHosts:   splitCSV(os.Getenv("NOTIFICATION_UPSTREAM_PRIVATE_HOSTS")),
 		SMTPAddr:                   os.Getenv("SMTP_ADDR"),
 		SMTPUsername:               os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:               os.Getenv("SMTP_PASSWORD"),
@@ -113,8 +125,14 @@ func Load() Config {
 		ObjectStorageBrokerToken:   os.Getenv("OBJECT_STORAGE_BROKER_TOKEN"),
 		AIGatewayURL:               strings.TrimRight(valueOrDefault("AI_GATEWAY_URL", ""), "/"),
 		AIGatewayToken:             os.Getenv("AI_GATEWAY_TOKEN"),
+		AIUpstreamPrivateHosts:     splitCSV(os.Getenv("AI_UPSTREAM_PRIVATE_HOSTS")),
 		RendererURL:                strings.TrimRight(valueOrDefault("RENDERER_URL", ""), "/"),
 		RendererToken:              os.Getenv("RENDERER_TOKEN"),
+		RendererPrivateHosts:       splitCSV(os.Getenv("RENDERER_UPSTREAM_PRIVATE_HOSTS")),
+		RendererNodePath:           os.Getenv("RENDERER_NODE_PATH"),
+		RendererWorkerPath:         os.Getenv("RENDERER_WORKER_PATH"),
+		RendererFontDirectory:      os.Getenv("RENDERER_FONT_DIRECTORY"),
+		MediaUpstreamPrivateHosts:  splitCSV(os.Getenv("MEDIA_UPSTREAM_PRIVATE_HOSTS")),
 		WeChatPayBaseURL:           strings.TrimRight(valueOrDefault("WECHAT_PAY_BASE_URL", "https://api.mch.weixin.qq.com"), "/"),
 		WeChatPayMchID:             os.Getenv("WECHAT_PAY_MCH_ID"),
 		WeChatPayAppID:             os.Getenv("WECHAT_PAY_APP_ID"),
@@ -130,6 +148,7 @@ func Load() Config {
 		WorkerAPIURL:               strings.TrimRight(valueOrDefault("WORKER_API_URL", "http://127.0.0.1:8080"), "/"),
 		UploadDir:                  valueOrDefault("UPLOAD_DIR", "data/uploads"),
 		ChromePath:                 os.Getenv("CHROME_PATH"),
+		FFprobePath:                os.Getenv("FFPROBE_PATH"),
 		GlobalAPILimit:             intValueOrDefault("GLOBAL_API_RATE_LIMIT", 3000, 1),
 		GlobalAPIWindow:            time.Duration(intValueOrDefault("GLOBAL_API_RATE_WINDOW_SECONDS", 60, 1)) * time.Second,
 	}
@@ -147,6 +166,43 @@ func (c Config) MockPaymentsEnabled() bool {
 // Validate prevents production from silently starting with local demo secrets
 // or without the persistence and task infrastructure required by the contracts.
 func (c Config) Validate() error {
+	for name, hosts := range map[string][]string{"RENDERER_UPSTREAM_PRIVATE_HOSTS": c.RendererPrivateHosts, "MEDIA_UPSTREAM_PRIVATE_HOSTS": c.MediaUpstreamPrivateHosts} {
+		if upstream.ValidatePrivateHosts(hosts) != nil {
+			return fmt.Errorf("%s must contain exact host names or IP addresses", name)
+		}
+	}
+	if c.RendererURL != "" {
+		target, err := url.Parse(c.RendererURL)
+		if err != nil || (upstream.Policy{PrivateHosts: c.RendererPrivateHosts}).CheckURL(target) != nil {
+			return fmt.Errorf("RENDERER_URL must use an allowed address without embedded credentials or query parameters")
+		}
+	}
+	if err := upstream.ValidatePrivateHosts(c.NotificationPrivateHosts); err != nil {
+		return fmt.Errorf("NOTIFICATION_UPSTREAM_PRIVATE_HOSTS must contain exact host names or IP addresses")
+	}
+	notificationPolicy := upstream.Policy{PrivateHosts: c.NotificationPrivateHosts}
+	for name, value := range map[string]string{"SMS_WEBHOOK_URL": c.SMSWebhookURL, "WECHAT_WEBHOOK_URL": c.WeChatWebhookURL, "EXPRESS_WEBHOOK_URL": c.ExpressWebhookURL} {
+		if value == "" {
+			continue
+		}
+		target, err := url.Parse(value)
+		if err != nil || notificationPolicy.CheckURL(target) != nil {
+			return fmt.Errorf("%s must use an allowed HTTP(S) address without embedded credentials or query parameters", name)
+		}
+	}
+	if err := upstream.ValidatePrivateHosts(c.AIUpstreamPrivateHosts); err != nil {
+		return fmt.Errorf("AI_UPSTREAM_PRIVATE_HOSTS must contain exact host names or IP addresses")
+	}
+	policy := upstream.Policy{PrivateHosts: c.AIUpstreamPrivateHosts}
+	for name, value := range map[string]string{"AI_GATEWAY_URL": c.AIGatewayURL, "TTS_PROVIDER_URL": c.TTSProviderURL} {
+		if value == "" {
+			continue
+		}
+		target, err := url.Parse(value)
+		if err != nil || policy.CheckURL(target) != nil {
+			return fmt.Errorf("%s must use an allowed HTTP(S) address without embedded credentials or query parameters", name)
+		}
+	}
 	if !strings.EqualFold(strings.TrimSpace(c.Environment), "production") {
 		return nil
 	}

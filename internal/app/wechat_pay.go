@@ -43,6 +43,10 @@ func (s *Service) CreateWeChatNativePayment(userID, orderID string) (*WeChatPaym
 		s.mu.RUnlock()
 		return nil, apperr.Conflict("订单状态不允许发起支付")
 	}
+	if order.PaymentMethod != "wechat" {
+		s.mu.RUnlock()
+		return nil, apperr.BadRequest("该订单未选择微信支付")
+	}
 	if order.AmountCents <= 0 {
 		s.mu.RUnlock()
 		return nil, apperr.BadRequest("订单无需支付")

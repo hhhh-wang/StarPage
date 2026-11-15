@@ -1,57 +1,25 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi } from "~/composables/useSiteApi";
-import type { Article } from "~/types";
-
-const route = useRoute();
-const router = useRouter();
-const api = useSiteApi();
-const toast = useSiteToast();
-const { data: article, error } = await useAsyncData(`article-${route.params.slug}`, () =>
-  api.get<Article>(`/api/public/v1/cms/articles/${String(route.params.slug)}`),
-);
-
-const readingMinutes = computed(() => {
-  const text = article.value?.content.replace(/<[^>]+>/g, "") || "";
-  return Math.max(2, Math.round(text.length / 400));
-});
-
-async function share() {
-  if (!import.meta.client) return;
-  if (navigator.share) {
-    await navigator.share({ title: article.value?.title, text: article.value?.summary, url: window.location.href }).catch(() => undefined);
-    return;
-  }
-  await navigator.clipboard.writeText(window.location.href);
-  toast.success("文章链接已复制");
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import SiteIcon from '~/components/SiteIcon.vue';
+import ContentShare from '~/components/ContentShare.vue';
+import { useSiteApi } from '~/composables/useSiteApi';
+import { articleType, blogParams, blogQuery, editorialDate } from '~/utils/editorial';
+import { studioLink } from '~/utils/public-navigation';
+import type { Article } from '~/types';
+const route = useRoute(), api = useSiteApi();
+const slug = computed(() => String(route.params.slug));
+const { data: article, pending, error, refresh } = await useAsyncData(() => `article:${slug.value}`, () => api.get<Article>(`/api/public/v1/cms/articles/${encodeURIComponent(slug.value)}`));
+const studioBase = String(useRuntimeConfig().public.studioBase);
+const body = ref<HTMLElement | null>(null);
+const outline = ref<Array<{ id: string; text: string; level: string }>>([]);
+const shareOpen = ref(false);
+const readingMinutes = computed(() => Math.max(1, Math.ceil((article.value?.content.replace(/<[^>]*>/g, '').length || 0) / 400)));
+async function buildOutline() {
+  await nextTick();
+  outline.value = Array.from(body.value?.querySelectorAll('h2,h3') || []).map((heading, index) => { const id = `article-section-${index + 1}`; heading.id = id; return { id, text: heading.textContent || '段落', level: heading.tagName }; });
 }
-
-useSeoMeta({
-  title: computed(() => `${article.value?.title || "文章"} · 星页 StarPage`),
-  description: computed(() => article.value?.summary || ""),
-  ogTitle: computed(() => article.value?.title || ""),
-  ogDescription: computed(() => article.value?.summary || ""),
-  ogImage: computed(() => article.value?.coverUrl || ""),
-});
+watch(article, () => { shareOpen.value = false; if (import.meta.client) void buildOutline(); });
+onMounted(buildOutline);
+useSeoMeta({ title: computed(() => `${article.value?.title || '文章'} · 星页`), description: computed(() => article.value?.summary || ''), ogTitle: computed(() => article.value?.title || ''), ogImage: computed(() => article.value?.coverUrl || '') });
 </script>
-
-<template>
-  <div v-if="error" class="public-empty page-padding"><SiteIcon name="book" :size="28" /><strong>文章不存在</strong><NuxtLink class="public-primary-cta" to="/blog">返回博客</NuxtLink></div>
-  <article v-else-if="article" class="article-page">
-    <header class="article-hero">
-      <div class="article-breadcrumb"><NuxtLink to="/blog">创作博客</NuxtLink><SiteIcon name="chevron-right" :size="13" /><span>{{ article.tags[0] || "方法" }}</span></div>
-      <div class="article-title-block"><div class="article-kicker"><span>{{ article.tags[0] || "创作方法" }}</span><time>{{ formatDate(article.publishedAt) }} · {{ readingMinutes }} 分钟阅读</time></div><h1>{{ article.title }}</h1><p>{{ article.summary }}</p><div class="article-author-row"><span class="article-author">{{ article.tags[0]?.slice(0, 1) || "星" }}</span><div><strong>星页创作编辑部</strong><small>把复杂的事，写得再清楚一点</small></div><button @click="share"><SiteIcon name="share" :size="16" /> 分享</button></div></div>
-      <div class="article-cover" :style="{ backgroundImage: `url(${article.coverUrl})` }" />
-    </header>
-    <div class="article-body-layout">
-      <aside class="article-aside"><span>IN THIS NOTE</span><a href="#content">正文</a><a href="#takeaway">带走一件事</a><button @click="share"><SiteIcon name="share" :size="14" /> 分享文章</button></aside>
-      <div class="article-body">
-        <div id="content" class="article-html" v-html="article.content" />
-        <div id="takeaway" class="article-takeaway"><span>✦</span><div><strong>带走一件事</strong><p>创作不是把所有答案都想清楚之后才开始。先写下一个具体的动作，故事会沿着它自己长出来。</p></div></div>
-        <div class="article-tags"><span v-for="tag in article.tags" :key="tag">{{ tag }}</span></div>
-        <div class="article-next"><NuxtLink to="/blog"><SiteIcon name="arrow-left" :size="16" /> 返回全部文章</NuxtLink><a href="http://localhost:5180/create/book">用今天读到的方法开始创作 <SiteIcon name="arrow-right" :size="15" /></a></div>
-      </div>
-      <aside class="article-right-rail"><div class="article-side-card"><span>✦</span><h3>把故事写下来</h3><p>从一个主题开始，完成一本属于你的绘本。</p><a href="http://localhost:5180/create/book">开始创作 <SiteIcon name="arrow-right" :size="14" /></a></div></aside>
-    </div>
-  </article>
-</template>
+<template><div class="editorial-page"><div v-if="error" class="site-empty editorial-load-error"><h1>文章暂时无法打开</h1><p>{{ error.message }}</p><div class="editorial-actions"><button :disabled="pending" @click="refresh()">重新加载</button><NuxtLink to="/blog">返回博客</NuxtLink></div></div><div v-else-if="pending || !article" class="site-empty" role="status">正在读取文章…</div><article v-else class="editorial-article"><NuxtLink :to="{ path: '/blog', query: blogParams(blogQuery(route.query)) }" class="editorial-back"><SiteIcon name="arrow-left" :size="18" />返回文章列表</NuxtLink><header class="editorial-article-head"><div class="editorial-kicker"><span>{{ articleType(article.type) }}</span><time :datetime="article.publishedAt">{{ editorialDate(article.publishedAt) }}</time><span>约 {{ readingMinutes }} 分钟阅读</span></div><h1>{{ article.title }}</h1><p>{{ article.summary }}</p><div class="editorial-author"><span v-if="article.authorName">{{ article.authorName }}</span><span v-else>星页内容</span><button @click="shareOpen = true"><SiteIcon name="share" :size="18" />分享文章</button></div><img v-if="article.coverUrl" class="editorial-article-cover" v-media-src="article.coverUrl" alt="" /></header><div class="editorial-article-layout"><aside class="editorial-outline"><strong>文章目录</strong><a href="#article-content">正文</a><a v-for="heading in outline" :key="heading.id" :href="`#${heading.id}`" :class="{ sub: heading.level === 'H3' }">{{ heading.text }}</a></aside><div><div v-if="article.content" id="article-content" ref="body" class="editorial-richtext" v-media-html="article.content" /><p v-else class="site-empty">文章正文正在准备中。</p><div class="editorial-tags"><span v-for="tag in article.tags || []" :key="tag">{{ tag }}</span></div><div class="editorial-article-foot"><NuxtLink :to="{ path: '/blog', query: blogParams(blogQuery(route.query)) }">返回文章列表</NuxtLink><a :href="studioLink(studioBase, '/create/book')">把灵感写成星页 <SiteIcon name="arrow-right" :size="18" /></a></div></div></div></article><ContentShare :open="shareOpen" :title="article?.title || '星页文章'" :summary="article?.summary" :path="`/blog/${encodeURIComponent(slug)}`" @close="shareOpen = false" /></div></template>

@@ -3,11 +3,12 @@ package httpserver
 import "net/http"
 
 func (s *server) freeQuota(w http.ResponseWriter, r *http.Request) {
-	quota, err := s.service.FreeQuota(userID(r))
+	quota, err := s.service.FreeQuotaContext(r.Context(), actorFrom(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, quota)
 }
 
@@ -21,5 +22,11 @@ func (s *server) claimDailyPoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminPointsReconciliation(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.ReconcilePointsSummary())
+	result, err := s.service.PointsReconciliationContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, result)
 }

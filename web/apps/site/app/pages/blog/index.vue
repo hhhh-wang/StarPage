@@ -1,84 +1,26 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
-import { useSiteApi } from "~/composables/useSiteApi";
-import type { Article } from "~/types";
-
-const route = useRoute();
-const router = useRouter();
-const api = useSiteApi();
-const activeType = ref(String(route.query.type || "all"));
-const search = ref(String(route.query.q || ""));
-const page = ref(Number(route.query.page || 1));
-let searchTimer: number | undefined;
-
-const { data, pending, refresh } = await useAsyncData(
-  "public-articles",
-  () => api.get<{ items: Article[]; total: number; page: number; pageSize: number }>("/api/public/v1/cms/articles", {
-    type: activeType.value,
-    q: search.value.trim(),
-    page: page.value,
-    pageSize: 9,
-  }),
-  { watch: [activeType, page] },
-);
-
-const tabs = [
-  { value: "all", label: "全部内容" },
-  { value: "blog", label: "创作博客" },
-  { value: "tutorial", label: "使用教程" },
-  { value: "changelog", label: "更新日志" },
-];
-const featured = computed(() => data.value?.items[0]);
-const rest = computed(() => data.value?.items.slice(1) ?? []);
-const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.total || 0) / (data.value?.pageSize || 9))));
-
-function setType(value: string) {
-  activeType.value = value;
-  page.value = 1;
-  void router.replace({ query: { ...(value !== "all" ? { type: value } : {}), ...(search.value ? { q: search.value } : {}) } });
-}
-
-function onSearch() {
-  if (searchTimer) window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => {
-    page.value = 1;
-    void refresh();
-  }, 380);
-}
-
-function changePage(next: number) {
-  page.value = Math.max(1, Math.min(totalPages.value, next));
-}
-
-useSeoMeta({
-  title: "创作博客与教程 · 星页 StarPage",
-  description: "关于 AI 绘本创作的方法、儿童叙事、产品更新与使用教程。",
+import { computed, ref, watch } from 'vue';
+import SiteIcon from '~/components/SiteIcon.vue';
+import { useSiteApi } from '~/composables/useSiteApi';
+import { blogQuery, blogParams, articleType, editorialDate } from '~/utils/editorial';
+import { squarePageNumbers } from '~/utils/square-query';
+import type { Article } from '~/types';
+const route = useRoute(), router = useRouter(), api = useSiteApi();
+const filter = computed(() => blogQuery(route.query));
+const search = ref(filter.value.q);
+const tabs = [{ value: 'all', label: '全部文章' }, { value: 'blog', label: '创作博客' }, { value: 'tutorial', label: '使用教程' }, { value: 'changelog', label: '更新日志' }];
+const { data, pending, error, refresh } = await useAsyncData(() => `blog:${JSON.stringify(filter.value)}`, async () => {
+  const requested = { ...filter.value };
+  const result = await api.get<{ items: Article[]; total: number; page: number; pageSize: number }>('/api/public/v1/cms/articles', { ...requested, pageSize: 9 });
+  return { ...result, requested: JSON.stringify(requested) };
 });
+const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.total || 0) / (data.value?.pageSize || 9))));
+const numbers = computed(() => squarePageNumbers(filter.value.page, totalPages.value));
+async function change(patch: Partial<ReturnType<typeof blogQuery>>) { await router.push({ query: blogParams({ ...filter.value, page: 1, ...patch }) }); }
+function searchArticles() { return change({ q: search.value.trim() }); }
+function articlePath(article: Article) { return { path: `/blog/${encodeURIComponent(article.slug)}`, query: { ...(filter.value.q ? { q: filter.value.q } : {}), ...(filter.value.type !== 'all' ? { type: filter.value.type } : {}), ...(filter.value.page > 1 ? { page: filter.value.page } : {}) } }; }
+watch(() => filter.value.q, value => { search.value = value; });
+watch([data, pending], () => { if (!pending.value && data.value?.requested === JSON.stringify(filter.value) && data.value.page !== filter.value.page) void router.replace({ query: blogParams({ ...filter.value, page: data.value.page }) }); });
+useSeoMeta({ title: '创作博客与使用教程 · 星页', description: '阅读创作方法、使用教程和产品更新，从故事、画面到课堂实践，找到下一次创作的灵感。' });
 </script>
-
-<template>
-  <div class="blog-page">
-    <section class="blog-hero">
-      <div><p class="public-eyebrow">FROM THE STUDIO</p><h1>关于故事、画面<br />和<em>如何把它们放在一起</em></h1><p>创作方法、产品更新、教育现场，以及一些值得我们慢下来想一想的事。</p></div>
-      <div class="blog-hero-art"><span class="blog-sheet sheet-a">写<br />故事</span><span class="blog-sheet sheet-b">画<br />画面</span><span class="blog-sheet sheet-c">读<br />回声</span><span class="blog-quote">“</span></div>
-    </section>
-    <section class="public-content blog-content">
-      <div class="blog-toolbar"><div class="public-segmented"><button v-for="tab in tabs" :key="tab.value" :class="{ active: activeType === tab.value }" @click="setType(tab.value)">{{ tab.label }}</button></div><label class="blog-search"><SiteIcon name="search" :size="16" /><input v-model="search" placeholder="搜索文章" @input="onSearch" /></label></div>
-      <div v-if="pending" class="blog-grid"><div v-for="i in 6" :key="i" class="blog-card skeleton-card"><div class="skeleton blog-card-cover" /></div></div>
-      <template v-else-if="data?.items.length">
-        <NuxtLink v-if="featured" :to="`/blog/${featured.slug}`" class="blog-featured">
-          <div class="blog-featured-cover" :style="{ backgroundImage: `url(${featured.coverUrl})` }" />
-          <div class="blog-featured-copy"><div class="article-kicker"><span>{{ featured.tags[0] || "创作方法" }}</span><time>{{ formatDate(featured.publishedAt) }}</time></div><h2>{{ featured.title }}</h2><p>{{ featured.summary }}</p><span class="article-read">阅读全文 <SiteIcon name="arrow-right" :size="15" /></span></div>
-        </NuxtLink>
-        <div class="blog-grid">
-          <NuxtLink v-for="article in rest" :key="article.id" :to="`/blog/${article.slug}`" class="blog-card">
-            <div class="blog-card-cover" :style="{ backgroundImage: `url(${article.coverUrl})` }"><span>{{ article.tags[0] || "创作" }}</span></div>
-            <div class="blog-card-copy"><time>{{ formatDate(article.publishedAt, { month: "long", day: "numeric" }) }}</time><h3>{{ article.title }}</h3><p>{{ article.summary }}</p><span>阅读 <SiteIcon name="arrow-right" :size="14" /></span></div>
-          </NuxtLink>
-        </div>
-      </template>
-      <div v-else class="public-empty"><SiteIcon name="book" :size="28" /><strong>没有找到文章</strong><p>试试其他关键词。</p></div>
-      <div v-if="totalPages > 1" class="public-pagination"><button :disabled="page <= 1" @click="changePage(page - 1)"><SiteIcon name="chevron-left" :size="17" /></button><button v-for="number in totalPages" :key="number" :class="{ active: page === number }" @click="changePage(number)">{{ number }}</button><button :disabled="page >= totalPages" @click="changePage(page + 1)"><SiteIcon name="chevron-right" :size="17" /></button></div>
-    </section>
-  </div>
-</template>
+<template><div class="editorial-page"><header class="editorial-hero"><p class="public-eyebrow">READ, LEARN & CREATE</p><h1>关于创作，<br /><em>把方法讲清楚</em></h1><p>故事、画面、课堂与工具。读一篇文章，带着新的想法继续创作。</p></header><section><div class="editorial-toolbar"><nav aria-label="文章分类"><button v-for="tab in tabs" :key="tab.value" :aria-pressed="filter.type === tab.value" @click="change({ type: tab.value })">{{ tab.label }}</button></nav><form @submit.prevent="searchArticles"><label class="site-sr-only" for="article-search">搜索文章</label><input id="article-search" v-model="search" type="search" maxlength="200" placeholder="搜索标题、摘要或标签" @keydown.enter="($event.isComposing) && $event.preventDefault()" /><button type="submit"><SiteIcon name="search" :size="18" />搜索</button></form></div><div class="editorial-results-heading"><h2>{{ tabs.find(tab => tab.value === filter.type)?.label }}</h2><span v-if="data && !pending">共 {{ data.total }} 篇</span><button v-if="filter.q" class="site-text-button" @click="search = ''; change({ q: '' })">清除“{{ filter.q }}”</button></div><div v-if="error" class="site-error" role="alert"><strong>文章暂时加载失败</strong><p>{{ error.message }}</p><button :disabled="pending" @click="refresh()">重新加载</button></div><div v-else-if="pending" class="editorial-card-grid" role="status" aria-label="文章加载中"><div v-for="i in 6" :key="i" class="public-work-skeleton" /></div><div v-else-if="data?.items.length" class="editorial-card-grid"><NuxtLink v-for="article in data.items" :key="article.id" :to="articlePath(article)" class="editorial-card"><img v-if="article.coverUrl" v-media-src="article.coverUrl" alt="" loading="lazy" /><div v-else class="editorial-card-placeholder"><SiteIcon name="book" :size="34" /></div><div class="editorial-card-copy"><div class="editorial-kicker"><span>{{ articleType(article.type) }}</span><time :datetime="article.publishedAt">{{ editorialDate(article.publishedAt) }}</time></div><h3>{{ article.title }}</h3><p>{{ article.summary || '打开文章，阅读全文。' }}</p><div class="editorial-tags"><span v-for="tag in (article.tags || []).slice(0, 3)" :key="tag">{{ tag }}</span></div><span class="editorial-read">阅读全文 <SiteIcon name="arrow-right" :size="18" /></span></div></NuxtLink></div><div v-else class="site-empty"><h3>{{ filter.q ? '没有匹配的文章' : '这里还没有文章' }}</h3><p>可以试试其他关键词或分类。</p></div><nav v-if="!pending && !error && totalPages > 1" class="discover-pagination" aria-label="文章分页"><button :disabled="filter.page <= 1" @click="change({ page: 1 })">首页</button><button :disabled="filter.page <= 1" @click="change({ page: filter.page - 1 })">上一页</button><button v-for="number in numbers" :key="number" :class="{ active: filter.page === number }" :aria-current="filter.page === number ? 'page' : undefined" @click="change({ page: number })">{{ number }}</button><button :disabled="filter.page >= totalPages" @click="change({ page: filter.page + 1 })">下一页</button><button :disabled="filter.page >= totalPages" @click="change({ page: totalPages })">末页</button></nav></section></div></template>

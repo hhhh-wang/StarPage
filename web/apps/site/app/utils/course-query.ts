@@ -1,0 +1,3 @@
+import { queryPage, queryText } from './editorial';
+export function courseQuery(query: Record<string, unknown>) { const sort = queryText(query, 'sort'); return { q: queryText(query, 'q'), grade: queryText(query, 'grade', 80), category: queryText(query, 'category', 80), sort: ['latest', 'popular', 'rating'].includes(sort) ? sort : 'latest', page: queryPage(query) }; }
+export function courseParams(filter: ReturnType<typeof courseQuery>): Record<string,string> { return { ...(filter.q ? { q: filter.q } : {}), ...(filter.grade ? { grade: filter.grade } : {}), ...(filter.category ? { category: filter.category } : {}), ...(filter.sort !== 'latest' ? { sort: filter.sort } : {}), ...(filter.page > 1 ? { page: String(filter.page) } : {}) }; }

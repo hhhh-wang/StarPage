@@ -83,6 +83,7 @@ type Activity struct {
 }
 
 type ActivitySignup struct {
+	ReviewNote string    `json:"reviewNote,omitempty"`
 	ID         string    `json:"id"`
 	ActivityID string    `json:"activityId"`
 	UserID     string    `json:"userId,omitempty"`
@@ -116,6 +117,7 @@ type ActivitySubmission struct {
 	CoverURL      string               `json:"coverUrl"`
 	Status        string               `json:"status"`
 	Note          string               `json:"note,omitempty"`
+	ReviewNote    string               `json:"reviewNote,omitempty"`
 	AverageScore  float64              `json:"averageScore"`
 	JudgeCount    int                  `json:"judgeCount"`
 	Scores        []ActivityJudgeScore `json:"scores,omitempty"`

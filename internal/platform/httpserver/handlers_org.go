@@ -3,13 +3,15 @@ package httpserver
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) orgDashboard(w http.ResponseWriter, r *http.Request) {
-	dashboard, err := s.service.OrgDashboard(actorFrom(r))
+	dashboard, err := s.service.OrgDashboardContext(r.Context(), actorFrom(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -18,7 +20,12 @@ func (s *server) orgDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgMembers(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgMembers(actorFrom(r), queryString(r, "role", ""), queryString(r, "q", "")))
+	items, err := s.service.OrgMembersContext(r.Context(), actorFrom(r), queryString(r, "role", ""), queryString(r, "q", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgCreateMember(w http.ResponseWriter, r *http.Request) {
@@ -36,9 +43,17 @@ func (s *server) orgCreateMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgImportMembers(w http.ResponseWriter, r *http.Request) {
+	if err := s.service.RequireOrgPermission(actorFrom(r), "members.write"); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	input, err := decodeJSON[[]app.CreateOrgMemberInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if len(input) == 0 || len(input) > 100 {
+		writeError(w, r, apperr.BadRequest("批量导入需为 1–100 行"))
 		return
 	}
 	success, failures := s.service.ImportOrgMembers(actorFrom(r), input)
@@ -55,13 +70,14 @@ func (s *server) orgUpdateMemberStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		Status string `json:"status"`
+		Status         string `json:"status"`
+		ExpectedStatus string `json:"expectedStatus"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	member, appErr := s.service.UpdateOrgMemberStatus(actorFrom(r), memberID, input.Status)
+	member, appErr := s.service.SetOrgMemberStatus(actorFrom(r), memberID, input.Status, input.ExpectedStatus)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -89,7 +105,12 @@ func (s *server) orgUpdateMemberGuardian(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) orgClasses(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgClasses(actorFrom(r)))
+	items, err := s.service.OrgClassesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgCreateClass(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +128,21 @@ func (s *server) orgCreateClass(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgCourses(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgCourses(actorFrom(r)))
+	items, err := s.service.OrgCoursesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgTemplates(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgTemplates(actorFrom(r), queryString(r, "q", ""), queryString(r, "status", "")))
+	items, err := s.service.OrgTemplatesContext(r.Context(), actorFrom(r), queryString(r, "q", ""), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgUpsertTemplate(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +166,18 @@ func (s *server) orgUseTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	template, appErr := s.service.UseOrgTemplate(actorFrom(r), templateID)
+	requestKey := ""
+	if r.ContentLength != 0 {
+		input, decodeErr := decodeJSON[struct {
+			RequestKey string `json:"requestKey"`
+		}](w, r)
+		if decodeErr != nil {
+			writeError(w, r, decodeErr)
+			return
+		}
+		requestKey = input.RequestKey
+	}
+	template, appErr := s.service.UseOrgTemplateWithKey(actorFrom(r), templateID, requestKey)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -144,7 +186,12 @@ func (s *server) orgUseTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgAssignments(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgAssignments(actorFrom(r)))
+	items, err := s.service.OrgAssignmentsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgCreateAssignment(w http.ResponseWriter, r *http.Request) {
@@ -162,11 +209,22 @@ func (s *server) orgCreateAssignment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgWorks(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgWorks(actorFrom(r)))
+	rows, err := s.service.OrgWorksContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) orgExhibitions(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgExhibitions(actorFrom(r)))
+	items, err := s.service.OrgExhibitionsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) orgUpsertExhibition(w http.ResponseWriter, r *http.Request) {
@@ -198,11 +256,22 @@ func (s *server) orgDeleteExhibition(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgAssets(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgAssets(actorFrom(r)))
+	values, err := s.service.OrgAssetsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) orgQuota(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgQuota(actorFrom(r)))
+	quota, err := s.service.OrgQuotaContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, quota)
 }
 
 func (s *server) orgAllocatePoints(w http.ResponseWriter, r *http.Request) {
@@ -220,13 +289,14 @@ func (s *server) orgAllocatePoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgLearningExport(w http.ResponseWriter, r *http.Request) {
-	body, filename, appErr := s.service.OrgLearningExport(actorFrom(r))
+	body, filename, appErr := s.service.OrgLearningExportContext(r.Context(), actorFrom(r))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }
@@ -247,7 +317,13 @@ func (s *server) orgUpsertCourse(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgFeaturedWorks(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgFeaturedWorks(actorFrom(r)))
+	rows, err := s.service.OrgFeaturedWorksContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) orgFeatureWork(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +364,7 @@ func (s *server) orgAssignmentSubmissions(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.OrgAssignmentSubmissions(actorFrom(r), assignmentID)
+	result, appErr := s.service.OrgAssignmentSubmissionsContext(r.Context(), actorFrom(r), assignmentID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -302,12 +378,21 @@ func (s *server) orgReviewAssignmentSubmission(w http.ResponseWriter, r *http.Re
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.ReviewSubmissionInput](w, r)
+	input, err := decodeJSON[struct {
+		Score               *int       `json:"score"`
+		Feedback            string     `json:"feedback"`
+		ExpectedSubmittedAt *time.Time `json:"expectedSubmittedAt"`
+		ExpectedReviewedAt  *string    `json:"expectedReviewedAt"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	submission, appErr := s.service.ReviewAssignmentSubmission(actorFrom(r), submissionID, input)
+	if input.Score == nil {
+		writeError(w, r, apperr.BadRequest("请填写评分，0 为有效分数"))
+		return
+	}
+	submission, appErr := s.service.ReviewAssignmentSubmission(actorFrom(r), submissionID, app.ReviewSubmissionInput{Score: *input.Score, Feedback: input.Feedback, ExpectedSubmittedAt: input.ExpectedSubmittedAt, ExpectedReviewedAt: input.ExpectedReviewedAt})
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -330,5 +415,38 @@ func (s *server) orgUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) orgAudit(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.OrgAudit(actorFrom(r)))
+	values, err := s.service.OrgAuditContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
+}
+
+func (s *server) orgOperation(w http.ResponseWriter, r *http.Request) {
+	if err := s.service.RequireOrgPermission(actorFrom(r), ""); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := s.service.Persist(r.Context()); err != nil {
+		writeError(w, r, apperr.CommitUnconfirmed())
+		return
+	}
+	operation, err := s.service.OrgOperationContext(r.Context(), actorFrom(r), chi.URLParam(r, "requestKey"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, operation)
+}
+
+func (s *server) orgWorkPreview(w http.ResponseWriter, r *http.Request) {
+	preview, err := s.service.OrgWorkPreviewContext(r.Context(), actorFrom(r), chi.URLParam(r, "workID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, preview)
 }

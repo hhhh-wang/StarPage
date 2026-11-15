@@ -1,87 +1,43 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
-import { formatApiError } from "@starpage/api-client";
-
-import OrgIcon from "../components/OrgIcon.vue";
-import { api } from "../lib/api";
-import { useOrgSession } from "../stores/session";
-import { useOrgToast } from "../stores/toast";
-import type { OrgDashboard } from "../types";
-
-const router = useRouter();
-const toast = useOrgToast();
-const session = useOrgSession();
-const data = ref<OrgDashboard | null>(null);
-const loading = ref(true);
-
-const quotaPercent = computed(() => {
-  if (!data.value?.pointsQuota) return 0;
-  return Math.round((data.value.pointsUsed / data.value.pointsQuota) * 100);
-});
-const dateLabel = computed(() => new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" }).format(new Date()));
-
-async function load() {
-  loading.value = true;
-  try {
-    data.value = await api.get<OrgDashboard>("/api/org/v1/dashboard");
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {useRouter} from 'vue-router';
+import {formatApiError} from '@starpage/api-client';
+import OrgIcon from '../components/OrgIcon.vue';
+import {api,API_BASE_URL} from '../lib/api';
+import {useOrgSession} from '../stores/session';
+import type {OrgDashboard} from '../types';
+import './dashboard/overview.css';
+const session=useOrgSession(),router=useRouter();
+const data=ref<OrgDashboard|null>(null),loading=ref(false),error=ref(''),downloading=ref(false),downloadError=ref('');
+const classQuery=ref(''),classPage=ref(1),imageErrors=ref<string[]>([]);
+let version=0,downloadVersion=0,disposed=false;
+const remaining=computed(()=>Math.max(0,Number(data.value?.pointsQuota||0)-Number(data.value?.pointsUsed||0)));
+const quotaPercent=computed(()=>data.value&&data.value.pointsQuota>0?Math.min(100,Math.max(0,data.value.pointsUsed/data.value.pointsQuota*100)):null);
+const classes=computed(()=>(data.value?.classActivity||[]).filter(row=>`${row.name} ${row.classId}`.toLowerCase().includes(classQuery.value.trim().toLowerCase())));
+const classPages=computed(()=>Math.max(1,Math.ceil(classes.value.length/10))),visibleClasses=computed(()=>classes.value.slice((classPage.value-1)*10,classPage.value*10));
+const teacher=computed(()=>data.value?.scope==='classes'||session.admin?.role==='teacher');
+function account(){return `${session.admin?.id||''}:${session.organization?.id||''}:${session.generation||0}`;}
+async function load(){
+  if(!session.can('dashboard.read')||disposed)return;const current=++version,identity=account(),organizationId=session.organization?.id;loading.value=true;error.value='';
+  try{const response=await api.get<OrgDashboard>('/api/org/v1/dashboard');if(disposed||current!==version||account()!==identity||!session.can('dashboard.read'))return;
+    if(response.organization.id!==organizationId||response.scope!==(session.admin?.role==='teacher'?'classes':'organization'))throw new Error('概览范围与当前机构身份不一致，请重新登录核对。');data.value=response;imageErrors.value=[];classPage.value=Math.min(classPage.value,classPages.value);
+  }catch(failure){if(!disposed&&current===version&&account()===identity)error.value=formatApiError(failure);}finally{if(current===version)loading.value=false;}
 }
-
-function date(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-async function exportLearning() {
-  try {
-    const token = localStorage.getItem("starpage.orgAdmin.accessToken") || "";
-    const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
-    const response = await fetch(`${base}/api/org/v1/learning/export`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) {
-      toast.error("学情导出失败，请检查权限");
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "机构学情.csv";
-    anchor.click();
-    URL.revokeObjectURL(url);
-    toast.success("学情 CSV 已下载");
-  } catch {
-    toast.error("学情导出失败，请稍后重试");
-  }
-}
-
-onMounted(load);
+async function exportLearning(){if(downloading.value||!session.can('learning.export'))return;const current=++downloadVersion,identity=account();downloading.value=true;downloadError.value='';try{const blob=await api.assetBlob('/api/org/v1/learning/export');if(disposed||current!==downloadVersion||identity!==account()||!session.can('learning.export'))return;const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download='机构学情.csv';document.body.appendChild(anchor);anchor.click();anchor.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(failure){if(!disposed&&current===downloadVersion&&identity===account())downloadError.value=formatApiError(failure);}finally{if(current===downloadVersion)downloading.value=false;}}
+function number(value:unknown){return Number.isFinite(Number(value))?Number(value).toLocaleString('zh-CN'):'—';}
+function date(value:unknown){return typeof value==='string'&&!value.startsWith('0001-')&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'尚无记录';}
+function workStatus(value:string){return ({published:'公开发布',draft:'草稿',review:'待审核',reviewing:'待审核',rejected:'已驳回',archived:'已归档'} as Record<string,string>)[value]||value;}
+function cover(value:string){if(!value||/[\\\u0000-\u0020]/.test(value)||value.startsWith('//'))return '';try{const url=new URL(value,API_BASE_URL||window.location.origin);return ['https:','http:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';}catch{return '';}}
+function go(path:string,permission:string){if(session.can(permission))void router.push(path);}
+watch(classQuery,()=>classPage.value=1);
+watch(()=>`${account()}:${session.can('dashboard.read')}`,()=>{version++;downloadVersion++;loading.value=false;downloading.value=false;data.value=null;error.value='';downloadError.value='';if(session.can('dashboard.read'))void load();});
+onMounted(()=>void load());onBeforeUnmount(()=>{disposed=true;version++;downloadVersion++;});
 </script>
-
-<template>
-  <div class="org-dashboard">
-    <div class="org-page-head"><div><p class="org-eyebrow">SCHOOL OVERVIEW</p><h2>{{ data?.organization.name || "机构概览" }}</h2><p>{{ dateLabel }} · {{ session.admin?.role === 'teacher' ? '数据限定为你负责班级的学生与作品。' : '所有数据限定在当前学校租户内。' }}</p></div><div class="org-head-actions"><button v-if="session.can('audit.read')" class="org-secondary" @click="exportLearning"><OrgIcon name="download" :size="15" /> 导出学情</button><button class="org-secondary" @click="load"><OrgIcon name="refresh" :size="15" /> 刷新</button><button v-if="session.can('members.write')" class="org-primary" @click="router.push('/members')"><OrgIcon name="plus" :size="15" /> 添加成员</button></div></div>
-    <div v-if="loading" class="org-metric-grid"><div v-for="i in 4" :key="i" class="org-panel"><div class="skeleton org-skeleton-block" /></div></div>
-    <template v-else-if="data">
-      <section class="org-metric-grid">
-        <article class="org-metric"><span class="org-metric-icon green"><OrgIcon name="users" :size="20" /></span><strong>{{ data.studentCount }}</strong><span>学生</span><small>{{ data.teacherCount }} 位教师 · {{ data.classCount }} 个班级 · 今日活跃 {{ data.activeToday }}</small></article>
-        <article class="org-metric"><span class="org-metric-icon amber"><OrgIcon name="courses" :size="20" /></span><strong>{{ data.courseCount }}</strong><span>校本课程</span><small>{{ data.classCount }} 个班级正在使用</small></article>
-        <article class="org-metric"><span class="org-metric-icon blue"><OrgIcon name="works" :size="20" /></span><strong>{{ data.workCount }}</strong><span>学生作品</span><small>{{ data.published }} 个已在校内展示</small></article>
-        <article class="org-metric"><span class="org-metric-icon rose"><OrgIcon name="quota" :size="20" /></span><strong>{{ data.pointsUsed.toLocaleString() }}</strong><span>已用积分</span><small>7 日活跃 {{ data.activeWeek }} · 30 日活跃 {{ data.activeMonth }}</small></article>
-      </section>
-      <div class="org-dashboard-grid">
-        <section class="org-panel org-quota-panel"><div class="org-panel-head"><div><p class="org-eyebrow">ANNUAL QUOTA</p><h3>年度创作配额</h3></div><button class="org-text-btn" @click="router.push('/quota')">分配管理 <OrgIcon name="chevron-right" :size="13" /></button></div><div class="org-quota-hero"><div class="org-quota-ring" :style="{ '--percent': `${quotaPercent * 3.6}deg` }"><div><strong>{{ quotaPercent }}%</strong><span>已使用</span></div></div><div><p><strong>{{ (data.pointsQuota - data.pointsUsed).toLocaleString() }}</strong> 积分可用</p><span>优先保障课程与作业任务，教师可按班级申请追加。</span><div class="org-quota-legend"><span><i /> 已使用 {{ data.pointsUsed.toLocaleString() }}</span><span><i /> 剩余 {{ (data.pointsQuota - data.pointsUsed).toLocaleString() }}</span></div></div></div><div class="org-quota-tip"><OrgIcon name="shield" :size="16" /><span>配额只在本机构内流转，不与其他租户共享。</span></div></section>
-        <section class="org-panel"><div class="org-panel-head"><div><p class="org-eyebrow">RECENT WORKS</p><h3>最近的学生作品</h3></div><button class="org-text-btn" @click="router.push('/works')">全部作品 <OrgIcon name="chevron-right" :size="13" /></button></div><div class="org-recent-works"><article v-for="work in data.recentWorks.slice(0, 4)" :key="work.id"><div :style="{ backgroundImage: `url(${work.coverUrl})` }" /><div><strong>{{ work.title }}</strong><small>{{ work.ownerName }} · {{ work.pageCount }} 页</small></div><span class="org-status" :class="work.status">{{ work.status === "published" ? "已展示" : work.status === "draft" ? "草稿" : "审核中" }}</span></article><div v-if="!data.recentWorks.length" class="org-empty-small">学生开始创作后，作品会出现在这里。</div></div></section>
-      </div>
-      <div class="org-dashboard-lower">
-        <section class="org-panel"><div class="org-panel-head"><div><p class="org-eyebrow">CLASS ACTIVITY</p><h3>班级创作动态</h3></div><button class="org-text-btn" @click="router.push('/courses')">班级管理 <OrgIcon name="chevron-right" :size="13" /></button></div><div class="org-class-list"><div v-for="item in data.classActivity" :key="item.classId"><span class="org-class-icon"><OrgIcon name="users" :size="17" /></span><div><strong>{{ item.name }}</strong><small>7 日活跃 {{ item.activeDays }} 人 · {{ item.workCount }} 个作品 · 作业提交 {{ item.submittedAssignments }} · 已点评 {{ item.reviewedAssignments }} · 课程完成 {{ item.completedLessons }}/{{ item.totalLessons }} · 最后活动 {{ date(item.lastActive) }}</small><span class="org-class-bar"><i :style="{ width: `${Math.min(100, item.workCount * 12)}%` }" /></span></div><span>{{ item.totalLessons ? Math.round((item.completedLessons / item.totalLessons) * 100) : 0 }}%</span><button @click="router.push('/courses')"><OrgIcon name="chevron-right" :size="14" /></button></div><div v-if="!data.classActivity.length" class="org-empty-small">还没有班级，去课程与班级中创建第一个班级。</div></div></section>
-        <section class="org-panel org-todo-panel"><div class="org-panel-head"><div><p class="org-eyebrow">QUICK START</p><h3>接下来可以做什么</h3></div></div><button @click="router.push('/members')"><span><OrgIcon name="upload" :size="17" /></span><div><strong>批量导入学生</strong><small>用账号导入开始新的学期</small></div><OrgIcon name="chevron-right" :size="14" /></button><button @click="router.push('/courses')"><span><OrgIcon name="calendar" :size="17" /></span><div><strong>创建班级与作业</strong><small>把课程分配给学生</small></div><OrgIcon name="chevron-right" :size="14" /></button><button @click="router.push('/works')"><span><OrgIcon name="works" :size="17" /></span><div><strong>查看校内作品</strong><small>发现值得展示的学生创作</small></div><OrgIcon name="chevron-right" :size="14" /></button></section>
-      </div>
-    </template>
-  </div>
-</template>
+<template><div class="org-entry-dashboard"><header class="org-page-head"><div><p class="org-eyebrow">SCHOOL OVERVIEW</p><h2>{{ session.orgName }}</h2><p>{{ teacher?'统计范围：负责班级的有效师生及作品。':'统计范围：当前机构的有效师生及作品。' }}</p><small v-if="data">生成于 {{ date(data.generatedAt) }}</small></div><div class="org-head-actions"><button v-if="session.can('learning.export')" class="org-secondary" :disabled="downloading" @click="exportLearning"><OrgIcon name="download" :size="19" />{{ downloading?'导出中…':'导出学情' }}</button><button class="org-secondary" :disabled="loading" @click="load"><OrgIcon name="refresh" :size="19" />刷新概览</button><button v-if="session.can('members.write')" class="org-primary" @click="go('/members','members.write')">管理成员</button></div></header><div v-if="error" class="org-error" role="alert">{{ error }}<button :disabled="loading" @click="load">重新读取概览</button></div><div v-if="downloadError" class="org-error" role="alert">{{ downloadError }}<button :disabled="downloading" @click="exportLearning">重试学情导出</button></div><p v-if="loading&&!data" class="org-entry-loading" role="status">读取机构概览…</p><template v-else-if="data">
+  <section class="org-overview-metrics" aria-label="机构统计"><article><span>有效学生</span><strong>{{ number(data.studentCount) }}</strong><p>{{ number(data.teacherCount) }} 位教师 · {{ number(data.classCount) }} 个班级</p></article><article><span>{{ teacher?'班级可学课程':'机构课程库' }}</span><strong>{{ number(data.courseCount) }}</strong><p>{{ teacher?'只统计负责班级的公开或本机构已发布课程。':'课程库数量包含各状态校本课程。' }}</p></article><article><span>成员作品</span><strong>{{ number(data.workCount) }}</strong><p>{{ number(data.published) }} 部公开发布，公开审核与校内推荐独立。</p></article><article><span>学生平均课程完成率</span><strong>{{ data.completionRate.toFixed(1) }}%</strong><p>按有已分配可学课时的学生计算。</p></article></section>
+  <section class="org-overview-activity" aria-label="成员活跃"><div><strong>{{ number(data.activeToday) }}</strong><span>近 24 小时活跃</span></div><div><strong>{{ number(data.activeWeek) }}</strong><span>近 7 天活跃</span></div><div><strong>{{ number(data.activeMonth) }}</strong><span>近 30 天活跃</span></div><p>按有效成员的登录、作品更新、学习完成与作业提交记录统计。</p></section>
+  <div class="org-overview-grid"><section class="org-panel org-overview-panel"><header><div><p class="org-eyebrow">ANNUAL QUOTA</p><h3>机构年度配额</h3></div><button v-if="session.can('quota.read')" class="org-text-btn" @click="go('/quota','quota.read')">{{ teacher?'查看可分配积分':'查看配额管理' }}</button></header><div class="org-overview-quota"><div><strong>{{ quotaPercent===null?'未设置':quotaPercent.toFixed(1)+'%' }}</strong><span>年度配额已使用</span></div><progress :value="quotaPercent||0" max="100" aria-label="机构年度配额使用比例" /><dl><div><dt>年度额度</dt><dd>{{ number(data.pointsQuota) }}</dd></div><div><dt>已使用</dt><dd>{{ number(data.pointsUsed) }}</dd></div><div><dt>当前可用</dt><dd>{{ number(remaining) }}</dd></div></dl><p v-if="data.pointsUsed>data.pointsQuota" class="org-error">已使用积分超过当前年度额度，请联系机构管理员核对。</p><p class="org-help">{{ teacher?'年度配额是机构整体数据；教师课堂发放使用个人可分配积分。':'配额仅在当前机构内分配；成员余额和年度额度分别记录。' }}</p></div></section>
+    <section class="org-panel org-overview-panel"><header><div><p class="org-eyebrow">RECENT WORKS</p><h3>最近成员作品</h3></div><button v-if="session.can('works.read')" class="org-text-btn" @click="go('/works','works.read')">查看校内作品</button></header><div v-if="data.recentWorks.length" class="org-overview-works"><article v-for="work in data.recentWorks" :key="work.id"><img v-if="cover(work.coverUrl)&&!imageErrors.includes(work.id)" v-media-src="cover(work.coverUrl)" :alt="work.title+'封面'" loading="lazy" @error="imageErrors.push(work.id)" /><span v-else class="org-cover-empty">{{ imageErrors.includes(work.id)?'封面读取失败':'暂无封面' }}</span><div><strong>{{ work.title }}</strong><p>{{ work.ownerName }} · {{ number(work.pageCount) }} 页</p><small>{{ date(work.updatedAt) }}</small><button v-if="imageErrors.includes(work.id)" class="org-text-btn" @click="imageErrors=imageErrors.filter(id=>id!==work.id)">重试封面</button></div><span>{{ workStatus(work.status) }}</span></article></div><p v-else class="org-overview-empty">当前范围内暂无成员作品。</p></section></div>
+  <section class="org-panel org-overview-panel"><header><div><p class="org-eyebrow">CLASS LEARNING</p><h3>班级学习记录</h3></div><button v-if="session.can('classes.read')" class="org-text-btn" @click="go('/courses','classes.read')">课程与班级</button></header><label class="org-overview-search">搜索班级<input v-model="classQuery" type="search" placeholder="班级名称或 ID" /></label><p class="org-help">完成课时按班级成员分配计算；学生同时属于多个班级时，机构平均完成率按学生去重。表格可左右滚动。</p><div v-if="visibleClasses.length" class="org-overview-table-wrap" role="region" aria-label="班级学习统计" tabindex="0"><table class="org-overview-table"><thead><tr><th>班级</th><th>有效学生 / 活跃</th><th>作品 / 作业</th><th>完成课时</th><th>最近活动</th></tr></thead><tbody><tr v-for="row in visibleClasses" :key="row.classId"><td><strong>{{ row.name }}</strong><small>{{ row.classId }}</small></td><td>{{ number(row.studentCount) }} 位学生<small>近 7 天 {{ number(row.activeWeek) }} 人活跃</small></td><td>{{ number(row.workCount) }} 部作品<small>作业提交 {{ row.submittedAssignments }} · 已点评 {{ row.reviewedAssignments }}</small></td><td><template v-if="row.totalLessons"><strong>{{ row.completedLessons }} / {{ row.totalLessons }}</strong><small>{{ (row.completedLessons/row.totalLessons*100).toFixed(1) }}%</small></template><span v-else>未分配可学课时</span></td><td>{{ date(row.lastActive) }}</td></tr></tbody></table></div><p v-else class="org-overview-empty">{{ data.classActivity.length?'没有符合搜索的班级。':'当前范围内暂无班级学习记录。' }}</p><nav v-if="classPages>1" class="org-overview-pagination"><button class="org-secondary" :disabled="classPage<=1" @click="classPage--">上一页</button><span>{{ classPage }} / {{ classPages }}</span><button class="org-secondary" :disabled="classPage>=classPages" @click="classPage++">下一页</button></nav></section>
+  <section class="org-overview-links"><RouterLink v-if="session.can('members.write')" to="/members"><OrgIcon name="users" :size="22" /><div><strong>管理教师与学生</strong><p>按机构账号维护有效成员与班级归属。</p></div></RouterLink><RouterLink v-if="session.can('courses.read')" to="/courses"><OrgIcon name="courses" :size="22" /><div><strong>查看课程与作业</strong><p>按当前任课范围进入课程、班级和作业。</p></div></RouterLink><RouterLink v-if="session.can('works.read')" to="/works"><OrgIcon name="works" :size="22" /><div><strong>查看校内作品</strong><p>校内推荐不会自动改变作品公开状态。</p></div></RouterLink></section>
+</template></div></template>

@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 
@@ -9,11 +10,21 @@ import (
 )
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.HomePage())
+	result, err := s.service.HomePageContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) publicTopics(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.PublicTopics())
+	result, err := s.service.PublicTopicsContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) publicTopic(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +33,7 @@ func (s *server) publicTopic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	topic, cards, appErr := s.service.PublicTopic(topicID)
+	topic, cards, appErr := s.service.PublicTopicContext(r.Context(), topicID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -40,7 +51,12 @@ func (s *server) publications(w http.ResponseWriter, r *http.Request) {
 		Page:     queryInt(r, "page", 1),
 		PageSize: queryInt(r, "pageSize", 12),
 	}
-	writeSuccess(w, r, http.StatusOK, s.service.ListPublications(actorFrom(r).UserID, filter))
+	result, err := s.service.ListPublicationsContext(r.Context(), actorFrom(r).UserID, filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) publication(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +65,7 @@ func (s *server) publication(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	detail, err := s.service.GetPublication(actorFrom(r).UserID, publicationID)
+	detail, err := s.service.GetPublicationContext(r.Context(), actorFrom(r).UserID, publicationID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -63,7 +79,10 @@ func (s *server) recordView(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	s.service.RecordView(publicationID)
+	if err := s.service.RecordView(publicationID); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	writeSuccess(w, r, http.StatusOK, map[string]bool{"recorded": true})
 }
 
@@ -73,7 +92,7 @@ func (s *server) getReadingProgress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	progress, appErr := s.service.GetReadingProgress(userID(r), publicationID)
+	progress, appErr := s.service.ReadingProgressContext(r.Context(), userID(r), publicationID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -109,7 +128,7 @@ func (s *server) publicComments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	detail, appErr := s.service.GetPublication("", publicationID)
+	detail, appErr := s.service.GetPublicationContext(r.Context(), "", publicationID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -123,7 +142,7 @@ func (s *server) publicSeries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.SeriesPage(seriesID)
+	result, appErr := s.service.SeriesPageContext(r.Context(), seriesID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -132,7 +151,11 @@ func (s *server) publicSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) articles(w http.ResponseWriter, r *http.Request) {
-	result := s.service.Articles(queryString(r, "type", ""), queryString(r, "q", ""), queryInt(r, "page", 1), queryInt(r, "pageSize", 9))
+	result, err := s.service.ArticlesContext(r.Context(), queryString(r, "type", ""), queryString(r, "q", ""), queryInt(r, "page", 1), queryInt(r, "pageSize", 9))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	writeSuccess(w, r, http.StatusOK, result)
 }
 
@@ -142,7 +165,7 @@ func (s *server) article(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	article, appErr := s.service.Article(slug)
+	article, appErr := s.service.ArticleContext(r.Context(), slug)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -151,7 +174,12 @@ func (s *server) article(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) activities(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Activities())
+	items, err := s.service.ActivitiesContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +188,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	activity, appErr := s.service.Activity(activityID)
+	activity, appErr := s.service.ActivityContext(r.Context(), activityID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -174,11 +202,12 @@ func (s *server) activityCompetition(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	view, appErr := s.service.ActivityCompetition(activityID, userID(r))
+	view, appErr := s.service.ActivityCompetitionContext(r.Context(), actorFrom(r), activityID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, view)
 }
 
@@ -221,15 +250,31 @@ func (s *server) signupActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) myActivitySignups(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.MyActivitySignups(userID(r)))
+	rows, err := s.service.MyActivitySignupsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) faqs(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.FAQs())
+	items, err := s.service.FAQsContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) notices(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Notices())
+	items, err := s.service.NoticesContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) courses(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +284,12 @@ func (s *server) courses(w http.ResponseWriter, r *http.Request) {
 		Query:    queryString(r, "q", ""),
 		Sort:     queryString(r, "sort", ""),
 	}
-	writeSuccess(w, r, http.StatusOK, s.service.Courses(filter))
+	items, err := s.service.CoursesContext(r.Context(), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) course(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +298,7 @@ func (s *server) course(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	course, appErr := s.service.Course(courseID)
+	course, appErr := s.service.CourseContext(r.Context(), courseID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -275,11 +325,35 @@ func (s *server) kidsHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apperr.Forbidden("儿童创意乐园当前未开放"))
 		return
 	}
-	writeSuccess(w, r, http.StatusOK, s.service.KidsHome())
+	result, err := s.service.KidsHomeContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) favoritePublications(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.FavoritePublications(userID(r)))
+	result, err := s.service.FavoritePublicationsContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
+}
+
+func (s *server) myReports(w http.ResponseWriter, r *http.Request) {
+	publicationID := strings.TrimSpace(queryString(r, "publicationId", ""))
+	if publicationID == "" {
+		writeError(w, r, apperr.BadRequest("请选择要查询的作品"))
+		return
+	}
+	result, err := s.service.MyReportsContext(r.Context(), userID(r), publicationID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) toggleLike(w http.ResponseWriter, r *http.Request) {

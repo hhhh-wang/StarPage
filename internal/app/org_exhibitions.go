@@ -8,28 +8,40 @@ import (
 
 	"github.com/hhhh-wang/starpage/internal/education"
 	"github.com/hhhh-wang/starpage/internal/identity"
+	"github.com/hhhh-wang/starpage/internal/orgadmin"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type OrgExhibitionInput struct {
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	CoverURL    string    `json:"coverUrl"`
-	WorkIDs     []string  `json:"workIds"`
-	StartAt     time.Time `json:"startAt"`
-	EndAt       time.Time `json:"endAt"`
-	Status      string    `json:"status"`
-	Sort        int       `json:"sort"`
-}
+type OrgExhibitionInput = education.InstitutionExhibitionInput
 
 func (s *Service) OrgExhibitions(actor identity.Actor) []education.OrgExhibition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]education.OrgExhibition, 0)
+	actor, err := s.orgActorLocked(actor, "works.read")
+	if err != nil {
+		return result
+	}
+	visible := s.orgVisibleMembersLocked(actor)
 	for _, exhibition := range s.orgExhibitions {
-		if exhibition.OrganizationID == actor.OrganizationID {
-			result = append(result, copyValue(*exhibition))
+		if exhibition != nil && exhibition.OrganizationID == actor.OrganizationID {
+			view := copyValue(*exhibition)
+			if actor.Role == identity.RoleTeacher {
+				view.WorkIDs = []string{}
+				for _, id := range exhibition.WorkIDs {
+					work := s.works[id]
+					if work != nil && work.DeletedAt == nil && visible[work.OwnerID] {
+						view.WorkIDs = append(view.WorkIDs, id)
+					}
+				}
+				if len(view.WorkIDs) == 0 {
+					continue
+				}
+				view.CoverURL = s.works[view.WorkIDs[0]].CoverURL
+			}
+			result = append(result, view)
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool {
@@ -42,22 +54,33 @@ func (s *Service) OrgExhibitions(actor identity.Actor) []education.OrgExhibition
 }
 
 func (s *Service) UpsertOrgExhibition(actor identity.Actor, exhibitionID string, input OrgExhibitionInput) (*education.OrgExhibition, error) {
-	if !identity.OrgRoleCanManage(actor.Role) {
-		return nil, apperr.Forbidden("当前机构角色无展映编排权限")
+	var err error
+	input.RequestKey, err = orgadmin.ValidateRequestKey(input.RequestKey)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	title := strings.TrimSpace(input.Title)
-	if title == "" || len([]rune(title)) > 80 {
-		return nil, apperr.BadRequest("展映标题需为 1-80 个字符")
-	}
-	status := strings.TrimSpace(input.Status)
-	if status == "" {
-		status = "draft"
-	}
-	if status != "draft" && status != "published" && status != "archived" {
-		return nil, apperr.BadRequest("展映状态需为 draft、published 或 archived")
+	digest, err := orgInputDigest(input)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.orgActorLocked(actor, "works.write")
+	if err != nil {
+		return nil, err
+	}
+	if exhibitionID == "" {
+		if operation, operationErr := s.orgOperationLocked(actor, input.RequestKey, "exhibition.create", digest); operationErr != nil {
+			return nil, operationErr
+		} else if operation != nil {
+			exhibition := s.orgExhibitions[operation.ResourceID]
+			if exhibition == nil || exhibition.OrganizationID != actor.OrganizationID {
+				return nil, apperr.Conflict("原展映创建已完成，但当前记录不可读")
+			}
+			result := copyValue(*exhibition)
+			return &result, nil
+		}
+	}
 	now := time.Now().UTC()
 	exhibition := s.orgExhibitions[exhibitionID]
 	if exhibitionID != "" && (exhibition == nil || exhibition.OrganizationID != actor.OrganizationID) {
@@ -66,16 +89,6 @@ func (s *Service) UpsertOrgExhibition(actor identity.Actor, exhibitionID string,
 	workIDs, usageErr := s.normalizeExhibitionWorksLocked(actor.OrganizationID, input.WorkIDs)
 	if usageErr != nil {
 		return nil, usageErr
-	}
-	startAt, endAt := input.StartAt, input.EndAt
-	if startAt.IsZero() {
-		startAt = now
-	}
-	if endAt.IsZero() {
-		endAt = startAt.AddDate(0, 0, 7)
-	}
-	if !endAt.After(startAt) {
-		return nil, apperr.BadRequest("展映结束时间必须晚于开始时间")
 	}
 	action := "org.exhibition.update"
 	before := map[string]any{}
@@ -88,34 +101,37 @@ func (s *Service) UpsertOrgExhibition(actor identity.Actor, exhibitionID string,
 	} else {
 		before = map[string]any{"title": exhibition.Title, "status": exhibition.Status, "workCount": len(exhibition.WorkIDs)}
 	}
-	exhibition.Title = title
-	exhibition.Description = truncateRunes(strings.TrimSpace(input.Description), 500)
-	exhibition.WorkIDs = workIDs
-	exhibition.CoverURL = strings.TrimSpace(input.CoverURL)
-	if exhibition.CoverURL == "" && len(workIDs) > 0 {
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, exhibition.UpdatedAt) {
+		return nil, apperr.Conflict("展映已被修改，请重新读取后核对")
+	}
+	input.WorkIDs = workIDs
+	next, err := education.PrepareInstitutionExhibition(*exhibition, input, now)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if next.CoverURL == "" && len(workIDs) > 0 {
 		if work := s.works[workIDs[0]]; work != nil {
-			exhibition.CoverURL = work.CoverURL
+			next.CoverURL = work.CoverURL
 		}
 	}
-	exhibition.StartAt = startAt
-	exhibition.EndAt = endAt
-	exhibition.Status = status
-	exhibition.Sort = input.Sort
-	exhibition.UpdatedAt = now
-	s.orgExhibitions[exhibition.ID] = exhibition
-	s.auditChangeLocked(actor, action, "org_exhibition", exhibition.ID, "保存校内展映《"+exhibition.Title+"》",
-		before, map[string]any{"title": exhibition.Title, "status": exhibition.Status, "workCount": len(exhibition.WorkIDs)})
+	s.orgExhibitions[next.ID] = &next
+	s.auditChangeLocked(actor, action, "org_exhibition", next.ID, "保存校内展映《"+next.Title+"》",
+		before, map[string]any{"title": next.Title, "status": next.Status, "workCount": len(next.WorkIDs)})
+	if exhibitionID == "" {
+		s.recordOrgOperationLocked(actor, input.RequestKey, "exhibition.create", digest, next.ID, "", 0)
+	}
 	s.markDirtyLocked()
-	result := copyValue(*exhibition)
+	result := copyValue(next)
 	return &result, nil
 }
 
 func (s *Service) DeleteOrgExhibition(actor identity.Actor, exhibitionID string) error {
-	if !identity.OrgRoleCanManage(actor.Role) {
-		return apperr.Forbidden("当前机构角色无展映编排权限")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.orgActorLocked(actor, "works.write")
+	if err != nil {
+		return err
+	}
 	exhibition := s.orgExhibitions[exhibitionID]
 	if exhibition == nil || exhibition.OrganizationID != actor.OrganizationID {
 		return apperr.NotFound("校内展映不存在")
@@ -129,7 +145,7 @@ func (s *Service) DeleteOrgExhibition(actor identity.Actor, exhibitionID string)
 func (s *Service) normalizeExhibitionWorksLocked(organizationID string, values []string) ([]string, error) {
 	memberUsers := map[string]bool{}
 	for _, member := range s.orgMembers {
-		if member.OrganizationID == organizationID && member.Status == identity.StatusActive {
+		if member != nil && member.OrganizationID == organizationID && member.Status == identity.StatusActive && s.users[member.UserID] != nil && s.users[member.UserID].OrganizationID == organizationID && s.users[member.UserID].Role == member.Role && s.users[member.UserID].Status == identity.StatusActive {
 			memberUsers[member.UserID] = true
 		}
 	}

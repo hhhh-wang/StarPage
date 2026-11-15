@@ -2,23 +2,26 @@ import { createRouter, createWebHistory } from "vue-router";
 
 import OrgLayout from "../layouts/OrgLayout.vue";
 import { useOrgSession } from "../stores/session";
-import CoursesView from "../views/CoursesView.vue";
-import DashboardView from "../views/DashboardView.vue";
-import LoginView from "../views/LoginView.vue";
-import MembersView from "../views/MembersView.vue";
-import QuotaView from "../views/QuotaView.vue";
-import SettingsView from "../views/SettingsView.vue";
-import WorksView from "../views/WorksView.vue";
+import {orgAllowed,orgLanding,orgRedirect} from '../lib/navigation';
+const CoursesView=()=>import('../views/CoursesView.vue');
+const DashboardView=()=>import('../views/DashboardView.vue');
+const LoginView=()=>import('../views/LoginView.vue');
+const MembersView=()=>import('../views/MembersView.vue');
+const QuotaView=()=>import('../views/QuotaView.vue');
+const SettingsView=()=>import('../views/SettingsView.vue');
+const WorksView=()=>import('../views/WorksView.vue');
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/login", name: "login", component: LoginView, meta: { title: "机构登录", publicLayout: true } },
+    {path:'/session',name:'session',component:()=>import('../views/SessionView.vue'),meta:{title:'恢复机构登录',publicLayout:true}},
     {
       path: "/",
       component: OrgLayout,
       redirect: "/dashboard",
       children: [
+        {path:'access',name:'access',component:()=>import('../views/AccessView.vue'),meta:{title:'机构访问权限'}},
         { path: "dashboard", name: "dashboard", component: DashboardView, meta: { title: "机构概览" } },
         { path: "members", name: "members", component: MembersView, meta: { title: "教师与学生" } },
         { path: "courses", name: "courses", component: CoursesView, meta: { title: "课程与班级" } },
@@ -35,10 +38,12 @@ router.beforeEach(async (to) => {
   const session = useOrgSession();
   if (!session.signedIn && session.loading) await session.hydrate();
   if (to.meta.publicLayout) {
-    if (session.signedIn && to.path === "/login") return "/";
+    if (session.signedIn && ['/login','/session'].includes(to.path)) return orgRedirect(to.query.redirect,permission=>session.can(permission));
     return true;
   }
+  if(session.loadError)return {path:'/session',query:{redirect:to.fullPath}};
   if (!session.signedIn) return { path: "/login", query: { redirect: to.fullPath } };
+  if(to.path!=='/access'&&to.path!=='/'&&!orgAllowed(to.path,permission=>session.can(permission)))return orgLanding(permission=>session.can(permission));
   return true;
 });
 

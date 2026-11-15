@@ -1,127 +1,48 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { formatApiError } from "@starpage/api-client";
-
-import AdminIcon from "../components/AdminIcon.vue";
-import AdminModal from "../components/AdminModal.vue";
-import { api } from "../lib/api";
-import { useAdminSession } from "../stores/session";
-import { useToast } from "../stores/toast";
-import type { Job } from "../types";
-
-const session = useAdminSession();
-const toast = useToast();
-const jobs = ref<Job[]>([]);
-const loading = ref(true);
-const status = ref("all");
-const capability = ref("all");
-const selected = ref<Job | null>(null);
-const detailOpen = ref(false);
-let timer: number | undefined;
-
-const stats = computed(() => ({
-  total: jobs.value.length,
-  running: jobs.value.filter((job) => job.status === "running" || job.status === "queued").length,
-  failed: jobs.value.filter((job) => job.status === "failed").length,
-  dead: jobs.value.filter((job) => job.deadLetter).length,
-  cost: jobs.value.filter((job) => job.status === "succeeded").reduce((sum, job) => sum + job.cost, 0),
-}));
-const capabilities = [
-  { value: "all", label: "全部能力" },
-  { value: "story", label: "故事" },
-  { value: "storyboard", label: "分镜" },
-  { value: "image", label: "文生图" },
-  { value: "page_image", label: "场景生图" },
-  { value: "character", label: "角色形象" },
-  { value: "image_edit", label: "图像编辑" },
-  { value: "video", label: "视频" },
-  { value: "tts", label: "配音" },
-  { value: "export", label: "导出" },
-];
-
-async function load(silent = false) {
-  if (!silent) loading.value = true;
-  try {
-    jobs.value = await api.get<Job[]>("/api/admin/v1/jobs", { status: status.value, capability: capability.value });
-    if (selected.value) selected.value = jobs.value.find((job) => job.id === selected.value?.id) || selected.value;
-  } catch (error) {
-    if (!silent) toast.error(formatApiError(error));
-  } finally {
-    loading.value = false;
-  }
-}
-
-function openDetail(job: Job) {
-  selected.value = job;
-  detailOpen.value = true;
-}
-
-async function retry(job: Job) {
-  if (!window.confirm("重试任务会重新预扣用户积分，确认继续？")) return;
-  try {
-    await api.post(`/api/admin/v1/jobs/${job.id}/retry`);
-    toast.success("已重新提交任务");
-    await load(true);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-async function cancel(job: Job) {
-  try {
-    await api.post(`/api/admin/v1/jobs/${job.id}/cancel`);
-    toast.success("任务已取消并退回积分");
-    await load(true);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
-}
-
-function date(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
-}
-
-function duration(job: Job) {
-  if (!job.startedAt || !job.completedAt) return "—";
-  return `${Math.max(1, Math.round((new Date(job.completedAt).getTime() - new Date(job.startedAt).getTime()) / 1000))}s`;
-}
-
-function statusLabel(value: string) {
-  return { succeeded: "成功", failed: "失败", running: "执行中", queued: "排队", canceled: "已取消" }[value] || value;
-}
-
-onMounted(async () => {
-  await load();
-  timer = window.setInterval(() => {
-    if (jobs.value.some((job) => job.status === "running" || job.status === "queued")) void load(true);
-  }, 2500);
-});
-onBeforeUnmount(() => {
-  if (timer) window.clearInterval(timer);
-});
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {onBeforeRouteLeave} from 'vue-router';
+import {ApiError,formatApiError} from '@starpage/api-client';
+import AdminModal from '../components/AdminModal.vue';
+import {api} from '../lib/api';
+import {useAdminSession} from '../stores/session';
+import type {Job,AdminJobList,AdminJobEstimate} from '../types';
+import './ai/operations.css';
+const session=useAdminSession();
+const rows=ref<Job[]>([]),total=ref(0),page=ref(1),loading=ref(false),loaded=ref(false),error=ref(''),message=ref(''),updatedAt=ref('');
+const status=ref('all'),capability=ref('all'),query=ref(''),search=ref(''),autoRefresh=ref(true);
+const selected=ref<Job|null>(null),detailID=ref(''),detailOpen=ref(false),detailLoading=ref(false),detailError=ref('');
+const actionOpen=ref(false),action=ref<'retry'|'cancel'>('retry'),target=ref<Job|null>(null),reason=ref(''),confirmed=ref(false),saving=ref(false),actionError=ref(''),needsCheck=ref(false),checking=ref(false),checked=ref(false),requestKey=ref('');
+const estimate=ref<AdminJobEstimate|null>(null),estimating=ref(false),estimateError=ref(''),found=ref<Job[]>([]);
+const capabilities=['story','storyboard','image','page_image','character','text','image_edit','video','tts','card','export','moderation'];
+const pages=computed(()=>Math.max(1,Math.ceil(total.value/20)));
+let disposed=false,listVersion=0,detailVersion=0,estimateVersion=0,timer:ReturnType<typeof setTimeout>|undefined;
+const storageKey=computed(()=>`starpage.admin.pendingJob.${session.admin?.id||'unknown'}`);
+function label(value:string){return ({story:'故事',storyboard:'分镜',image:'文生图',page_image:'场景生图',character:'角色形象',text:'文本',image_edit:'图像编辑',video:'视频',tts:'配音',card:'卡牌',export:'导出',moderation:'审核',succeeded:'成功',failed:'失败',running:'执行中',queued:'排队',canceled:'已取消'} as Record<string,string>)[value]||value;}
+function date(value?:string){return value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('zh-CN'):'—';}
+function duration(job:Job){if(!job.startedAt||!job.completedAt)return '—';const ms=Date.parse(job.completedAt)-Date.parse(job.startedAt);return Number.isFinite(ms)?`${Math.max(0,ms/1000).toFixed(1)} 秒`:'—';}
+function retryable(job:Job){return ['failed','canceled'].includes(job.status)||job.status==='succeeded'&&job.capability==='export';}
+function stopTimer(){if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}}
+function schedule(){stopTimer();if(!disposed&&autoRefresh.value&&!document.hidden&&!saving.value&&!needsCheck.value)timer=window.setTimeout(()=>{void load();},5000);}
+async function load(){const version=++listVersion;stopTimer();loading.value=true;error.value='';try{const value=await api.get<AdminJobList>('/api/admin/v1/jobs',{page:page.value,pageSize:20,status:status.value,capability:capability.value,q:search.value});if(disposed||version!==listVersion)return;rows.value=value.items;total.value=value.total;page.value=value.page;loaded.value=true;updatedAt.value=new Date().toLocaleTimeString('zh-CN');}catch(failure){if(!disposed&&version===listVersion)error.value=formatApiError(failure);}finally{if(!disposed&&version===listVersion){loading.value=false;schedule();}}}
+function searchJobs(){search.value=query.value.trim();page.value=1;void load();}
+function changePage(next:number){page.value=next;void load();}
+async function loadDetail(){const id=detailID.value,version=++detailVersion;detailLoading.value=true;detailError.value='';try{const value=await api.get<Job>(`/api/admin/v1/jobs/${encodeURIComponent(id)}`);if(!disposed&&version===detailVersion)selected.value=value;}catch(failure){if(!disposed&&version===detailVersion)detailError.value=formatApiError(failure);}finally{if(version===detailVersion)detailLoading.value=false;}}
+async function openDetail(job:Job){if(saving.value)return;detailID.value=job.id;selected.value=null;detailOpen.value=true;await loadDetail();}
+async function getEstimate(){if(!target.value)return;const version=++estimateVersion;estimating.value=true;estimateError.value='';estimate.value=null;confirmed.value=false;try{const value=await api.get<AdminJobEstimate>(`/api/admin/v1/jobs/${encodeURIComponent(target.value.id)}/retry-estimate`);if(!disposed&&version===estimateVersion)estimate.value=value;}catch(failure){if(!disposed&&version===estimateVersion)estimateError.value=formatApiError(failure);}finally{if(version===estimateVersion)estimating.value=false;}}
+function newRequestKey(){return typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');}
+async function openAction(kind:'retry'|'cancel',job:Job){if(saving.value||checking.value||!session.can('jobs.write'))return;if(needsCheck.value){actionOpen.value=true;return;}action.value=kind;target.value={...job};reason.value='';confirmed.value=false;actionError.value='';checked.value=false;found.value=[];requestKey.value=newRequestKey();actionOpen.value=true;estimate.value=null;if(kind==='retry')await getEstimate();}
+function remember(){try{window.sessionStorage.setItem(storageKey.value,JSON.stringify({action:action.value,jobId:target.value?.id,requestKey:requestKey.value}));}catch{}}
+function forget(){try{window.sessionStorage.removeItem(storageKey.value);}catch{}}
+async function submit(){if(saving.value||needsCheck.value||checking.value||!target.value||!session.can('jobs.write'))return;if(!confirmed.value||!reason.value.trim()||[...reason.value.trim()].length>200){actionError.value='请填写 1–200 字原因，并核对本次操作。';return;}if(action.value==='retry'&&(!estimate.value?.canRun||estimating.value||estimateError.value)){actionError.value='请先成功预估并确认可执行。';return;}
+ const job=target.value,kind=action.value;saving.value=true;stopTimer();actionError.value='';remember();
+ try{const value=await api.post<Job>(`/api/admin/v1/jobs/${encodeURIComponent(job.id)}/${kind}`,kind==='retry'?{requestKey:requestKey.value,expectedCost:estimate.value!.cost,reason:reason.value.trim()}:{reason:reason.value.trim()});if(disposed)return;forget();actionOpen.value=false;message.value=kind==='retry'?`已创建重试任务 ${value.id}，预扣 ${value.cost} 积分。`:'取消请求已确认，请以任务状态和积分账本为准。';if(detailID.value===job.id)selected.value=kind==='cancel'?value:selected.value;}catch(failure){if(disposed)return;needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500;actionError.value=needsCheck.value?'操作结果未确认，请查询任务及账本，当前请求不会自动重放。':formatApiError(failure);if(!needsCheck.value){forget();if(action.value==='retry'&&failure instanceof ApiError&&failure.status===409)await getEstimate();}}finally{saving.value=false;}if(!disposed&&!needsCheck.value)await load();}
+async function inspect(){if(saving.value||checking.value||!target.value)return;checking.value=true;checked.value=false;actionError.value='';try{found.value=action.value==='retry'?(await api.get<AdminJobList>('/api/admin/v1/jobs',{page:1,pageSize:20,requestKey:requestKey.value})).items:[await api.get<Job>(`/api/admin/v1/jobs/${encodeURIComponent(target.value.id)}`)];if(!disposed)checked.value=true;}catch(failure){if(!disposed)actionError.value=`查询失败：${formatApiError(failure)}`;}finally{checking.value=false;}}
+function accept(){if(!checked.value||checking.value)return;needsCheck.value=false;actionOpen.value=false;forget();message.value=found.value.length?'已读取服务器结果。':'未查到对应重试任务，请核对审计和积分账本后决定后续操作。';void load();}
+function visibility(){stopTimer();if(!document.hidden&&!loading.value&&autoRefresh.value&&!needsCheck.value)void load();}
+watch([status,capability],()=>{page.value=1;void load();});watch(autoRefresh,()=>{if(autoRefresh.value)schedule();else stopTimer();});watch(reason,()=>confirmed.value=false,{flush:'sync'});
+onMounted(async()=>{document.addEventListener('visibilitychange',visibility);try{const raw=window.sessionStorage.getItem(storageKey.value);if(raw){const pending=JSON.parse(raw);if(typeof pending.jobId==='string'&&['retry','cancel'].includes(pending.action)&&typeof pending.requestKey==='string'){action.value=pending.action;target.value={id:pending.jobId} as Job;requestKey.value=pending.requestKey;needsCheck.value=true;actionOpen.value=true;}}}catch{}await load();});
+onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value);onBeforeUnmount(()=>{disposed=true;listVersion++;detailVersion++;estimateVersion++;stopTimer();document.removeEventListener('visibilitychange',visibility);});
 </script>
-
-<template>
-  <div class="admin-jobs-view">
-    <div class="admin-page-head"><div><p class="admin-eyebrow">QUEUE OBSERVABILITY</p><h2>生成任务</h2><p>队列、耗时、失败原因、上游成本与管理员重试。所有失败任务都应自动释放预扣积分。</p></div><div class="admin-head-actions"><button class="admin-secondary" @click="load()"><AdminIcon name="refresh" :size="15" /> 刷新队列</button></div></div>
-    <div class="ai-stat-grid"><article><span class="ai-stat-icon"><AdminIcon name="jobs" :size="20" /></span><div><strong>{{ stats.total }}</strong><small>任务总数</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="refresh" :size="20" /></span><div><strong>{{ stats.running }}</strong><small>正在执行</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="x" :size="20" /></span><div><strong>{{ stats.failed }}</strong><small>{{ stats.dead }} 条在死信队列</small></div></article><article><span class="ai-stat-icon"><AdminIcon name="billing" :size="20" /></span><div><strong>{{ stats.cost }}</strong><small>成功消耗积分</small></div></article></div>
-    <div class="admin-filter-bar"><label class="admin-select"><AdminIcon name="filter" :size="15" /><select v-model="status" @change="load()"><option value="all">全部状态</option><option value="running">执行中</option><option value="queued">排队</option><option value="succeeded">成功</option><option value="failed">失败</option><option value="canceled">取消</option></select></label><label class="admin-select"><AdminIcon name="ai" :size="15" /><select v-model="capability" @change="load()"><option v-for="item in capabilities" :key="item.value" :value="item.value">{{ item.label }}</option></select></label><div class="admin-filter-spacer" /><span class="admin-security-note"><AdminIcon name="shield" :size="14" /> 后台不显示供应商密钥</span></div>
-    <section class="admin-panel">
-      <div v-if="loading" class="admin-table-loading"><div v-for="i in 6" :key="i" class="skeleton" /></div>
-      <div v-else-if="jobs.length" class="admin-table-wrap"><table class="admin-table"><thead><tr><th>任务</th><th>能力 / 模型</th><th>状态</th><th>进度</th><th>耗时</th><th>积分</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="job in jobs" :key="job.id"><td><div class="table-stack"><code>{{ job.id.slice(0, 15) }}</code><small>{{ job.ownerId.slice(0, 14) }}</small></div></td><td><div class="table-stack"><strong>{{ job.capability }}</strong><small>{{ job.model }}</small></div></td><td><div class="table-stack"><span class="admin-status" :class="job.status">{{ statusLabel(job.status) }}</span><small v-if="job.deadLetter" class="dead-letter-chip">死信</small></div></td><td><div class="table-progress"><i :style="{ width: `${job.progress}%` }" /><span>{{ job.progress }}%</span></div></td><td>{{ duration(job) }}</td><td>{{ job.cost }}</td><td>{{ date(job.createdAt) }}</td><td><div class="table-actions"><button class="admin-icon-btn" title="详情" @click="openDetail(job)"><AdminIcon name="eye" :size="15" /></button><button v-if="job.status === 'failed' && session.can('jobs.read')" class="admin-icon-btn" title="重试" @click="retry(job)"><AdminIcon name="refresh" :size="15" /></button><button v-if="(job.status === 'running' || job.status === 'queued') && session.can('jobs.read')" class="admin-icon-btn" title="取消" @click="cancel(job)"><AdminIcon name="x" :size="15" /></button></div></td></tr></tbody></table></div>
-      <div v-else class="admin-empty"><AdminIcon name="jobs" :size="26" /><strong>没有匹配的任务</strong><p>调整筛选条件或稍后刷新。</p></div>
-    </section>
-
-    <AdminModal :open="detailOpen" title="生成任务详情" subtitle="JOB TRACE" width="720px" @close="detailOpen = false">
-      <template v-if="selected">
-        <div class="job-admin-head"><span class="job-admin-icon"><AdminIcon name="ai" :size="22" /></span><div><h3>{{ selected.stage }}</h3><p>{{ selected.id }}</p></div><span class="admin-status" :class="selected.status">{{ statusLabel(selected.status) }}</span></div>
-        <div class="detail-stat-grid"><div><span>能力</span><strong>{{ selected.capability }}</strong></div><div><span>模型</span><strong>{{ selected.model }}</strong></div><div><span>尝试次数</span><strong>{{ selected.attempts }}</strong></div><div><span>积分</span><strong>{{ selected.cost }} / {{ selected.originalCost }}</strong></div><div><span>队列</span><strong>{{ selected.queueName }}</strong></div><div><span>耗时</span><strong>{{ duration(selected) }}</strong></div></div>
-        <div v-if="selected.deadLetter" class="admin-warning danger"><AdminIcon name="x" :size="15" /><span>任务已达到自动重试上限并进入死信队列。管理员可在确认供应商恢复后手动重试。</span></div>
-        <div v-if="selected.error" class="admin-warning danger"><AdminIcon name="x" :size="15" /><span>{{ selected.error }}</span></div>
-        <div class="detail-section"><h4>输入摘要</h4><pre class="admin-json">{{ JSON.stringify(selected.input, null, 2) }}</pre></div>
-        <div v-if="selected.output" class="detail-section"><h4>输出摘要</h4><pre class="admin-json">{{ JSON.stringify(selected.output, null, 2) }}</pre></div>
-      </template>
-      <template #footer><button class="admin-secondary" @click="detailOpen = false">关闭</button><button v-if="selected?.status === 'failed'" class="admin-primary" @click="selected && retry(selected)"><AdminIcon name="refresh" :size="15" /> 重试</button></template>
-    </AdminModal>
-  </div>
-</template>
+<template><div class="ai-console"><header class="admin-page-head"><div><p class="admin-eyebrow">GENERATION OPERATIONS</p><h2>生成任务</h2><p>查看任务进度、失败原因、输入输出与重试记录。</p></div><div class="admin-head-actions"><label class="console-check"><input v-model="autoRefresh" type="checkbox" />每 5 秒刷新</label><button class="admin-secondary" :disabled="loading||saving" @click="load">刷新任务</button></div></header><form class="console-filters" @submit.prevent="searchJobs"><label>搜索任务<input v-model="query" type="search" placeholder="任务、用户、作品 ID 或模型" /></label><label>任务状态<select v-model="status" :disabled="saving"><option value="all">全部状态</option><option v-for="value in ['queued','running','succeeded','failed','canceled']" :key="value" :value="value">{{ label(value) }}</option></select></label><label>生成能力<select v-model="capability" :disabled="saving"><option value="all">全部能力</option><option v-for="value in capabilities" :key="value" :value="value">{{ label(value) }}</option></select></label><button class="admin-primary" :disabled="saving">搜索</button></form><p class="ai-console-note">共 {{ total }} 条匹配任务，每页 20 条。{{ updatedAt?`最近刷新 ${updatedAt}`:'正在读取' }}。自动刷新在页面隐藏或操作待核对时暂停。</p><div v-if="error" class="console-error" role="alert">{{ error }}<button @click="load">重试任务列表</button></div><div v-if="message" class="console-message" role="status">{{ message }}</div><div v-if="needsCheck" class="console-error" role="alert">{{ target?.id }} 的操作结果待确认。<button @click="actionOpen=true">查询操作结果</button></div><section class="admin-panel"><p v-if="loading&&!loaded" class="console-empty" role="status">读取任务…</p><div v-else-if="rows.length" class="console-table-wrap" tabindex="0" role="region" aria-label="生成任务列表"><table class="admin-table ai-console-table"><thead><tr><th>任务 / 用户</th><th>能力 / 模型</th><th>状态</th><th>进度 / 尝试</th><th>积分</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="job in rows" :key="job.id"><td><code>{{ job.id }}</code><small>{{ job.ownerId }}</small><small v-if="job.retryOf">重试自 {{ job.retryOf }}</small></td><td>{{ label(job.capability) }}<small>{{ job.model }}</small></td><td>{{ label(job.status) }}<small v-if="job.deadLetter">已进入死信队列</small></td><td><div class="ai-console-progress"><progress :value="job.progress" max="100" :aria-label="`任务 ${job.id} 进度`" /><span>{{ job.progress }}% · {{ job.attempts }} 次尝试</span></div></td><td>{{ job.cost }}</td><td>{{ date(job.createdAt) }}</td><td><div class="ai-console-actions"><button class="admin-text-btn" @click="openDetail(job)">查看任务</button><template v-if="session.can('jobs.write')"><button v-if="retryable(job)" class="admin-text-btn" :disabled="saving" @click="openAction('retry',job)">重试</button><button v-if="['running','queued'].includes(job.status)" class="admin-text-btn danger" :disabled="saving" @click="openAction('cancel',job)">取消任务</button></template></div></td></tr></tbody></table></div><p v-else-if="!error" class="console-empty">没有匹配任务，请调整筛选条件。</p></section><nav v-if="pages>1" class="console-pagination" aria-label="任务分页"><button class="admin-secondary" :disabled="page<=1||loading" @click="changePage(page-1)">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages||loading" @click="changePage(page+1)">下一页</button></nav>
+<AdminModal :open="detailOpen" title="生成任务详情" width="850px" :busy="saving" @close="detailOpen=false"><div class="ai-console-detail"><p v-if="detailLoading" role="status">读取任务详情…</p><div v-if="detailError" class="console-error" role="alert">{{ detailError }}<button @click="loadDetail">重试详情</button></div><template v-if="selected"><h3>{{ selected.stage }}</h3><dl><dt>任务 ID</dt><dd>{{ selected.id }}</dd><dt>用户 / 作品</dt><dd>{{ selected.ownerId }} / {{ selected.workId||'无关联作品' }}</dd><dt>状态</dt><dd>{{ label(selected.status) }} · {{ selected.progress }}%</dd><dt>模型 / 供应商</dt><dd>{{ selected.model }} / {{ selected.provider }}</dd><dt>积分 / 原价</dt><dd>{{ selected.cost }} / {{ selected.originalCost }}</dd><dt>上游成本估算</dt><dd>¥{{ ((selected.costMicros||0)/1000000).toFixed(6) }}</dd><dt>尝试 / 耗时</dt><dd>{{ selected.attempts }} 次 / {{ duration(selected) }}</dd><dt>队列</dt><dd>{{ selected.queueName }}</dd><dt>结束时间</dt><dd>{{ date(selected.completedAt) }}</dd></dl><p v-if="selected.error" class="console-error" role="alert">{{ selected.error }}</p><p v-if="selected.deadLetter" class="ai-console-note">已停止自动重试，请核对失败原因和上游状态再决定是否重新生成。</p><details><summary>输入参数</summary><pre class="ai-console-json">{{ JSON.stringify(selected.input,null,2) }}</pre></details><details v-if="selected.output"><summary>输出结果</summary><pre class="ai-console-json">{{ JSON.stringify(selected.output,null,2) }}</pre></details></template></div><template #footer><button class="admin-secondary" @click="detailOpen=false">关闭</button><button class="admin-secondary" :disabled="detailLoading" @click="loadDetail">刷新详情</button></template></AdminModal>
+<AdminModal :open="actionOpen" :title="action==='retry'?'重试生成任务':'取消生成任务'" width="680px" :busy="saving||checking" @close="actionOpen=false"><div class="ai-console-detail"><p>任务：{{ target?.id }}<br />用户：{{ target?.ownerId||'查询后核对' }}</p><div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div><template v-if="needsCheck"><button class="admin-secondary" :disabled="checking" @click="inspect">查询服务器结果</button><p v-for="job in found" :key="job.id">{{ job.id }} · {{ label(job.status) }} · {{ job.cost }} 积分</p><p v-if="checked&&!found.length">暂未找到重试任务，请同时核对积分账本和审计记录。</p><button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，关闭本次操作</button></template><template v-else><template v-if="action==='retry'"><p v-if="estimating" role="status">正在预估当前积分…</p><div v-if="estimateError" class="console-error" role="alert">{{ estimateError }}<button @click="getEstimate">重试积分预估</button></div><div v-if="estimate" class="ai-console-note">本次重新预扣 <strong>{{ estimate.cost }}</strong> 积分；用户可用 {{ estimate.balance }}，冻结 {{ estimate.held }}。<br />模型 {{ estimate.model }} · {{ estimate.provider }}<p v-if="!estimate.canRun">{{ estimate.blockedReason||'可用积分不足' }}</p></div></template><p v-else class="ai-console-note">仅取消尚未结束的任务，服务端确认取消后释放本次预扣。已完成任务不能取消。</p><fieldset class="ai-console-fields" :disabled="saving"><label class="admin-field"><span>操作原因</span><textarea v-model="reason" maxlength="200" rows="3" /></label><label class="console-check"><input v-model="confirmed" type="checkbox" /><span>已核对任务、用户和{{ action==='retry'?'预扣积分':'取消影响' }}，确认执行。</span></label></fieldset></template></div><template #footer><button class="admin-secondary" :disabled="saving||checking" @click="actionOpen=false">关闭</button><button v-if="!needsCheck" class="admin-primary" :disabled="saving||!confirmed||estimating" @click="submit">{{ saving?'处理中…':'确认执行' }}</button></template></AdminModal></div></template>

@@ -8,11 +8,21 @@ import (
 )
 
 func (s *server) printProducts(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.PrintProducts())
+	values, err := s.service.PrintProductsContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) printAddresses(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Addresses(userID(r)))
+	values, err := s.service.AddressesContext(r.Context(), userID(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) createPrintAddress(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +82,7 @@ func (s *server) printQuote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	quote, err := s.service.PrintQuote(userID(r), workID, input)
+	quote, err := s.service.PrintQuoteContext(r.Context(), userID(r), workID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -86,6 +96,7 @@ func (s *server) createPrintOrder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	input.RequestID = requestID(r)
 	order, err := s.service.CreatePrintOrder(userID(r), input)
 	if err != nil {
 		writeError(w, r, err)
@@ -95,7 +106,12 @@ func (s *server) createPrintOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) printOrders(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.PrintOrders(userID(r)))
+	values, err := s.service.PrintOrdersContext(r.Context(), userID(r), queryString(r, "requestKey", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) printOrder(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +120,7 @@ func (s *server) printOrder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	order, err := s.service.GetPrintOrder(userID(r), orderID)
+	order, err := s.service.GetPrintOrderContext(r.Context(), userID(r), orderID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -127,7 +143,12 @@ func (s *server) cancelPrintOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminPrintOrders(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminPrintOrders(queryString(r, "status", "")))
+	values, err := s.service.AdminPrintOrdersContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminStartPrintProduction(w http.ResponseWriter, r *http.Request) {

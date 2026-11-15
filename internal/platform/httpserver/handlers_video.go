@@ -26,7 +26,7 @@ func (s *server) getVideoProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	project, err := s.service.GetVideoProject(userID(r), workID)
+	project, err := s.service.GetVideoProjectContext(r.Context(), userID(r), workID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -59,7 +59,7 @@ func (s *server) generateVideoScript(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.GenerateVideoScript(userID(r), workID)
+	job, err := s.service.GenerateVideoScript(userID(r), workID, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -73,7 +73,7 @@ func (s *server) generateVideoStoryboard(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.GenerateVideoStoryboard(userID(r), workID)
+	job, err := s.service.GenerateVideoStoryboard(userID(r), workID, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -92,7 +92,7 @@ func (s *server) generateVideoShot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.GenerateVideoShot(userID(r), workID, shotID)
+	job, err := s.service.GenerateVideoShot(userID(r), workID, shotID, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -113,7 +113,7 @@ func (s *server) generateVideoCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	project, err := s.service.GetVideoProject(userID(r), workID)
+	project, err := s.service.GetVideoProjectContext(r.Context(), userID(r), workID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -122,7 +122,7 @@ func (s *server) generateVideoCover(w http.ResponseWriter, r *http.Request) {
 	if prompt == "" {
 		prompt = project.CoverTitle + " " + project.Theme
 	}
-	job, err := s.service.CreateVideoCoverJob(userID(r), workID, prompt)
+	job, err := s.service.CreateVideoCoverJob(userID(r), workID, prompt, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return

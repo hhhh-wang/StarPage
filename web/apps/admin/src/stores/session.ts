@@ -1,13 +1,17 @@
 import { defineStore } from "pinia";
+import { ApiError, formatApiError } from '@starpage/api-client';
 
 import type { AdminProfile, AdminSession } from "../types";
 import { api, REFRESH_KEY, TOKEN_KEY } from "../lib/api";
+const hydrations = new WeakMap<object, Promise<boolean>>();
 
 export const useAdminSession = defineStore("admin-session", {
   state: () => ({
     token: "",
     signedIn: false,
     loading: true,
+    loadError: '',
+    generation: 0,
     admin: null as AdminProfile | null,
     permissions: [] as string[],
   }),
@@ -16,7 +20,7 @@ export const useAdminSession = defineStore("admin-session", {
     roleName: (state) => {
       const roles: Record<string, string> = {
         super_admin: "超级管理员",
-        admin_manager: "管理员管理员",
+        admin_manager: "账号管理员",
         reviewer: "内容审核员",
         finance: "财务管理员",
         operator: "运营管理员",
@@ -26,12 +30,20 @@ export const useAdminSession = defineStore("admin-session", {
     },
   },
   actions: {
+    applyProfile(profile: AdminProfile) {
+      if (!this.signedIn || profile.id !== this.admin?.id) return;
+      this.generation++; hydrations.delete(this); this.loading = false;
+      this.admin = profile;
+      this.permissions = profile.permissions;
+    },
     can(permission: string) {
       return this.permissions.includes("*") || this.permissions.includes(permission);
     },
     applySession(session: AdminSession) {
+      this.generation++; hydrations.delete(this); this.loadError = '';
       localStorage.setItem(TOKEN_KEY, session.accessToken);
       if (session.refreshToken) localStorage.setItem(REFRESH_KEY, session.refreshToken);
+      api.resetSession?.();
       this.token = session.accessToken;
       this.signedIn = true;
       this.loading = false;
@@ -39,44 +51,56 @@ export const useAdminSession = defineStore("admin-session", {
       this.permissions = session.permissions;
     },
     async login(username: string, password: string, twoFactorCode: string) {
+      const generation = ++this.generation; hydrations.delete(this);
       const session = await api.post<AdminSession>("/api/admin/v1/auth/login", {
         username,
         password,
         twoFactorCode,
       });
+      if (generation !== this.generation) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
       this.applySession(session);
     },
     async hydrate() {
+      const existing = hydrations.get(this); if (existing) return existing;
       const token = localStorage.getItem(TOKEN_KEY);
-      if (!token) {
+      if (!token && !localStorage.getItem(REFRESH_KEY)) {
         this.clear();
         return false;
       }
-      this.token = token;
-      try {
+      this.token = token || ''; this.loading = true; this.loadError = '';
+      const current = this.generation;
+      const task = (async () => { try {
         const admin = await api.get<AdminProfile>("/api/admin/v1/auth/me");
+        if (current !== this.generation) return this.signedIn;
         this.admin = admin;
         this.permissions = admin.permissions;
         this.signedIn = true;
         this.loading = false;
         return true;
-      } catch {
-        this.clear();
+      } catch (failure) {
+        if (current !== this.generation) return this.signedIn;
+        if (failure instanceof ApiError && failure.status === 401) this.clear();
+        else { this.loadError = formatApiError(failure); this.loading = false; this.signedIn = false; this.admin = null; this.permissions = []; }
         return false;
-      }
+      } })();
+      hydrations.set(this, task);
+      try { return await task; } finally { if (hydrations.get(this) === task) hydrations.delete(this); }
     },
     async logout() {
+      const generation = ++this.generation; hydrations.delete(this);
       try {
         await api.post("/api/admin/v1/auth/logout");
       } catch {
         // Local sign-out remains available if the admin token has expired.
       }
-      this.clear();
+      if (generation === this.generation) this.clear();
     },
     clear() {
+      this.generation++; hydrations.delete(this);
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(REFRESH_KEY);
-      this.$patch({ token: "", signedIn: false, loading: false, admin: null, permissions: [] });
+      api.resetSession?.();
+      this.$patch({ token: "", signedIn: false, loading: false, admin: null, permissions: [], loadError: '' });
     },
   },
 });

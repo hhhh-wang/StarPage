@@ -1,124 +1,216 @@
 package app
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"mime"
-	"net/http"
-	"net/smtp"
-	"strings"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
 	"time"
 
+	"github.com/hhhh-wang/starpage/internal/cms"
+	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
 type externalNotification struct {
-	Channel string
-	UserID  string
-	Email   string
-	Phone   string
-	Title   string
-	Body    string
-	Link    string
+	ID          string
+	BroadcastID string
+	RequestID   string
+	Channel     string
+	UserID      string
+	Email       string
+	Phone       string
+	Title       string
+	Body        string
+	Link        string
 }
 
 func (s *Service) externalNotificationLoop() {
 	defer s.background.Done()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case notification := <-s.externalNotifications:
-			if err := s.deliverExternalNotification(notification); err != nil {
-				s.logger.Warn("external notification delivery failed", "channel", notification.Channel, "user_id", notification.UserID, "error", err)
+		case <-ticker.C:
+			s.mu.RLock()
+			repository := s.outboxStore
+			s.mu.RUnlock()
+			if repository != nil {
+				s.deliverOutboxNotification(repository)
+			} else {
+				s.deliverMemoryNotification()
 			}
 		}
 	}
 }
 
 func (s *Service) enqueueExternalNotificationLocked(notification externalNotification) bool {
-	select {
-	case s.externalNotifications <- notification:
+	notification.ID = cms.NotificationDeliveryID(notification.BroadcastID, notification.UserID, notification.Channel)
+	if s.outboundNotifications == nil {
+		s.outboundNotifications = map[string]cms.OutboundNotification{}
+	}
+	if _, exists := s.outboundNotifications[notification.ID]; exists {
 		return true
-	default:
-		return false
+	}
+	s.outboundNotifications[notification.ID] = cms.OutboundNotification{ID: notification.ID, BroadcastID: notification.BroadcastID, UserID: notification.UserID, Channel: notification.Channel,
+		Title: notification.Title, Body: notification.Body, Link: notification.Link, RequestID: notification.RequestID, CreatedAt: time.Now().UTC()}
+	s.markDirtyLocked()
+	return true
+}
+
+func notificationRetryDelay(attempts int) time.Duration {
+	if attempts < 1 {
+		attempts = 1
+	}
+	if attempts > 6 {
+		attempts = 6
+	}
+	return time.Duration(1<<uint(attempts-1)) * time.Second
+}
+
+func (s *Service) notificationDeliverySender() cms.NotificationSender {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.notificationSender
+}
+
+func (s *Service) deliverOutboxNotification(repository cms.OutboxRepository) {
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+	defer cancel()
+	lease, err := repository.ClaimNotification(ctx, 30*time.Second)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.logger.Warn("notification outbox claim failed")
+		}
+		return
+	}
+	if lease == nil {
+		return
+	}
+	message := lease.Notification
+	skipped := !lease.RecipientActive || message.Channel == "email" && lease.Email == "" || message.Channel == "sms" && lease.Phone == ""
+	if !skipped {
+		err = s.notificationDeliverySender().Deliver(ctx, cms.NotificationDelivery{OutboundNotification: message, Email: lease.Email, Phone: lease.Phone})
+	}
+	settle, settleCancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+	defer settleCancel()
+	var settleErr error
+	if skipped {
+		settleErr = repository.SkipNotification(settle, message.ID, lease.LeaseKey, "收件账号不可用或缺少渠道信息")
+	} else if err != nil {
+		settleErr = repository.RetryNotification(settle, message.ID, lease.LeaseKey, "外部通知投递失败", notificationRetryDelay(lease.Attempts))
+	} else {
+		settleErr = repository.CompleteNotification(settle, message.ID, lease.LeaseKey)
+	}
+	if settleErr != nil {
+		s.logger.Warn("notification outbox acknowledgement unconfirmed")
 	}
 }
 
-func (s *Service) deliverExternalNotification(notification externalNotification) error {
-	switch notification.Channel {
-	case "sms":
-		return s.postNotificationWebhook(s.cfg.SMSWebhookURL, s.cfg.SMSWebhookToken, map[string]any{
-			"event": "starpage.notification.sms", "requestId": idgen.New("out"),
-			"phone": notification.Phone, "title": notification.Title, "body": notification.Body,
-		})
-	case "wechat":
-		return s.postNotificationWebhook(s.cfg.WeChatWebhookURL, s.cfg.WeChatWebhookToken, map[string]any{
-			"event": "starpage.notification.wechat", "requestId": idgen.New("out"),
-			"userId": notification.UserID, "title": notification.Title, "body": notification.Body,
-			"link": notification.Link,
-		})
-	case "email":
-		return s.sendNotificationEmail(notification)
-	default:
-		return fmt.Errorf("unsupported external notification channel %q", notification.Channel)
+func memoryNotificationLeaseHash(key string) string {
+	digest := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(digest[:])
+}
+
+func (s *Service) deliverMemoryNotification() {
+	var lease *cms.DeliveryLease
+	err := s.runBackgroundStateStep("notification delivery claim", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.outboundDeliveryState == nil {
+			s.outboundDeliveryState = map[string]cms.NotificationDeliveryState{}
+		}
+		now := time.Now().UTC()
+		ids := make([]string, 0, len(s.outboundNotifications))
+		for id := range s.outboundNotifications {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			message := s.outboundNotifications[id]
+			state := s.outboundDeliveryState[id]
+			if state.Status == "published" || state.Status == "failed" || state.AvailableAt.After(now) || state.Status == "processing" && state.LeaseExpiresAt != nil && state.LeaseExpiresAt.After(now) {
+				continue
+			}
+			if message.Validate() != nil || state.Attempts >= cms.MaximumNotificationAttempts {
+				state.Status, state.Outcome = "failed", "failed"
+				state.LeaseHash, state.LeaseExpiresAt = "", nil
+				s.outboundDeliveryState[id] = state
+				s.markDirtyLocked()
+				continue
+			}
+			user := s.users[message.UserID]
+			if user == nil || user.Status != identity.StatusActive || user.DeletedAt != nil || message.Channel == "email" && user.Email == "" || message.Channel == "sms" && user.Phone == "" {
+				state.Status, state.Outcome = "published", "skipped"
+				state.LeaseHash, state.LeaseExpiresAt = "", nil
+				s.outboundDeliveryState[id] = state
+				s.markDirtyLocked()
+				continue
+			}
+			key := idgen.New("lease")
+			expires := now.Add(30 * time.Second)
+			state.Status, state.LeaseHash, state.LeaseExpiresAt = "processing", memoryNotificationLeaseHash(key), &expires
+			state.Attempts++
+			s.outboundDeliveryState[id] = state
+			s.markDirtyLocked()
+			lease = &cms.DeliveryLease{Notification: message, LeaseKey: key, Attempts: state.Attempts, Email: user.Email, Phone: user.Phone, RecipientActive: true}
+			break
+		}
+		return nil
+	})
+	if err != nil || lease == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+	deliveryErr := s.notificationDeliverySender().Deliver(ctx, cms.NotificationDelivery{OutboundNotification: lease.Notification, Email: lease.Email, Phone: lease.Phone})
+	cancel()
+	settle, settleCancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+	defer settleCancel()
+	err = s.runStateStep(settle, func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		state := s.outboundDeliveryState[lease.Notification.ID]
+		if state.Status != "processing" || state.LeaseHash != memoryNotificationLeaseHash(lease.LeaseKey) || state.LeaseExpiresAt == nil || !state.LeaseExpiresAt.After(time.Now().UTC()) {
+			return nil
+		}
+		state.SettledLeaseHash = state.LeaseHash
+		state.LeaseHash, state.LeaseExpiresAt = "", nil
+		state.Status, state.Outcome = "published", "delivered"
+		if deliveryErr != nil {
+			state.Status, state.Outcome = "pending", ""
+			state.AvailableAt = time.Now().UTC().Add(notificationRetryDelay(state.Attempts))
+			if state.Attempts >= cms.MaximumNotificationAttempts {
+				state.Status, state.Outcome = "failed", "failed"
+			}
+		}
+		s.outboundDeliveryState[lease.Notification.ID] = state
+		s.markDirtyLocked()
+		return nil
+	})
+	if err != nil {
+		s.logger.Warn("notification delivery acknowledgement unconfirmed")
+	}
+}
+
+func (s *Service) configuredNotificationSender() *cms.ConfiguredNotificationSender {
+	return &cms.ConfiguredNotificationSender{SMSURL: s.cfg.SMSWebhookURL, SMSToken: s.cfg.SMSWebhookToken, WeChatURL: s.cfg.WeChatWebhookURL, WeChatToken: s.cfg.WeChatWebhookToken,
+		SMTPAddress: s.cfg.SMTPAddr, SMTPUsername: s.cfg.SMTPUsername, SMTPPassword: s.cfg.SMTPPassword, SMTPFrom: s.cfg.SMTPFrom, PrivateHosts: s.cfg.NotificationPrivateHosts}
 }
 
 func (s *Service) postNotificationWebhook(endpoint, token string, payload map[string]any) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(token) != "" {
-		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
-	}
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("notification webhook returned %d", response.StatusCode)
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	return s.configuredNotificationSender().PostEvent(ctx, endpoint, token, "", "", payload)
 }
 
 func (s *Service) sendNotificationEmail(notification externalNotification) error {
-	address := strings.TrimSpace(s.cfg.SMTPAddr)
-	from := firstNonEmpty(strings.TrimSpace(s.cfg.SMTPFrom), strings.TrimSpace(s.cfg.SMTPUsername))
-	to := strings.TrimSpace(notification.Email)
-	if address == "" || from == "" || to == "" {
-		return fmt.Errorf("email channel is not configured")
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	id := notification.ID
+	if id == "" {
+		id = idgen.New("mail")
 	}
-	subject := mime.BEncoding.Encode("UTF-8", strings.ReplaceAll(strings.ReplaceAll(notification.Title, "\r", " "), "\n", " "))
-	body := strings.ReplaceAll(notification.Body, "\n", "\r\n")
-	message := []byte(
-		"From: " + from + "\r\n" +
-			"To: " + to + "\r\n" +
-			"Subject: " + subject + "\r\n" +
-			"MIME-Version: 1.0\r\n" +
-			"Content-Type: text/plain; charset=UTF-8\r\n" +
-			"Content-Transfer-Encoding: 8bit\r\n\r\n" +
-			body + "\r\n",
-	)
-	var auth smtp.Auth
-	if strings.TrimSpace(s.cfg.SMTPUsername) != "" {
-		auth = smtp.PlainAuth("", s.cfg.SMTPUsername, s.cfg.SMTPPassword, hostnameFromAddress(address))
-	}
-	return smtp.SendMail(address, auth, from, []string{to}, message)
-}
-
-func hostnameFromAddress(value string) string {
-	host := strings.TrimSpace(value)
-	if index := strings.LastIndex(host, ":"); index > 0 {
-		host = host[:index]
-	}
-	return strings.Trim(host, "[]")
+	return s.configuredNotificationSender().SendEmail(ctx, cms.NotificationDelivery{OutboundNotification: cms.OutboundNotification{ID: id, Title: notification.Title, Body: notification.Body}, Email: notification.Email})
 }

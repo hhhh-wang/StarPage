@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import SiteIcon from "~/components/SiteIcon.vue";
 useSeoMeta({ title: "用户协议与 AIGC 规范 · 星页", description: "星页用户协议、AIGC 内容标识与社区发布规范。" });
 </script>
 
 <template>
-  <div class="legal-page">
-    <section class="legal-hero"><p class="public-eyebrow">TERMS OF SERVICE</p><h1>用户协议与<br /><em>创作规范</em></h1><p>版本 2026-01 · 最近更新于 2026 年 11 月 8 日</p></section>
+  <div class="legal-page information-refresh">
+    <section class="legal-hero"><p class="public-eyebrow">TERMS OF SERVICE</p><h1>用户协议与<br /><em>创作规范</em></h1><p>协议版本 2026-01</p><NuxtLink to="/privacy" class="information-link">同时查看隐私政策 →</NuxtLink></section>
     <div class="public-content legal-layout">
-      <aside><a href="#account">账号与服务</a><a href="#content">创作内容</a><a href="#aigc">AIGC 规范</a><a href="#community">社区发布</a><a href="#copyright">知识产权</a></aside>
+      <aside aria-label="协议目录"><strong>本页目录</strong><a href="#account">账号与服务</a><a href="#content">创作内容</a><a href="#aigc">AIGC 规范</a><a href="#community">社区发布</a><a href="#copyright">知识产权</a></aside>
       <article class="legal-body">
         <section id="account"><h2>1. 账号与服务</h2><p>你应当使用真实、有效的信息注册星页账号，并妥善保管登录凭证。账号仅限本人使用，机构账号应当在授权范围内分配给教师与学生。</p><p>我们提供 AI 辅助创作、作品编辑、阅读社区、会员与教育服务。生成能力可能因模型、会员等级、内容安全策略或服务维护而调整。</p></section>
         <section id="content"><h2>2. 创作内容</h2><p>你对自己上传或创作的文字、图片、音频拥有相应权利，并对其合法性负责。不得上传侵犯他人著作权、肖像权、隐私权，或包含违法、有害、恶意内容的信息。</p><p>当你选择公开发布，星页会保存一份不可变发布快照，并进入内容审核队列。审核通过后，作品会在作品广场公开展示。</p></section>

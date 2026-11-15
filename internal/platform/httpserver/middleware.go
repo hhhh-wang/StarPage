@@ -169,7 +169,7 @@ func (s *server) requireUser(next http.Handler) http.Handler {
 			writeError(w, r, apperr.Unauthorized("请先登录"))
 			return
 		}
-		actor, err := s.service.VerifyUserToken(token)
+		actor, err := s.service.VerifyUserTokenContext(r.Context(), token)
 		if err != nil {
 			writeError(w, r, err)
 			return
@@ -185,7 +185,7 @@ func (s *server) optionalUser(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		actor, err := s.service.VerifyUserToken(token)
+		actor, err := s.service.VerifyUserTokenContext(r.Context(), token)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return
@@ -202,7 +202,7 @@ func (s *server) requireAdmin(permission string) func(http.Handler) http.Handler
 				writeError(w, r, apperr.Unauthorized("请先登录管理后台"))
 				return
 			}
-			actor, err := s.service.VerifyAdminToken(token)
+			actor, err := s.service.VerifyAdminTokenContext(r.Context(), token)
 			if err != nil {
 				writeError(w, r, err)
 				return
@@ -225,13 +225,27 @@ func (s *server) requireOrg(next http.Handler) http.Handler {
 			writeError(w, r, apperr.Unauthorized("请先登录机构后台"))
 			return
 		}
-		actor, err := s.service.VerifyOrgToken(token)
+		actor, err := s.service.VerifyOrgTokenContext(r.Context(), token)
 		if err != nil {
 			writeError(w, r, err)
 			return
 		}
+		actor.IP = clientIP(r)
+		actor.RequestID = middleware.GetReqID(r.Context())
 		next.ServeHTTP(w, r.WithContext(contextWithActor(r, actor)))
 	})
+}
+
+func (s *server) requireOrgPermission(permission string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := s.service.RequireOrgPermission(actorFrom(r), permission); err != nil {
+				writeError(w, r, err)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -282,18 +296,31 @@ func mutationOriginGuard(allowedOrigins []string) func(http.Handler) http.Handle
 }
 
 func (s *server) persistMutations(next http.Handler) http.Handler {
+	buffered := persistBeforeResponse(next, func(ctx context.Context) error {
+		s.service.MarkDirty()
+		return s.service.Persist(ctx)
+	}, s.logger)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r)
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		default:
-			return
+			if strings.HasPrefix(r.URL.Path, "/internal/jobs/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			release, err := s.service.BeginStateMutation(r.Context())
+			if err != nil {
+				writeError(w, r, err)
+				return
+			}
+			defer release()
+		case http.MethodGet:
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				if err := s.service.RefreshCommittedState(r.Context()); err != nil {
+					writeError(w, r, err)
+					return
+				}
+			}
 		}
-		s.service.MarkDirty()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := s.service.Persist(ctx); err != nil {
-			s.logger.Error("application state save failed", "error", err, "requestId", middleware.GetReqID(r.Context()))
-		}
+		buffered.ServeHTTP(w, r)
 	})
 }

@@ -11,25 +11,15 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type ActivitySignupInput struct {
-	Name    string `json:"name"`
-	School  string `json:"school"`
-	Contact string `json:"contact"`
-	Phone   string `json:"phone"`
-	Note    string `json:"note"`
-}
+type ActivitySignupInput = cms.SignupInput
 
 func (s *Service) SignupActivity(userID, activityID string, input ActivitySignupInput) (*cms.ActivitySignup, error) {
-	name := strings.TrimSpace(input.Name)
-	contact := strings.TrimSpace(firstNonEmpty(input.Contact, name))
-	phone := strings.TrimSpace(input.Phone)
-	if name == "" || len([]rune(name)) > 30 {
-		return nil, apperr.BadRequest("请填写 1-30 个字符的报名人姓名")
-	}
-	if !validPhone(phone) {
-		return nil, apperr.BadRequest("请填写有效的联系电话")
+	input, err := cms.NormalizeSignup(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -44,14 +34,14 @@ func (s *Service) SignupActivity(userID, activityID string, input ActivitySignup
 		return nil, apperr.NotFound("活动不存在或未开放报名")
 	}
 	now := time.Now().UTC()
-	if activity.EndAt.Before(now) {
-		return nil, apperr.BadRequest("活动已结束，无法报名")
-	}
 	for _, signup := range s.signups {
 		if signup.ActivityID == activityID && signup.UserID == userID {
 			result := copyValue(*signup)
 			return &result, nil
 		}
+	}
+	if !activity.EndAt.After(now) {
+		return nil, apperr.BadRequest("活动已结束，无法报名")
 	}
 	status := "pending"
 	if activity.Capacity > 0 && activity.SignupCount >= activity.Capacity {
@@ -59,9 +49,9 @@ func (s *Service) SignupActivity(userID, activityID string, input ActivitySignup
 	}
 	signup := &cms.ActivitySignup{
 		ID: idgen.New("sgn"), ActivityID: activityID, UserID: userID,
-		Name: name, School: truncateRunes(strings.TrimSpace(input.School), 80),
-		Contact: truncateRunes(contact, 80), Phone: phone, Status: status,
-		Note: truncateRunes(strings.TrimSpace(input.Note), 300), CreatedAt: now, UpdatedAt: now,
+		Name: input.Name, School: input.School,
+		Contact: input.Contact, Phone: input.Phone, Status: status,
+		Note: input.Note, CreatedAt: now, UpdatedAt: now,
 	}
 	s.signups[signup.ID] = signup
 	if activitySignupOccupiesSeat(status) {
@@ -104,9 +94,13 @@ func (s *Service) AdminActivitySignups(activityID, status string) []cms.Activity
 
 // ActivitySignupCSV renders the roster as CSV for offline review. The BOM keeps
 // Excel from mis-decoding Chinese names on Windows.
-func (s *Service) ActivitySignupCSV(activityID string) ([]byte, string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *Service) ActivitySignupCSV(actor identity.Actor, activityID string) ([]byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.read")
+	if err != nil {
+		return nil, "", err
+	}
 	activity := s.activities[activityID]
 	if activity == nil {
 		return nil, "", apperr.NotFound("活动不存在")
@@ -122,11 +116,11 @@ func (s *Service) ActivitySignupCSV(activityID string) ([]byte, string, error) {
 	var builder strings.Builder
 	builder.WriteString("\uFEFF")
 	writer := csv.NewWriter(&builder)
-	_ = writer.Write([]string{"报名编号", "报名人", "手机号", "联系方式", "学校/机构", "状态", "备注", "提交时间", "更新时间"})
+	_ = writer.Write([]string{"报名编号", "报名人", "手机号", "联系方式", "学校/机构", "状态", "报名备注", "审核备注", "提交时间", "更新时间"})
 	for _, signup := range signups {
 		_ = writer.Write([]string{
-			signup.ID, signup.Name, signup.Phone, signup.Contact, signup.School,
-			activitySignupStatusLabel(signup.Status), signup.Note,
+			csvLiteral(signup.ID), csvLiteral(signup.Name), csvLiteral(signup.Phone), csvLiteral(signup.Contact), csvLiteral(signup.School),
+			activitySignupStatusLabel(signup.Status), csvLiteral(signup.Note), csvLiteral(signup.ReviewNote),
 			signup.CreatedAt.In(chinaNow().Location()).Format("2006-01-02 15:04"),
 			signup.UpdatedAt.In(chinaNow().Location()).Format("2006-01-02 15:04"),
 		})
@@ -136,12 +130,15 @@ func (s *Service) ActivitySignupCSV(activityID string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	filename := fmt.Sprintf("%s-报名名单.csv", safeFilename(activity.Title))
+	s.auditLocked(actor, "admin.activity.signup.export", "activity", activityID, fmt.Sprintf("导出活动报名名单 %d 条", len(signups)))
+	s.markDirtyLocked()
 	return []byte(builder.String()), filename, nil
 }
 
 type ActivitySignupReviewInput struct {
-	Status string `json:"status"`
-	Note   string `json:"note"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	Status            string     `json:"status"`
+	Note              string     `json:"note"`
 }
 
 func (s *Service) ReviewActivitySignup(actor identity.Actor, signupID string, input ActivitySignupReviewInput) (*cms.ActivitySignup, error) {
@@ -151,9 +148,20 @@ func (s *Service) ReviewActivitySignup(actor identity.Actor, signupID string, in
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	note, err := identity.AdministrationReason(input.Note)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	signup := s.signups[signupID]
 	if signup == nil {
 		return nil, apperr.NotFound("报名记录不存在")
+	}
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, signup.UpdatedAt) {
+		return nil, apperr.Conflict("报名记录已更新，请重新读取")
 	}
 	activity := s.activities[signup.ActivityID]
 	if activity == nil {
@@ -170,12 +178,10 @@ func (s *Service) ReviewActivitySignup(actor identity.Actor, signupID string, in
 			return nil, apperr.Conflict("活动名额已满，不能继续通过报名")
 		}
 	}
-	previousStatus := signup.Status
+	previousStatus, previousNote := signup.Status, signup.ReviewNote
 	signup.Status = status
-	if input.Note != "" {
-		signup.Note = truncateRunes(strings.TrimSpace(input.Note), 300)
-	}
-	signup.UpdatedAt = time.Now().UTC()
+	signup.ReviewNote = note
+	signup.UpdatedAt = cms.NextSubmissionTime(signup.UpdatedAt, time.Now().UTC())
 	if activitySignupOccupiesSeat(status) && !activitySignupOccupiesSeat(previousStatus) {
 		activity.SignupCount++
 	} else if !activitySignupOccupiesSeat(status) && activitySignupOccupiesSeat(previousStatus) && activity.SignupCount > 0 {
@@ -184,7 +190,9 @@ func (s *Service) ReviewActivitySignup(actor identity.Actor, signupID string, in
 	if signup.UserID != "" && previousStatus != status {
 		s.addNotificationLocked(signup.UserID, "system", "活动报名状态更新", "《"+activity.Title+"》报名状态："+activitySignupStatusLabel(status)+"。", "/activities/"+activity.ID)
 	}
-	s.auditLocked(actor, "admin.activity.signup."+status, "activity_signup", signup.ID, "活动报名审核")
+	s.auditChangeLocked(actor, "admin.activity.signup."+status, "activity_signup", signup.ID, "活动报名审核",
+		map[string]any{"status": previousStatus, "reviewNote": previousNote}, map[string]any{"status": status, "reviewNote": note})
+	s.markDirtyLocked()
 	result := copyValue(*signup)
 	return &result, nil
 }

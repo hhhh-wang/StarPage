@@ -47,7 +47,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	if input.UserAgent == "" {
 		input.UserAgent = r.UserAgent()
 	}
-	session, err := s.service.Login(input)
+	session, err := s.service.LoginContext(r.Context(), input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -62,6 +62,11 @@ func (s *server) sendSMS(w http.ResponseWriter, r *http.Request) {
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	input.Purpose = strings.TrimSpace(input.Purpose)
+	if input.Purpose != "" && input.Purpose != "login" && input.Purpose != "reset" {
+		writeError(w, r, apperr.BadRequest("公开验证码入口仅支持登录和密码恢复"))
 		return
 	}
 	result, err := s.service.SendSMSCode(input.Phone, input.Purpose)
@@ -80,7 +85,7 @@ func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	session, err := s.service.Refresh(input.RefreshToken)
+	session, err := s.service.RefreshContext(r.Context(), input.RefreshToken)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -140,7 +145,11 @@ func (s *server) checkin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
-	items := s.service.Notifications(actorFrom(r).UserID)
+	items, err := s.service.NotificationsContext(r.Context(), actorFrom(r).UserID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	unread := 0
 	for _, item := range items {
 		if !item.Read {
@@ -170,7 +179,12 @@ func (s *server) readNotification(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 	actor := actorFrom(r)
-	writeSuccess(w, r, http.StatusOK, s.service.SessionsForCurrent(actor.UserID, actor.TokenID))
+	items, err := s.service.UserSessionsContext(r.Context(), actor.UserID, actor.TokenID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) revokeSession(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +248,7 @@ func (s *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.IP = clientIP(r)
-	session, err := s.service.AdminLogin(input)
+	session, err := s.service.AdminLoginContext(r.Context(), input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -257,7 +271,7 @@ func (s *server) orgLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	session, err := s.service.OrgLogin(input)
+	session, err := s.service.OrgLoginContext(r.Context(), input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -273,7 +287,7 @@ func (s *server) orgRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	session, appErr := s.service.RefreshOrgSession(input.RefreshToken)
+	session, appErr := s.service.RefreshOrgSessionContext(r.Context(), input.RefreshToken)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -292,7 +306,21 @@ func (s *server) orgMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) logoutOrg(w http.ResponseWriter, r *http.Request) {
 	actor := actorFrom(r)
-	s.service.RevokeUser(actor.TokenID)
+	refreshToken := ""
+	if r.ContentLength != 0 {
+		input, err := decodeJSON[struct {
+			RefreshToken string `json:"refreshToken"`
+		}](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		refreshToken = input.RefreshToken
+	}
+	if err := s.service.LogoutOrg(actor, refreshToken); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	writeSuccess(w, r, http.StatusOK, map[string]bool{"signedOut": true})
 }
 

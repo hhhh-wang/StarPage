@@ -1,72 +1,50 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/hhhh-wang/starpage/internal/admin"
+	"github.com/hhhh-wang/starpage/internal/cms"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type NotificationBroadcastInput struct {
-	Title       string   `json:"title"`
-	Body        string   `json:"body"`
-	Link        string   `json:"link"`
-	Audience    string   `json:"audience"`
-	UserIDs     []string `json:"userIds"`
-	Kind        string   `json:"kind"`
-	ScheduledAt string   `json:"scheduledAt"`
-	TemplateID  string   `json:"templateId"`
-	Channels    []string `json:"channels"`
-}
+type NotificationBroadcastInput = cms.BroadcastInput
 
-type NotificationBroadcast struct {
-	ID              string     `json:"id"`
-	Title           string     `json:"title"`
-	Body            string     `json:"body"`
-	Link            string     `json:"link"`
-	Audience        string     `json:"audience"`
-	Recipients      int        `json:"recipients"`
-	CreatedBy       string     `json:"createdBy"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	Status          string     `json:"status"`
-	ScheduledAt     *time.Time `json:"scheduledAt,omitempty"`
-	SentAt          *time.Time `json:"sentAt,omitempty"`
-	TemplateID      string     `json:"templateId,omitempty"`
-	UserIDs         []string   `json:"userIds,omitempty"`
-	Kind            string     `json:"kind,omitempty"`
-	Channels        []string   `json:"channels"`
-	ExternalQueued  int        `json:"externalQueued"`
-	ExternalSkipped int        `json:"externalSkipped"`
-}
-
-type NotificationTemplate struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Title     string    `json:"title"`
-	Body      string    `json:"body"`
-	Link      string    `json:"link"`
-	Kind      string    `json:"kind"`
-	CreatedBy string    `json:"createdBy"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
+type NotificationBroadcast = cms.NotificationBroadcast
+type NotificationTemplate = cms.NotificationTemplate
 
 type NotificationTemplateInput struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	Link  string `json:"link"`
-	Kind  string `json:"kind"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	RequestKey        string     `json:"requestKey,omitempty"`
+	Name              string     `json:"name"`
+	Title             string     `json:"title"`
+	Body              string     `json:"body"`
+	Link              string     `json:"link"`
+	Kind              string     `json:"kind"`
 }
 
 // BroadcastNotification sends a站内信 to all, active users, members or an
 // explicit user list. Audience is resolved server-side so the client cannot
 // target users outside its own selection.
 func (s *Service) BroadcastNotification(actor identity.Actor, input NotificationBroadcastInput) (*NotificationBroadcast, error) {
+	var normalizeErr error
+	input, normalizeErr = cms.NormalizeBroadcastInput(input)
+	if normalizeErr != nil {
+		return nil, apperr.BadRequest(normalizeErr.Error())
+	}
+	key, keyErr := admin.RequestKey(input.RequestKey)
+	if keyErr != nil {
+		return nil, apperr.BadRequest(keyErr.Error())
+	}
 	title := strings.TrimSpace(input.Title)
 	body := strings.TrimSpace(input.Body)
 	audience := strings.ToLower(strings.TrimSpace(input.Audience))
@@ -78,6 +56,30 @@ func (s *Service) BroadcastNotification(actor identity.Actor, input Notification
 	channels, err := normalizeNotificationChannels(input.Channels)
 	if err != nil {
 		return nil, err
+	}
+	sort.Strings(channels)
+	sort.Strings(input.UserIDs)
+	input.Channels, input.RequestKey = channels, key
+	encoded, encodeErr := json.Marshal(input)
+	if encodeErr != nil {
+		return nil, apperr.BadRequest("通知请求格式无效")
+	}
+	digest := sha256.Sum256(encoded)
+	fingerprint := hex.EncodeToString(digest[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	for _, previous := range s.broadcasts {
+		if key != "" && previous.RequestKey == key && previous.CreatedAdminID == actor.AdminID {
+			if previous.RequestHash != fingerprint {
+				return nil, apperr.Conflict("请求标识已用于不同通知内容")
+			}
+			result := copyValue(*previous)
+			return &result, nil
+		}
 	}
 	for _, channel := range channels {
 		switch channel {
@@ -98,8 +100,6 @@ func (s *Service) BroadcastNotification(actor identity.Actor, input Notification
 	if audience != "all" && audience != "active" && audience != "members" && audience != "selected" {
 		return nil, apperr.BadRequest("通知对象需为 all、active、members 或 selected")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if templateID != "" {
 		template := s.notificationTemplates[templateID]
 		if template == nil {
@@ -125,7 +125,7 @@ func (s *Service) BroadcastNotification(actor identity.Actor, input Notification
 		return nil, apperr.BadRequest("请填写 1-500 个字符的通知内容")
 	}
 	link := strings.TrimSpace(input.Link)
-	if link != "" && !strings.HasPrefix(link, "/") {
+	if !cms.LocalLink(link) {
 		return nil, apperr.BadRequest("通知链接必须是站内路径")
 	}
 	scheduledAt, appErr := parseOptionalSchedule(input.ScheduledAt)
@@ -133,14 +133,25 @@ func (s *Service) BroadcastNotification(actor identity.Actor, input Notification
 		return nil, appErr
 	}
 	now := time.Now().UTC()
+	if scheduledAt != nil && !scheduledAt.After(now) {
+		return nil, apperr.BadRequest("定时发送时间必须是未来时间")
+	}
+	if audience == "selected" {
+		for _, userID := range input.UserIDs {
+			if user := s.users[userID]; user == nil || user.Status != identity.StatusActive {
+				return nil, apperr.BadRequest("所选用户不存在或不可接收通知")
+			}
+		}
+	}
 	broadcast := &NotificationBroadcast{
-		ID:         idgen.New("bct"),
-		Title:      title,
-		Body:       body,
-		Link:       link,
-		Audience:   audience,
-		CreatedBy:  firstNonEmpty(actor.DisplayName, actor.AdminID),
-		CreatedAt:  now,
+		ID:        idgen.New("bct"),
+		Title:     title,
+		Body:      body,
+		Link:      link,
+		Audience:  audience,
+		CreatedBy: firstNonEmpty(actor.DisplayName, actor.AdminID),
+		CreatedAt: now,
+		UpdatedAt: now, CreatedAdminID: actor.AdminID, RequestKey: key, RequestHash: fingerprint, RequestID: actor.RequestID,
 		Status:     "sent",
 		SentAt:     &now,
 		TemplateID: templateID,
@@ -163,12 +174,10 @@ func (s *Service) BroadcastNotification(actor identity.Actor, input Notification
 		broadcast.ExternalSkipped = skipped
 	}
 	s.broadcasts = append([]*NotificationBroadcast{broadcast}, s.broadcasts...)
-	if len(s.broadcasts) > 100 {
-		s.broadcasts = s.broadcasts[:100]
-	}
 	s.auditChangeLocked(actor, "admin.notification.broadcast", "notification", broadcast.ID,
 		fmt.Sprintf("创建通知《%s》状态 %s", title, broadcast.Status), nil,
 		map[string]any{"audience": audience, "status": broadcast.Status, "scheduledAt": broadcast.ScheduledAt, "channels": channels})
+	s.markDirtyLocked()
 	result := copyValue(*broadcast)
 	return &result, nil
 }
@@ -187,7 +196,7 @@ func (s *Service) deliverBroadcastLocked(broadcast *NotificationBroadcast) (int,
 		seen := map[string]bool{}
 		for _, userID := range broadcast.UserIDs {
 			user := s.users[userID]
-			if user == nil || seen[userID] {
+			if user == nil || user.Status != identity.StatusActive || seen[userID] {
 				continue
 			}
 			seen[userID] = true
@@ -202,6 +211,9 @@ func (s *Service) deliverBroadcastLocked(broadcast *NotificationBroadcast) (int,
 				continue
 			}
 			if audience == "members" && user.Role != identity.RoleMember {
+				continue
+			}
+			if audience == "active" && (user.LastLoginAt == nil || user.LastLoginAt.Before(time.Now().UTC().Add(-30*24*time.Hour)) || user.LastLoginAt.After(time.Now().UTC())) {
 				continue
 			}
 			targets = append(targets, user.ID)
@@ -220,6 +232,7 @@ func (s *Service) deliverBroadcastLocked(broadcast *NotificationBroadcast) (int,
 				continue
 			}
 			notification := externalNotification{
+				BroadcastID: broadcast.ID, RequestID: actorRequestIDForBroadcast(broadcast),
 				Channel: channel, UserID: user.ID, Email: user.Email, Phone: user.Phone,
 				Title: broadcast.Title, Body: broadcast.Body, Link: broadcast.Link,
 			}
@@ -235,6 +248,10 @@ func (s *Service) deliverBroadcastLocked(broadcast *NotificationBroadcast) (int,
 		}
 	}
 	return len(targets), externalQueued, externalSkipped, nil
+}
+
+func actorRequestIDForBroadcast(value *NotificationBroadcast) string {
+	return firstNonEmpty(value.RequestID, value.RequestKey, value.ID)
 }
 
 func parseOptionalSchedule(value string) (*time.Time, error) {
@@ -255,7 +272,7 @@ func parseOptionalSchedule(value string) (*time.Time, error) {
 func (s *Service) deliverScheduledBroadcasts(now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delivered := 0
+	delivered, changed := 0, false
 	for _, broadcast := range s.broadcasts {
 		if broadcast.Status != "scheduled" || broadcast.ScheduledAt == nil || broadcast.ScheduledAt.After(now) {
 			continue
@@ -263,17 +280,23 @@ func (s *Service) deliverScheduledBroadcasts(now time.Time) int {
 		recipients, queued, skipped, err := s.deliverBroadcastLocked(broadcast)
 		if err != nil {
 			broadcast.Status = "failed"
+			broadcast.Error = "所选用户已不可接收通知，请重新核对发送对象"
 			broadcast.Recipients = 0
+			broadcast.UpdatedAt = cms.NextSubmissionTime(broadcast.UpdatedAt, now)
+			changed = true
 			continue
 		}
 		broadcast.Status = "sent"
 		broadcast.Recipients = recipients
 		broadcast.ExternalQueued = queued
 		broadcast.ExternalSkipped = skipped
-		broadcast.SentAt = broadcast.ScheduledAt
+		sentAt := now.UTC()
+		broadcast.SentAt = &sentAt
+		broadcast.UpdatedAt = cms.NextSubmissionTime(broadcast.UpdatedAt, now)
+		changed = true
 		delivered++
 	}
-	if delivered > 0 {
+	if changed {
 		s.markDirtyLocked()
 	}
 	return delivered
@@ -304,22 +327,39 @@ func normalizeNotificationChannels(values []string) ([]string, error) {
 }
 
 func (s *Service) CancelBroadcast(actor identity.Actor, broadcastID, reason string) (*NotificationBroadcast, error) {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return nil, apperr.BadRequest("请填写取消原因")
-	}
+	return s.CancelBroadcastVersion(actor, broadcastID, reason, nil)
+}
+
+func (s *Service) CancelBroadcastVersion(actor identity.Actor, broadcastID, reason string, expectedUpdatedAt *time.Time) (*NotificationBroadcast, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	reason, err = identity.AdministrationReason(reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	broadcast := s.findBroadcastLocked(broadcastID)
 	if broadcast == nil {
 		return nil, apperr.NotFound("通知记录不存在")
+	}
+	if broadcast.Status == "canceled" {
+		result := copyValue(*broadcast)
+		return &result, nil
+	}
+	if expectedUpdatedAt != nil && !timestamp.Matches(*expectedUpdatedAt, broadcast.UpdatedAt) {
+		return nil, apperr.Conflict("通知记录已变化，请重新读取")
 	}
 	if broadcast.Status != "scheduled" {
 		return nil, apperr.Conflict("仅定时通知可以取消")
 	}
 	broadcast.Status = "canceled"
+	broadcast.UpdatedAt = cms.NextSubmissionTime(broadcast.UpdatedAt, time.Now().UTC())
 	s.auditChangeLocked(actor, "admin.notification.cancel", "notification", broadcast.ID, "取消定时通知："+reason,
 		map[string]any{"status": "scheduled"}, map[string]any{"status": broadcast.Status, "reason": reason})
+	s.markDirtyLocked()
 	result := copyValue(*broadcast)
 	return &result, nil
 }
@@ -358,16 +398,41 @@ func (s *Service) UpsertNotificationTemplate(actor identity.Actor, templateID st
 	if body == "" || len([]rune(body)) > 500 {
 		return nil, apperr.BadRequest("请填写 1-500 个字符的通知内容")
 	}
-	if link != "" && !strings.HasPrefix(link, "/") {
+	if !cms.LocalLink(link) || len([]rune(input.Kind)) > 40 {
 		return nil, apperr.BadRequest("通知链接必须是站内路径")
 	}
+	key, keyErr := admin.RequestKey(input.RequestKey)
+	if keyErr != nil {
+		return nil, apperr.BadRequest(keyErr.Error())
+	}
+	encoded, _ := json.Marshal(map[string]string{"name": name, "title": title, "body": body, "link": link, "kind": firstNonEmpty(strings.TrimSpace(input.Kind), "system")})
+	digest := sha256.Sum256(encoded)
+	fingerprint := hex.EncodeToString(digest[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if templateID == "" && key != "" {
+		for _, previous := range s.notificationTemplates {
+			if previous.RequestKey == key && previous.CreatedAdminID == actor.AdminID {
+				if previous.RequestHash != fingerprint {
+					return nil, apperr.Conflict("请求标识已用于不同模板内容")
+				}
+				result := copyValue(*previous)
+				return &result, nil
+			}
+		}
+	}
 	now := time.Now().UTC()
 	if templateID != "" {
 		template := s.notificationTemplates[templateID]
 		if template == nil {
 			return nil, apperr.NotFound("通知模板不存在")
+		}
+		if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, template.UpdatedAt) {
+			return nil, apperr.Conflict("通知模板已变化，请重新读取")
 		}
 		before := copyValue(*template)
 		template.Name = name
@@ -375,9 +440,10 @@ func (s *Service) UpsertNotificationTemplate(actor identity.Actor, templateID st
 		template.Body = body
 		template.Link = link
 		template.Kind = firstNonEmpty(strings.TrimSpace(input.Kind), "system")
-		template.UpdatedAt = now
+		template.UpdatedAt = cms.NextSubmissionTime(template.UpdatedAt, now)
 		s.auditChangeLocked(actor, "admin.notification_template.update", "notification_template", template.ID, "更新通知模板："+name,
 			map[string]any{"name": before.Name, "title": before.Title}, map[string]any{"name": template.Name, "title": template.Title})
+		s.markDirtyLocked()
 		result := copyValue(*template)
 		return &result, nil
 	}
@@ -385,31 +451,71 @@ func (s *Service) UpsertNotificationTemplate(actor identity.Actor, templateID st
 		ID: idgen.New("ntpl"), Name: name, Title: title, Body: body, Link: link,
 		Kind:      firstNonEmpty(strings.TrimSpace(input.Kind), "system"),
 		CreatedBy: firstNonEmpty(actor.DisplayName, actor.AdminID), CreatedAt: now, UpdatedAt: now,
+		CreatedAdminID: actor.AdminID, RequestKey: key, RequestHash: fingerprint,
 	}
 	s.notificationTemplates[template.ID] = template
 	s.auditLocked(actor, "admin.notification_template.create", "notification_template", template.ID, "创建通知模板："+name)
+	s.markDirtyLocked()
 	result := copyValue(*template)
 	return &result, nil
 }
 
 func (s *Service) DeleteNotificationTemplate(actor identity.Actor, templateID string) error {
+	return s.DeleteNotificationTemplateVersion(actor, templateID, nil)
+}
+
+func (s *Service) DeleteNotificationTemplateVersion(actor identity.Actor, templateID string, expectedUpdatedAt *time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return err
+	}
 	template := s.notificationTemplates[templateID]
 	if template == nil {
 		return apperr.NotFound("通知模板不存在")
 	}
+	if expectedUpdatedAt != nil && !timestamp.Matches(*expectedUpdatedAt, template.UpdatedAt) {
+		return apperr.Conflict("通知模板已变化，请重新读取")
+	}
 	delete(s.notificationTemplates, templateID)
 	s.auditLocked(actor, "admin.notification_template.delete", "notification_template", templateID, "删除通知模板："+template.Name)
+	s.markDirtyLocked()
 	return nil
 }
 
 func (s *Service) AdminBroadcasts() []NotificationBroadcast {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	deliveries := map[string]*cms.NotificationDeliverySummary{}
+	for id, message := range s.outboundNotifications {
+		if deliveries[message.BroadcastID] == nil {
+			deliveries[message.BroadcastID] = &cms.NotificationDeliverySummary{}
+		}
+		state := s.outboundDeliveryState[id]
+		summary := deliveries[message.BroadcastID]
+		switch {
+		case state.Outcome == "delivered":
+			summary.Delivered++
+		case state.Outcome == "skipped":
+			summary.Skipped++
+		case state.Status == "failed":
+			summary.Failed++
+		default:
+			summary.Pending++
+		}
+	}
 	result := make([]NotificationBroadcast, 0, len(s.broadcasts))
 	for _, broadcast := range s.broadcasts {
-		result = append(result, *broadcast)
+		value := copyValue(*broadcast)
+		if summary := deliveries[value.ID]; summary != nil {
+			value.Delivery = summary
+			value.Delivery.Skipped += value.ExternalSkipped
+		}
+		result = append(result, value)
 	}
+	sort.SliceStable(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt) || result[i].CreatedAt.Equal(result[j].CreatedAt) && result[i].ID > result[j].ID
+	})
 	return result
 }

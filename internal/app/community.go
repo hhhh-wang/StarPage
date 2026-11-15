@@ -14,31 +14,17 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-type PublicationFilter struct {
-	Type     string
-	SeriesID string
-	Query    string
-	Topic    string
-	Sort     string
-	Page     int
-	PageSize int
-}
-
-type ReadingProgress struct {
-	UserID          string    `json:"userId"`
-	PublicationID   string    `json:"publicationId"`
-	PageID          string    `json:"pageId"`
-	PageIndex       int       `json:"pageIndex"`
-	TotalPages      int       `json:"totalPages"`
-	ProgressPercent float64   `json:"progressPercent"`
-	UpdatedAt       time.Time `json:"updatedAt"`
-}
+type PublicationFilter = community.PublicationFilter
+type ReadingProgress = community.ReadingProgress
 
 func (s *Service) GetReadingProgress(userID, publicationID string) (*ReadingProgress, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if user := s.users[userID]; user == nil || user.Status != identity.StatusActive {
 		return nil, apperr.Unauthorized("请先登录")
+	}
+	if !s.publicationVisibleLocked(s.publications[publicationID]) {
+		return nil, apperr.NotFound("公开作品不存在")
 	}
 	progress := s.readingProgress[userID][publicationID]
 	if progress == nil {
@@ -56,32 +42,16 @@ func (s *Service) SaveReadingProgress(userID, publicationID string, pageID strin
 		return nil, apperr.Unauthorized("请先登录")
 	}
 	publication := s.publications[publicationID]
-	if publication == nil || publication.Status != content.StatusPublished {
+	if !s.publicationVisibleLocked(publication) {
 		return nil, apperr.NotFound("公开作品不存在")
 	}
-	if len(publication.Pages) == 0 {
-		return nil, apperr.BadRequest("作品没有可阅读页面")
+	ids := make([]string, len(publication.Pages))
+	for index, page := range publication.Pages {
+		ids[index] = page.ID
 	}
-	if pageIndex < 0 {
-		pageIndex = 0
-	}
-	if pageIndex >= len(publication.Pages) {
-		pageIndex = len(publication.Pages) - 1
-	}
-	if strings.TrimSpace(pageID) == "" {
-		pageID = publication.Pages[pageIndex].ID
-	} else {
-		found := false
-		for index, page := range publication.Pages {
-			if page.ID == pageID {
-				pageIndex = index
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, apperr.BadRequest("阅读页不属于该作品")
-		}
+	pageID, pageIndex, err := community.ResolveReadingPage(ids, pageID, pageIndex)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	if s.readingProgress == nil {
 		s.readingProgress = map[string]map[string]*ReadingProgress{}
@@ -102,40 +72,11 @@ func (s *Service) SaveReadingProgress(userID, publicationID string, pageID strin
 	return &result, nil
 }
 
-type PublicationCard struct {
-	editor.PublicationSummary
-	Liked     bool `json:"liked"`
-	Favorited bool `json:"favorited"`
-}
-
-type PublicationList struct {
-	Items    []PublicationCard `json:"items"`
-	Total    int               `json:"total"`
-	Page     int               `json:"page"`
-	PageSize int               `json:"pageSize"`
-	Topics   []TopicCount      `json:"topics"`
-	Series   []content.Series  `json:"series"`
-}
-
-type TopicCount struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
-}
-
-type PublicationDetail struct {
-	Publication        editor.Publication       `json:"publication"`
-	Series             *content.Series          `json:"series,omitempty"`
-	Liked              bool                     `json:"liked"`
-	Favorited          bool                     `json:"favorited"`
-	Comments           []community.Comment      `json:"comments"`
-	AuthorWorks        int                      `json:"authorWorks"`
-	AuthorOrganization *PublicOrganizationBadge `json:"authorOrganization,omitempty"`
-}
-
-type PublicOrganizationBadge struct {
-	Name       string `json:"name"`
-	BrandColor string `json:"brandColor"`
-}
+type PublicationCard = community.PublicationCard
+type PublicationList = community.PublicationList
+type TopicCount = community.TopicCount
+type PublicationDetail = community.PublicationDetail
+type PublicOrganizationBadge = community.PublicOrganizationBadge
 
 type ReportInput struct {
 	PublicationID string   `json:"publicationId"`
@@ -149,6 +90,12 @@ type CommentInput struct {
 }
 
 func (s *Service) ListPublications(viewerID string, filter PublicationFilter) *PublicationList {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listPublicationsLocked(viewerID, filter)
+}
+
+func (s *Service) listPublicationsLocked(viewerID string, filter PublicationFilter) *PublicationList {
 	if filter.Page <= 0 {
 		filter.Page = 1
 	}
@@ -157,16 +104,14 @@ func (s *Service) ListPublications(viewerID string, filter PublicationFilter) *P
 	}
 	query := strings.ToLower(strings.TrimSpace(filter.Query))
 	topic := strings.TrimSpace(filter.Topic)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var searchIndex map[string]searchTokenSet
 	if query != "" {
 		searchIndex = s.publicationSearchIndexLocked()
 	}
 	cards := make([]PublicationCard, 0)
 	topicCounts := map[string]int{}
-	for _, publication := range s.publications {
-		if publication.Status != content.StatusPublished {
+	for _, publication := range s.latestPublicationsLocked() {
+		if !s.publicationVisibleLocked(publication) {
 			continue
 		}
 		if filter.Sort == "recommended" && viewerID != "" && publication.AuthorID == viewerID {
@@ -193,8 +138,12 @@ func (s *Service) ListPublications(viewerID string, filter PublicationFilter) *P
 				continue
 			}
 		}
+		seenTags := map[string]bool{}
 		for _, tag := range publication.Tags {
-			topicCounts[tag]++
+			if !seenTags[tag] {
+				topicCounts[tag]++
+				seenTags[tag] = true
+			}
 		}
 		cards = append(cards, PublicationCard{
 			PublicationSummary: publicationSummary(publication),
@@ -205,27 +154,34 @@ func (s *Service) ListPublications(viewerID string, filter PublicationFilter) *P
 	switch filter.Sort {
 	case "hot":
 		sort.SliceStable(cards, func(i, j int) bool {
-			return cards[i].LikeCount*3+cards[i].FavoriteCount*4 > cards[j].LikeCount*3+cards[j].FavoriteCount*4
+			left, right := cards[i].LikeCount*3+cards[i].FavoriteCount*4, cards[j].LikeCount*3+cards[j].FavoriteCount*4
+			if left != right {
+				return left > right
+			}
+			return newerPublication(cards[i], cards[j])
 		})
 	case "recommended":
 		weights := s.recommendationTagWeightsLocked(viewerID)
+		now := time.Now()
 		sort.SliceStable(cards, func(i, j int) bool {
-			return s.recommendationScoreLocked(cards[i], viewerID, weights) > s.recommendationScoreLocked(cards[j], viewerID, weights)
+			left, right := s.recommendationScoreLocked(cards[i], viewerID, weights, now), s.recommendationScoreLocked(cards[j], viewerID, weights, now)
+			if left != right {
+				return left > right
+			}
+			return newerPublication(cards[i], cards[j])
 		})
 	case "views":
-		sort.SliceStable(cards, func(i, j int) bool { return cards[i].ViewCount > cards[j].ViewCount })
+		sort.SliceStable(cards, func(i, j int) bool {
+			if cards[i].ViewCount != cards[j].ViewCount {
+				return cards[i].ViewCount > cards[j].ViewCount
+			}
+			return newerPublication(cards[i], cards[j])
+		})
 	default:
-		sort.SliceStable(cards, func(i, j int) bool { return cards[i].PublishedAt.After(cards[j].PublishedAt) })
+		sort.SliceStable(cards, func(i, j int) bool { return newerPublication(cards[i], cards[j]) })
 	}
 	total := len(cards)
-	start := (filter.Page - 1) * filter.PageSize
-	if start > total {
-		start = total
-	}
-	end := start + filter.PageSize
-	if end > total {
-		end = total
-	}
+	page, pageSize, start, end := community.PageBounds(total, filter.Page, filter.PageSize)
 	topics := make([]TopicCount, 0, len(topicCounts))
 	for name, count := range topicCounts {
 		topics = append(topics, TopicCount{Name: name, Count: count})
@@ -238,19 +194,28 @@ func (s *Service) ListPublications(viewerID string, filter PublicationFilter) *P
 	})
 	series := make([]content.Series, 0)
 	for _, item := range s.series {
-		if item.WorkCount > 0 {
-			series = append(series, copyValue(*item))
+		if item := s.publicSeriesLocked(item); item != nil {
+			series = append(series, *item)
 		}
 	}
-	sort.SliceStable(series, func(i, j int) bool { return series[i].UpdatedAt.After(series[j].UpdatedAt) })
+	sort.SliceStable(series, func(i, j int) bool {
+		if !series[i].UpdatedAt.Equal(series[j].UpdatedAt) {
+			return series[i].UpdatedAt.After(series[j].UpdatedAt)
+		}
+		return series[i].ID < series[j].ID
+	})
 	return &PublicationList{
 		Items:    cards[start:end],
 		Total:    total,
-		Page:     filter.Page,
-		PageSize: filter.PageSize,
+		Page:     page,
+		PageSize: pageSize,
 		Topics:   topics,
 		Series:   series,
 	}
+}
+
+func newerPublication(left, right PublicationCard) bool {
+	return community.NewerPublication(left, right)
 }
 
 func (s *Service) recommendationTagWeightsLocked(userID string) map[string]float64 {
@@ -291,51 +256,30 @@ func (s *Service) recommendationTagWeightsLocked(userID string) map[string]float
 	return weights
 }
 
-func (s *Service) recommendationScoreLocked(card PublicationCard, userID string, weights map[string]float64) float64 {
-	affinity := 0.0
-	for _, tag := range card.Tags {
-		affinity += weights[tag]
-	}
-	engagement := math.Log1p(float64(card.LikeCount))*3 +
-		math.Log1p(float64(card.FavoriteCount))*4 +
-		math.Log1p(float64(card.ViewCount))*0.5
-	ageHours := time.Since(card.PublishedAt).Hours()
-	recency := 2.0
-	if ageHours > 0 {
-		recency = math.Max(0, 2-ageHours/(24*30)*2)
-	}
-	score := affinity*20 + engagement + recency
-	if userID != "" && !s.likes[card.ID][userID].IsZero() {
-		score -= 3
-	}
-	if userID != "" && s.readingProgress[userID][card.ID] != nil {
-		score -= 1
-	}
-	return score
+func (s *Service) recommendationScoreLocked(card PublicationCard, userID string, weights map[string]float64, now time.Time) float64 {
+	card.Liked = userID != "" && !s.likes[card.ID][userID].IsZero()
+	return community.RecommendationScore(card, weights, userID != "" && s.readingProgress[userID][card.ID] != nil, now)
 }
 
 func (s *Service) GetPublication(viewerID, publicationID string) (*PublicationDetail, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	publication := s.publications[publicationID]
-	if publication == nil || publication.Status != content.StatusPublished {
+	if !s.publicationVisibleLocked(publication) {
 		return nil, apperr.NotFound("作品不存在或已下架")
 	}
 	var series *content.Series
-	if item := s.series[publication.SeriesID]; item != nil {
-		seriesCopy := copyValue(*item)
-		series = &seriesCopy
-	}
+	series = s.publicSeriesLocked(s.series[publication.SeriesID])
 	comments := make([]community.Comment, 0)
 	for _, comment := range s.comments[publicationID] {
-		if comment.Status == "visible" {
+		if comment.Status == "visible" || viewerID != "" && comment.UserID == viewerID && comment.Status == "pending" {
 			comments = append(comments, copyValue(*comment))
 		}
 	}
 	sort.SliceStable(comments, func(i, j int) bool { return comments[i].CreatedAt.Before(comments[j].CreatedAt) })
 	authorWorks := 0
-	for _, item := range s.publications {
-		if item.AuthorID == publication.AuthorID && item.Status == content.StatusPublished {
+	for _, item := range s.latestPublicationsLocked() {
+		if item.AuthorID == publication.AuthorID && s.publicationVisibleLocked(item) {
 			authorWorks++
 		}
 	}
@@ -368,22 +312,27 @@ func (s *Service) publicOrganizationBadgeLocked(authorID string) *PublicOrganiza
 	}
 }
 
-func (s *Service) RecordView(publicationID string) {
+func (s *Service) RecordView(publicationID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	publication := s.publications[publicationID]
-	if publication == nil || publication.Status != content.StatusPublished {
-		return
+	if !s.publicationVisibleLocked(publication) {
+		return apperr.NotFound("作品不存在或已下架")
 	}
 	publication.ViewCount++
 	if work := s.works[publication.WorkID]; work != nil {
 		work.ViewCount++
 	}
+	s.markDirtyLocked()
+	return nil
 }
 
 func (s *Service) ToggleLike(userID, publicationID string) (*community.ToggleResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.currentUserLocked(userID); err != nil {
+		return nil, err
+	}
 	publication, appErr := s.publishedLocked(publicationID)
 	if appErr != nil {
 		return nil, appErr
@@ -407,12 +356,16 @@ func (s *Service) ToggleLike(userID, publicationID string) (*community.ToggleRes
 		work.LikeCount = publication.LikeCount
 	}
 	s.recordUserEventLocked(userID, "like", publicationID)
+	s.markDirtyLocked()
 	return &community.ToggleResult{Active: active, Count: publication.LikeCount}, nil
 }
 
 func (s *Service) ToggleFavorite(userID, publicationID string) (*community.ToggleResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.currentUserLocked(userID); err != nil {
+		return nil, err
+	}
 	publication, appErr := s.publishedLocked(publicationID)
 	if appErr != nil {
 		return nil, appErr
@@ -436,6 +389,7 @@ func (s *Service) ToggleFavorite(userID, publicationID string) (*community.Toggl
 		work.FavoriteCount = publication.FavoriteCount
 	}
 	s.recordUserEventLocked(userID, "favorite", publicationID)
+	s.markDirtyLocked()
 	return &community.ToggleResult{Active: active, Count: publication.FavoriteCount}, nil
 }
 
@@ -448,7 +402,7 @@ func (s *Service) FavoritePublications(userID string) []PublicationCard {
 			continue
 		}
 		publication := s.publications[publicationID]
-		if publication == nil || publication.Status != content.StatusPublished {
+		if !s.publicationVisibleLocked(publication) {
 			continue
 		}
 		result = append(result, PublicationCard{
@@ -466,6 +420,13 @@ func (s *Service) SubmitReport(userID string, input ReportInput) (*community.Rep
 	if reason == "" {
 		return nil, apperr.BadRequest("请选择举报原因")
 	}
+	if len([]rune(reason)) > 80 || len([]rune(strings.TrimSpace(input.Detail))) > 2000 {
+		return nil, apperr.BadRequest("举报原因最多 80 个字符，补充说明最多 2000 个字符")
+	}
+	evidence, err := community.ReportEvidence(input.Evidence)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, appErr := s.currentUserLocked(userID)
@@ -477,11 +438,10 @@ func (s *Service) SubmitReport(userID string, input ReportInput) (*community.Rep
 		return nil, appErr
 	}
 	now := time.Now().UTC()
-	evidence := normalizeReportEvidence(input.Evidence)
 	for _, url := range evidence {
 		found := false
 		for _, asset := range s.assets {
-			if asset.OwnerID == userID && asset.URL == url && asset.Status != "rejected" && asset.Status != "deleted" {
+			if asset.OwnerID == userID && asset.URL == url && strings.HasPrefix(asset.MimeType, "image/") && asset.Status != "rejected" && asset.Status != "deleted" {
 				found = true
 				break
 			}
@@ -506,24 +466,26 @@ func (s *Service) SubmitReport(userID string, input ReportInput) (*community.Rep
 	}
 	s.reports[report.ID] = report
 	s.addNotificationLocked(userID, "report", "举报已提交", "我们会尽快核验并处理，感谢你维护社区环境。", "")
+	s.markDirtyLocked()
 	result := copyValue(*report)
 	return &result, nil
 }
 
-func normalizeReportEvidence(values []string) []string {
-	seen := map[string]bool{}
-	result := make([]string, 0, min(3, len(values)))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		result = append(result, value)
-		if len(result) >= 3 {
-			break
+func (s *Service) MyReports(userID, publicationID string) []community.Report {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := []community.Report{}
+	for _, report := range s.reports {
+		if report.ReporterID == userID && report.PublicationID == publicationID {
+			result = append(result, copyValue(*report))
 		}
 	}
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
 	return result
 }
 
@@ -557,6 +519,7 @@ func (s *Service) AddComment(userID, publicationID string, input CommentInput) (
 		CreatedAt:     time.Now().UTC(),
 	}
 	s.comments[publicationID] = append(s.comments[publicationID], comment)
+	s.markDirtyLocked()
 	result := copyValue(*comment)
 	return &result, nil
 }
@@ -564,17 +527,22 @@ func (s *Service) AddComment(userID, publicationID string, input CommentInput) (
 func (s *Service) SeriesPage(seriesID string) (map[string]any, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	series := s.series[seriesID]
+	series := s.publicSeriesLocked(s.series[seriesID])
 	if series == nil {
 		return nil, apperr.NotFound("系列不存在")
 	}
 	items := make([]PublicationCard, 0)
-	for _, publication := range s.publications {
-		if publication.SeriesID == seriesID && publication.Status == content.StatusPublished {
+	for _, publication := range s.latestPublicationsLocked() {
+		if publication.SeriesID == seriesID && publication.AuthorID == series.OwnerID && s.publicationVisibleLocked(publication) {
 			items = append(items, PublicationCard{PublicationSummary: publicationSummary(publication)})
 		}
 	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].PublishedAt.Before(items[j].PublishedAt) })
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].PublishedAt.Equal(items[j].PublishedAt) {
+			return items[i].PublishedAt.Before(items[j].PublishedAt)
+		}
+		return items[i].ID < items[j].ID
+	})
 	if len(series.WorkOrder) > 0 {
 		position := make(map[string]int, len(series.WorkOrder))
 		for index, workID := range series.WorkOrder {
@@ -591,7 +559,10 @@ func (s *Service) SeriesPage(seriesID string) (map[string]any, error) {
 			case rightOK:
 				return false
 			default:
-				return items[i].PublishedAt.Before(items[j].PublishedAt)
+				if !items[i].PublishedAt.Equal(items[j].PublishedAt) {
+					return items[i].PublishedAt.Before(items[j].PublishedAt)
+				}
+				return items[i].ID < items[j].ID
 			}
 		})
 	}
@@ -604,7 +575,7 @@ func (s *Service) SeriesPage(seriesID string) (map[string]any, error) {
 
 func (s *Service) publishedLocked(publicationID string) (*editor.Publication, *apperr.Error) {
 	publication := s.publications[publicationID]
-	if publication == nil || publication.Status != content.StatusPublished {
+	if !s.publicationVisibleLocked(publication) {
 		return nil, apperr.NotFound("作品不存在或已下架")
 	}
 	return publication, nil
@@ -625,7 +596,7 @@ func publicationSummary(publication *editor.Publication) editor.PublicationSumma
 		AuthorName:    publication.AuthorName,
 		CoverURL:      publication.CoverURL,
 		Ratio:         publication.Ratio,
-		Tags:          append([]string(nil), publication.Tags...),
+		Tags:          append([]string{}, publication.Tags...),
 		SeriesID:      publication.SeriesID,
 		Style:         publication.Style,
 		PageCount:     len(publication.Pages),

@@ -53,11 +53,19 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeJSONResponse(w http.ResponseWriter, status int, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		slog.Error("encode response", "error", err)
+		status = http.StatusInternalServerError
+		id := "unavailable"
+		if response, ok := value.(envelope); ok {
+			id = response.RequestID
+		}
+		body, _ = json.Marshal(envelope{Code: 5000, Data: nil, Message: "响应无法生成", RequestID: id})
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		slog.Error("encode response", "error", err)
-	}
+	_, _ = w.Write(append(body, '\n'))
 }
 
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {

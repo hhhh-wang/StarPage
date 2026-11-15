@@ -18,6 +18,8 @@ export type User = {
   consecutiveCheckinDays: number;
   preferredContentLanguage: string;
   exportWatermark?: string;
+  agreementVersion?: string;
+  agreementAcceptedAt?: string;
 };
 
 export type PointAccount = {
@@ -135,6 +137,23 @@ export type StudentAssignment = {
 export type StudentAssignmentView = {
   assignment: StudentAssignment;
   submission?: AssignmentSubmission;
+  className: string;
+  courseTitle?: string;
+};
+
+export type LearningCourse = {
+  id: string; schoolId?: string; title: string; summary: string; coverUrl: string;
+  grade: string; category: string; lessonCount: number; durationMinutes: number; teacherName: string;
+  lessons?: Array<{ id: string; title: string; summary: string; content: string; videoUrl?: string; durationMinutes: number; sort: number }>;
+};
+
+export type CourseLearningProgress = {
+  courseId: string; completedLessonIds: string[]; completedLessons: number;
+  totalLessons: number; progressPercent: number; updatedAt: string;
+};
+
+export type StudentCourseView = {
+  course: LearningCourse; progress: CourseLearningProgress; assigned: boolean; classNames: string[];
 };
 
 export type WorkDetail = {
@@ -292,6 +311,8 @@ export type ProfileResponse = {
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
 export type Job = {
+	requestId?: string;
+	requestKey?: string;
   id: string;
   ownerId: string;
   workId?: string;
@@ -413,6 +434,7 @@ export type LedgerEntry = {
 
 export type Order = {
   id: string;
+  idempotencyKey?: string;
   userId: string;
   kind: string;
   productId: string;
@@ -577,6 +599,8 @@ export type NotaryRecord = {
   verificationUrl: string;
 };
 
+export type NotaryVerification = { valid: boolean; contentHashMatches: boolean; signatureValid: boolean; statusValid: boolean; snapshotAvailable: boolean; metadataMatches: boolean; publicationReadable: boolean; message: string; certificate: NotaryRecord };
+
 export type PrintProduct = {
   id: string;
   name: string;
@@ -626,6 +650,7 @@ export type PrintQuote = {
 export type PrintOrder = {
   id: string;
   billingOrderId: string;
+  requestKey?: string;
   userId: string;
   workId: string;
   publicationId: string;

@@ -1,59 +1,22 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
-
-import OrgIcon from "../components/OrgIcon.vue";
-import { useOrgSession } from "../stores/session";
-
-const route = useRoute();
-const router = useRouter();
-const session = useOrgSession();
-const mobileOpen = ref(false);
-
-const nav = [
-  { to: "/dashboard", icon: "dashboard", label: "机构概览", permission: "dashboard.read" },
-  { to: "/members", icon: "users", label: "教师与学生", permission: "members.read" },
-  { to: "/courses", icon: "courses", label: "课程与班级", permission: "courses.read" },
-  { to: "/works", icon: "works", label: "校内作品", permission: "works.read" },
-  { to: "/quota", icon: "quota", label: "积分与配额", permission: "quota.read" },
-  { to: "/settings", icon: "settings", label: "设置与审计", permission: "settings.write" },
-];
-const pageTitle = computed(() => String(route.meta.title || "机构后台"));
-const visibleNav = computed(() => nav.filter((item) => session.can(item.permission)));
-const roleLabel = computed(() => {
-  const role = session.admin?.role;
-  if (role === "owner") return "机构所有者";
-  if (role === "teacher") return "任课教师";
-  if (role === "org_admin" || role === "admin") return "机构管理员";
-  return "机构成员";
-});
-
-async function logout() {
-  await session.logout();
-  await router.push("/login");
-}
+import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
+import {formatApiError} from '@starpage/api-client';
+import OrgIcon from '../components/OrgIcon.vue';
+import OrgModal from '../components/OrgModal.vue';
+import {orgNavigation} from '../lib/navigation';
+import {api,SITE_BASE_URL} from '../lib/api';
+import {useOrgSession} from '../stores/session';
+const route=useRoute(),router=useRouter(),session=useOrgSession();
+const mobileOpen=ref(false),signingOut=ref(false),environment=ref(''),environmentError=ref('');
+const nav=computed(()=>orgNavigation.filter(item=>item.permissions.some(permission=>session.can(permission))));
+const pageTitle=computed(()=>String(route.meta.title||'机构后台'));
+const brandColor=computed(()=>/^#[0-9a-fA-F]{6}$/.test(session.organization?.brandColor||'')?session.organization!.brandColor:'#2e6b56');
+const publicURL=computed(()=>{try{const url=new URL('/edu',SITE_BASE_URL);return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';}catch{return '';}});
+let disposed=false,version=0;
+async function loadEnvironment(){const current=++version;environmentError.value='';try{const data=await api.get<{environment:string}>('/api/v1/public/config');if(!disposed&&current===version)environment.value=({development:'开发环境',test:'测试环境',staging:'预发布环境',production:'生产环境',demo:'演示环境'} as Record<string,string>)[data.environment]||data.environment||'未提供';}catch(failure){if(!disposed&&current===version)environmentError.value=formatApiError(failure);}}
+async function logout(){if(signingOut.value)return;signingOut.value=true;try{if(await session.logout())await router.push('/login');}finally{signingOut.value=false;}}
+watch(()=>route.fullPath,async()=>{mobileOpen.value=false;await nextTick();if(!disposed)document.getElementById('org-content')?.focus({preventScroll:true});});
+onMounted(()=>void loadEnvironment());onBeforeUnmount(()=>{disposed=true;version++;});
 </script>
-
-<template>
-  <div class="org-shell">
-    <button class="org-scrim" :class="{ show: mobileOpen }" aria-label="关闭导航" @click="mobileOpen = false" />
-    <aside class="org-sidebar" :class="{ open: mobileOpen }">
-      <div class="org-brand"><span class="org-mark"><i>星</i></span><div><strong>星页</strong><small>EDUCATION SPACE</small></div></div>
-      <div class="org-switcher"><span class="org-switcher-logo" :style="{ background: session.organization?.brandColor }">{{ session.orgName.slice(0, 1) }}</span><div><strong>{{ session.orgName }}</strong><small>{{ session.organization?.code }} · 机构空间</small></div><OrgIcon name="chevron-down" :size="14" /></div>
-      <nav class="org-nav">
-        <span class="org-nav-label">SCHOOL WORKSPACE</span>
-        <RouterLink v-for="item in visibleNav" :key="item.to" :to="item.to" @click="mobileOpen = false"><OrgIcon :name="item.icon" :size="18" /><span>{{ item.label }}</span></RouterLink>
-      </nav>
-      <div class="org-sidebar-spacer" />
-      <div class="org-security-card"><span><OrgIcon name="shield" :size="17" /></span><div><strong>租户数据已隔离</strong><small>所有查询自动限定当前机构</small></div></div>
-      <div class="org-user"><span class="org-avatar">{{ session.displayName.slice(0, 1) }}</span><div><strong>{{ session.displayName }}</strong><small>{{ roleLabel }}</small></div><button @click="logout"><OrgIcon name="logout" :size="16" /></button></div>
-    </aside>
-    <section class="org-main">
-      <header class="org-topbar">
-        <div class="org-top-leading"><button class="org-icon-btn mobile" @click="mobileOpen = true"><OrgIcon name="menu" :size="19" /></button><div><span>SCHOOL WORKSPACE / {{ pageTitle }}</span><h1>{{ pageTitle }}</h1></div></div>
-        <div class="org-top-actions"><span class="org-term-badge"><i /> 2026 秋季学期</span><button class="org-icon-btn"><OrgIcon name="refresh" :size="17" /></button><a class="org-site-link" href="http://localhost:3000/edu" target="_blank" rel="noreferrer">教育公开页</a><span class="org-top-avatar">{{ session.displayName.slice(0, 1) }}</span></div>
-      </header>
-      <main class="org-content"><RouterView /></main>
-    </section>
-  </div>
-</template>
+<template><div class="org-shell org-entry-shell"><a class="org-skip" href="#org-content">跳到页面内容</a><aside class="org-sidebar"><div class="org-brand"><span class="org-mark"><i>星</i></span><div><strong>星页教育</strong><small>SCHOOL WORKSPACE</small></div></div><div class="org-switcher"><span class="org-switcher-logo" :style="{background:brandColor}">{{ session.orgName.slice(0,1) }}</span><div><strong>{{ session.orgName }}</strong><small>{{ session.organization?.code }} · 当前机构</small></div></div><nav class="org-nav" aria-label="机构主导航"><span class="org-nav-label">机构管理</span><RouterLink v-for="item in nav" :key="item.to" :to="item.to" :aria-current="route.path===item.to?'page':undefined"><OrgIcon :name="item.icon" :size="21" /><span>{{ item.label }}</span></RouterLink></nav><div class="org-sidebar-spacer" /><div class="org-security-card"><OrgIcon name="shield" :size="20" /><div><strong>按当前机构与角色访问</strong><small>任课教师的数据限定负责班级</small></div></div><div class="org-user"><span class="org-avatar">{{ session.displayName.slice(0,1) }}</span><div><strong>{{ session.displayName }}</strong><small>{{ session.roleName }}</small></div><button aria-label="退出机构登录" :disabled="signingOut" @click="logout"><OrgIcon name="logout" :size="20" /></button></div></aside><section class="org-main"><header class="org-topbar"><div class="org-top-leading"><button class="org-icon-btn mobile" aria-label="打开机构导航" :aria-expanded="mobileOpen" @click="mobileOpen=true"><OrgIcon name="menu" :size="23" /></button><div><span>机构后台</span><h1>{{ pageTitle }}</h1></div></div><div class="org-top-actions"><span class="org-runtime-env">{{ environment||'环境待读取' }}</span><button v-if="environmentError" class="org-text-btn" @click="loadEnvironment">重试环境</button><a v-if="publicURL" class="org-site-link" :href="publicURL" target="_blank" rel="noopener">教育公开页</a></div></header><main id="org-content" class="org-content" tabindex="-1"><RouterView /></main></section><OrgModal :open="mobileOpen" title="机构导航" width="460px" @close="mobileOpen=false"><nav class="org-mobile-nav" aria-label="移动机构导航"><RouterLink v-for="item in nav" :key="item.to" :to="item.to" :aria-current="route.path===item.to?'page':undefined" @click="mobileOpen=false"><OrgIcon :name="item.icon" :size="21" />{{ item.label }}</RouterLink></nav><div class="org-mobile-account"><p>{{ session.orgName }} · {{ session.displayName }} · {{ session.roleName }}</p><button class="org-secondary" :disabled="signingOut" @click="logout">退出机构登录</button></div></OrgModal></div></template>

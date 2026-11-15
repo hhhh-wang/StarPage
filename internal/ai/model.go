@@ -24,28 +24,34 @@ const (
 )
 
 type Job struct {
-	ID           string         `json:"id"`
-	OwnerID      string         `json:"ownerId"`
-	WorkID       string         `json:"workId,omitempty"`
-	Capability   string         `json:"capability"`
-	Provider     string         `json:"provider"`
-	Model        string         `json:"model"`
-	Status       string         `json:"status"`
-	Progress     int            `json:"progress"`
-	Stage        string         `json:"stage"`
-	Input        map[string]any `json:"input"`
-	Output       map[string]any `json:"output,omitempty"`
-	Cost         int64          `json:"cost"`
-	OriginalCost int64          `json:"originalCost"`
-	Discount     int            `json:"discountPercent,omitempty"`
-	Error        string         `json:"error,omitempty"`
-	DeadLetter   bool           `json:"deadLetter,omitempty"`
-	Attempts     int            `json:"attempts"`
-	CostMicros   int64          `json:"costMicros,omitempty"`
-	QueueName    string         `json:"queueName"`
-	CreatedAt    time.Time      `json:"createdAt"`
-	StartedAt    *time.Time     `json:"startedAt,omitempty"`
-	CompletedAt  *time.Time     `json:"completedAt,omitempty"`
+	RequestID       string         `json:"requestId,omitempty"`
+	RequestKey      string         `json:"requestKey,omitempty"`
+	RequestHash     string         `json:"requestHash,omitempty"`
+	RetryOf         string         `json:"retryOf,omitempty"`
+	RetryRequestKey string         `json:"retryRequestKey,omitempty"`
+	RetryAdminID    string         `json:"retryAdminId,omitempty"`
+	ID              string         `json:"id"`
+	OwnerID         string         `json:"ownerId"`
+	WorkID          string         `json:"workId,omitempty"`
+	Capability      string         `json:"capability"`
+	Provider        string         `json:"provider"`
+	Model           string         `json:"model"`
+	Status          string         `json:"status"`
+	Progress        int            `json:"progress"`
+	Stage           string         `json:"stage"`
+	Input           map[string]any `json:"input"`
+	Output          map[string]any `json:"output,omitempty"`
+	Cost            int64          `json:"cost"`
+	OriginalCost    int64          `json:"originalCost"`
+	Discount        int            `json:"discountPercent,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	DeadLetter      bool           `json:"deadLetter,omitempty"`
+	Attempts        int            `json:"attempts"`
+	CostMicros      int64          `json:"costMicros,omitempty"`
+	QueueName       string         `json:"queueName"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	StartedAt       *time.Time     `json:"startedAt,omitempty"`
+	CompletedAt     *time.Time     `json:"completedAt,omitempty"`
 }
 
 type Provider struct {
@@ -102,11 +108,23 @@ type Preset struct {
 }
 
 type CreateJobInput struct {
-	WorkID     string         `json:"workId"`
-	Capability string         `json:"capability"`
-	Tool       string         `json:"tool"`
-	Prompt     string         `json:"prompt"`
-	Provider   string         `json:"provider"`
-	Model      string         `json:"model"`
-	Parameters map[string]any `json:"parameters"`
+	RequestID  string             `json:"-"`
+	RequestKey string             `json:"requestKey,omitempty"`
+	AdminRetry *AdminRetryContext `json:"-"`
+	WorkID     string             `json:"workId"`
+	Capability string             `json:"capability"`
+	Tool       string             `json:"tool"`
+	Prompt     string             `json:"prompt"`
+	Provider   string             `json:"provider"`
+	Model      string             `json:"model"`
+	Parameters map[string]any     `json:"parameters"`
+}
+
+type AdminRetryContext struct {
+	RequestID    string
+	JobID        string
+	AdminID      string
+	RequestKey   string
+	ExpectedCost int64
+	Reason       string
 }

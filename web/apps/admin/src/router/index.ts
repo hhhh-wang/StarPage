@@ -2,18 +2,19 @@ import { createRouter, createWebHistory } from "vue-router";
 
 import AdminLayout from "../layouts/AdminLayout.vue";
 import { useAdminSession } from "../stores/session";
-import AiView from "../views/AiView.vue";
-import AdminsView from "../views/AdminsView.vue";
-import BillingView from "../views/BillingView.vue";
-import CmsView from "../views/CmsView.vue";
-import CoursesView from "../views/CoursesView.vue";
-import DashboardView from "../views/DashboardView.vue";
-import JobsView from "../views/JobsView.vue";
-import LoginView from "../views/LoginView.vue";
-import ReviewsView from "../views/ReviewsView.vue";
-import SystemView from "../views/SystemView.vue";
-import UsersView from "../views/UsersView.vue";
-import WorksView from "../views/WorksView.vue";
+import { adminLanding, adminRedirect } from '../lib/navigation';
+const AiView = () => import('../views/AiView.vue');
+const AdminsView = () => import('../views/AdminsView.vue');
+const BillingView = () => import('../views/BillingView.vue');
+const CmsView = () => import('../views/CmsView.vue');
+const CoursesView = () => import('../views/CoursesView.vue');
+const DashboardView = () => import('../views/DashboardView.vue');
+const JobsView = () => import('../views/JobsView.vue');
+const LoginView = () => import('../views/LoginView.vue');
+const ReviewsView = () => import('../views/ReviewsView.vue');
+const SystemView = () => import('../views/SystemView.vue');
+const UsersView = () => import('../views/UsersView.vue');
+const WorksView = () => import('../views/WorksView.vue');
 
 const router = createRouter({
   history: createWebHistory(),
@@ -24,6 +25,7 @@ const router = createRouter({
       component: AdminLayout,
       redirect: "/dashboard",
       children: [
+        { path: 'access', name: 'access', component: () => import('../views/AccessView.vue'), meta: { title: '访问权限' } },
         { path: "dashboard", name: "dashboard", component: DashboardView, meta: { title: "运营概览", permission: "dashboard.view" } },
         { path: "users", name: "users", component: UsersView, meta: { title: "用户管理", permission: "users.read" } },
         { path: "admins", name: "admins", component: AdminsView, meta: { title: "管理员账号", permission: "admins.read" } },
@@ -45,13 +47,13 @@ router.beforeEach(async (to) => {
   const session = useAdminSession();
   if (!session.signedIn && session.loading) await session.hydrate();
   if (to.meta.publicLayout) {
-    if (session.signedIn && to.path === "/login") return { path: "/" };
+    if (session.signedIn && to.path === "/login") return adminRedirect(to.query.redirect, permission => session.can(permission));
     return true;
   }
   if (!session.signedIn) return { path: "/login", query: { redirect: to.fullPath } };
   const permission = String(to.meta.permission || "");
   if (permission && !session.can(permission)) {
-    const fallback = session.can("dashboard.view") ? "/dashboard" : "/login";
+    const fallback = adminLanding(permission => session.can(permission));
     return fallback;
   }
   return true;

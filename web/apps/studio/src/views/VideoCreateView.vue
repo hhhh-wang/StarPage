@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
-import { formatApiError } from "@starpage/api-client";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
+import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
+import AppModal from "../components/AppModal.vue";
 import { api } from "../lib/api";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
@@ -28,11 +29,24 @@ const session = useSessionStore();
 const toast = useToastStore();
 
 const loading = ref(true);
+const loadError = ref("");
+const catalogError = ref("");
+const saveError = ref("");
+const actionError = ref("");
+const createError = ref("");
+const unconfirmed = ref(false);
+const observationInterrupted = ref(false);
+const generationRequest = ref<{ kind: "script" | "storyboard" | "cover"; shot?: VideoShot } | null>(null);
+const generationEstimate = ref<JobEstimate | null>(null);
+const estimating = ref(false);
+const estimateError = ref("");
+const navigating = ref(false);
+const themeInput = ref<HTMLTextAreaElement | null>(null);
+const coverInput = ref<HTMLInputElement | null>(null);
 const creating = ref(false);
 const saving = ref(false);
 const dirty = ref(false);
 const autoSaveReady = ref(false);
-const videoEstimate = ref<JobEstimate | null>(null);
 const generating = ref(false);
 const generateStage = ref("");
 const activeJob = ref<Job | null>(null);
@@ -56,9 +70,23 @@ const exportStatus = ref("");
 let activeWatcher: JobWatcher | null = null;
 let playbackToken = 0;
 let playbackTimer: number | undefined;
+let finishPlaybackWait: (() => void) | undefined;
 let autosaveTimer: number | undefined;
-let estimateTimer: number | undefined;
 let applyingProject = false;
+let savedState = "";
+let saveFlight: Promise<void> | null = null;
+let loadVersion = 0;
+let estimateVersion = 0;
+let disposed = false;
+let activeRecorder: MediaRecorder | null = null;
+let exportStream: MediaStream | null = null;
+let exportMediaRead: AbortController | undefined;
+const exportMediaReleases = new Set<() => void>();
+const stopMediaObservation = api.observeMedia?.(() => { exportCanceled = true; exportMediaRead?.abort(); });
+let exportCanceled = false;
+const busy = computed(() => generating.value || exporting.value || uploadingCover.value || navigating.value);
+const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value);
+const allShotsReady = computed(() => shots.value.length > 0 && readyShots.value.length === shots.value.length);
 
 const form = reactive({
   theme: "",
@@ -126,16 +154,19 @@ const subtitleStyles = [
 ];
 
 async function loadCatalogs() {
-  const [styleData, voiceData, musicData, agreementData] = await Promise.all([
+  catalogError.value = "";
+  const [styleData, voiceData, musicData, agreementData] = await Promise.allSettled([
     api.get<Style[]>("/api/v1/catalog/styles"),
     api.get<Voice[]>("/api/v1/catalog/voices"),
     api.get<Music[]>("/api/v1/catalog/music"),
     api.get<AgreementItem[]>("/api/v1/me/agreements"),
   ]);
-  styles.value = styleData;
-  voices.value = voiceData;
-  music.value = musicData;
-  agreements.value = agreementData;
+  if (disposed) return;
+  if (styleData.status === "fulfilled") styles.value = styleData.value;
+  if (voiceData.status === "fulfilled") voices.value = voiceData.value;
+  if (musicData.status === "fulfilled") music.value = musicData.value;
+  if (agreementData.status === "fulfilled") agreements.value = agreementData.value;
+  if ([styleData, voiceData, musicData, agreementData].some((result) => result.status === "rejected")) catalogError.value = "部分风格、声音或协议资料加载失败，请重试获取。";
 }
 
 function applyProject(value: VideoProject) {
@@ -161,52 +192,51 @@ function applyProject(value: VideoProject) {
     coverSubtitle: value.coverSubtitle || "",
     coverUrl: value.coverUrl || "",
   });
-  window.setTimeout(() => {
-    applyingProject = false;
-  }, 0);
+  savedState = videoSnapshot();
+  dirty.value = false;
+  applyingProject = false;
 }
 
+function videoSnapshot() { return JSON.stringify({ title: workTitle.value, project: videoPatch() }); }
+
 async function load() {
+  const version = ++loadVersion;
+  stopPlayback();
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
   loading.value = true;
   autoSaveReady.value = false;
-  dirty.value = false;
+  loadError.value = "";
+  project.value = null; detail.value = null;
   try {
-    await loadCatalogs();
+    void loadCatalogs();
     if (!workId.value) return;
     const response = await api.get<WorkDetail>(`/api/v1/works/${workId.value}`);
+    if (disposed || version !== loadVersion) return;
     if (response.work.type !== "video" || !response.video) {
-      toast.info("该作品不是视频项目");
-      await router.replace("/works");
-      return;
+      throw new Error("该作品不是视频项目");
     }
     detail.value = response;
     workTitle.value = response.work.title;
     applyProject(response.video);
-    if (!form.musicId && music.value[0]) {
-      form.musicId = music.value[0].id;
-      form.musicTitle = music.value[0].title;
-    }
     playerIndex.value = 0;
-    await refreshVideoEstimate();
+    saveError.value = ""; unconfirmed.value = false;
   } catch (error) {
-    toast.error(formatApiError(error));
-    await router.replace("/works");
+    if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
-    loading.value = false;
-    window.setTimeout(() => {
-      autoSaveReady.value = true;
-    }, 0);
+    if (!disposed && version === loadVersion) { loading.value = false; autoSaveReady.value = Boolean(project.value); }
   }
 }
 
 async function startCreate() {
-  if (creating.value) return;
+  if (creating.value || unconfirmed.value) return;
+  createError.value = "";
   if (!startForm.theme.trim()) {
-    toast.info("先写下视频想讲的故事");
+    createError.value = "先写下视频想讲的故事。";
+    themeInput.value?.focus();
     return;
   }
   if (!startForm.agreementAccepted) {
-    toast.info("请先阅读并同意视频服务协议");
+    createError.value = "请先阅读并同意视频服务协议。";
     return;
   }
   creating.value = true;
@@ -222,7 +252,8 @@ async function startCreate() {
     });
     await router.replace(`/create/video/${response.work.id}`);
   } catch (error) {
-    toast.error(formatApiError(error));
+    createError.value = formatApiError(error);
+    if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true;
   } finally {
     creating.value = false;
   }
@@ -252,44 +283,49 @@ function videoPatch() {
 }
 
 async function saveVideo(silent = false) {
-  if (!workId.value) return;
-  if (saving.value) {
-    if (silent) {
-      if (autosaveTimer) window.clearTimeout(autosaveTimer);
-      autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 500);
-    }
-    return;
+  if (!workId.value || !autoSaveReady.value || disposed) return;
+  if (unconfirmed.value) throw new Error("上次保存结果未确认，请先查询服务器版本。");
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
+  if (!saveFlight) {
+    const id = workId.value;
+    saving.value = true; saveError.value = "";
+    saveFlight = (async () => {
+      while (!disposed && workId.value === id && videoSnapshot() !== savedState) {
+        const snapshot = videoSnapshot();
+        const input = JSON.parse(snapshot) as { title: string; project: ReturnType<typeof videoPatch> };
+        if (input.title.trim() && input.title.trim() !== work.value?.title) {
+          await api.patch(`/api/v1/works/${id}`, { title: input.title.trim() });
+          if (detail.value) detail.value.work.title = input.title.trim();
+        }
+        const updated = await api.patch<VideoProject>(`/api/v1/works/${id}/video`, input.project);
+        project.value = updated;
+        savedState = snapshot;
+      }
+      dirty.value = videoSnapshot() !== savedState;
+    })().catch((error) => {
+      if (!disposed) { saveError.value = formatApiError(error); dirty.value = true; if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+      throw error;
+    }).finally(() => { saving.value = false; saveFlight = null; });
   }
-  saving.value = true;
-  try {
-    if (workTitle.value.trim() && workTitle.value.trim() !== work.value?.title) {
-      await api.patch(`/api/v1/works/${workId.value}`, { title: workTitle.value.trim() });
-      if (detail.value) detail.value.work.title = workTitle.value.trim();
-    }
-    const updated = await api.patch<VideoProject>(`/api/v1/works/${workId.value}/video`, videoPatch());
-    applyProject(updated);
-    dirty.value = false;
-    if (!silent) toast.success("视频进度已保存");
-  } catch (error) {
-    if (!silent) toast.error(formatApiError(error));
-    throw error;
-  } finally {
-    saving.value = false;
-  }
+  await saveFlight;
+  if (!silent) toast.success("视频进度已保存");
+}
+
+async function saveManually() { try { await saveVideo(); } catch { /* 保存错误持续显示在原页。 */ } }
+async function loadServerCopy() {
+  if (busy.value || !window.confirm("载入服务器版本会替换当前未保存的修改，请先复制需要保留的文案。继续？")) return;
+  await load();
 }
 
 function scheduleVideoAutosave() {
   if (!autoSaveReady.value || loading.value || applyingProject || !workId.value) return;
-  dirty.value = true;
+  dirty.value = videoSnapshot() !== savedState;
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
-  autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 1200);
+  if (dirty.value && !busy.value && !unconfirmed.value) autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 1200);
 }
 
 async function autoSaveVideo() {
-  if (!autoSaveReady.value || saving.value) {
-    if (autoSaveReady.value) scheduleVideoAutosave();
-    return;
-  }
+  if (!autoSaveReady.value || unconfirmed.value || disposed) return;
   try {
     await saveVideo(true);
   } catch {
@@ -297,46 +333,37 @@ async function autoSaveVideo() {
   }
 }
 
-function scheduleVideoEstimate() {
-  if (!workId.value) return;
-  if (estimateTimer) window.clearTimeout(estimateTimer);
-  estimateTimer = window.setTimeout(() => void refreshVideoEstimate(), 400);
-}
-
-async function refreshVideoEstimate() {
-  if (!workId.value) return;
-  try {
-    videoEstimate.value = await api.post<JobEstimate>("/api/v1/jobs/estimate", {
-      workId: workId.value,
-      capability: "video",
-      prompt: form.theme,
-      parameters: { style: form.style, ratio: form.ratio },
-    });
-  } catch {
-    videoEstimate.value = null;
-  }
-}
-
 async function goStep(nextStep: number) {
-  if (!workId.value) return;
-  if (nextStep > step.value) {
+  if (!workId.value || locked.value || saving.value) return;
+  const previous = step.value;
+  navigating.value = true;
+  try {
+    step.value = Math.min(4, Math.max(1, nextStep));
     await saveVideo(true);
-  }
-  step.value = Math.min(4, Math.max(1, nextStep));
-  if (step.value === 4) {
-    playerIndex.value = 0;
-    stopPlayback();
-  }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+    stopPlayback(); playerIndex.value = 0;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } catch { step.value = previous; }
+  finally { navigating.value = false; }
 }
 
 async function runGeneration(kind: "script" | "storyboard" | "cover", shot?: VideoShot) {
-  if (!workId.value || generating.value) return;
-  if (videoEstimate.value && !videoEstimate.value.canRun) {
-    toast.info(videoEstimate.value.blockedReason || "积分不足，请先补充积分后再生成");
-    return;
-  }
+  if (!workId.value || locked.value) return;
+  generationRequest.value = { kind, shot };
+  const version = ++estimateVersion;
+  estimating.value = true; generationEstimate.value = null; estimateError.value = "";
+  try {
+    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: workId.value, capability: "video", prompt: shot?.visual || form.theme, parameters: { stage: shot ? "shot" : kind, shotId: shot?.id, style: form.style, ratio: form.ratio } });
+    if (!disposed && version === estimateVersion) generationEstimate.value = result;
+  } catch (error) { if (!disposed && version === estimateVersion) estimateError.value = formatApiError(error); }
+  finally { if (!disposed && version === estimateVersion) estimating.value = false; }
+}
+
+async function confirmGeneration() {
+  if (!generationRequest.value || locked.value || estimating.value || !generationEstimate.value?.canRun) return;
+  const { kind, shot } = generationRequest.value;
+  generationRequest.value = null;
   generating.value = true;
+  actionError.value = ""; activeJob.value = null;
   generateStage.value =
     kind === "script" ? "正在理解故事主题…" : kind === "storyboard" ? "正在拆分镜头与旁白…" : "正在准备封面画面…";
   try {
@@ -362,24 +389,25 @@ async function runGeneration(kind: "script" | "storyboard" | "cover", shot?: Vid
       if (shot && progress.progress > 60) generateStage.value = "正在统一角色与光线…";
     });
     await activeWatcher.promise;
+    if (disposed) return;
     await load();
     if (kind === "storyboard") step.value = 2;
-    toast.success(shot ? "镜头画面已生成" : kind === "script" ? "视频脚本已生成" : kind === "storyboard" ? "分镜与镜头画面已生成" : "封面已生成");
-    await session.refreshProfile();
+    if (!loadError.value) toast.success(shot ? "镜头画面已生成" : kind === "script" ? "视频脚本已生成" : kind === "storyboard" ? "分镜与镜头画面已生成" : "封面已生成");
+    try { await session.refreshProfile(); } catch { toast.info("生成已完成，积分余额稍后刷新。"); }
   } catch (error) {
-    toast.error(formatApiError(error));
+    if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued", "running"].includes(activeJob.value.status)); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
   } finally {
     generating.value = false;
-    activeJob.value = null;
     generateStage.value = "";
     activeWatcher = null;
   }
 }
 
 function addShot() {
+  if (locked.value) return;
   const index = shots.value.length + 1;
   shots.value.push({
-    id: `vsh_local_${Date.now()}`,
+    id: `vsh_local_${createRequestKey()}`,
     index,
     title: `镜头 ${String(index).padStart(2, "0")}`,
     narration: "",
@@ -392,19 +420,21 @@ function addShot() {
     subtitle: "",
     status: "draft",
   });
-  void saveVideo(true);
+  void autoSaveVideo();
 }
 
 function removeShot(index: number) {
+  if (locked.value) return;
   if (!window.confirm("删除这个镜头？")) return;
   shots.value.splice(index, 1);
   shots.value.forEach((shot, itemIndex) => {
     shot.index = itemIndex + 1;
   });
-  void saveVideo(true);
+  void autoSaveVideo();
 }
 
 function moveShot(index: number, direction: -1 | 1) {
+  if (locked.value) return;
   const target = index + direction;
   if (target < 0 || target >= shots.value.length) return;
   const [shot] = shots.value.splice(index, 1);
@@ -412,12 +442,12 @@ function moveShot(index: number, direction: -1 | 1) {
   shots.value.forEach((item, itemIndex) => {
     item.index = itemIndex + 1;
   });
-  void saveVideo(true);
+  void autoSaveVideo();
 }
 
 async function uploadCover(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+  if (!file || locked.value) return;
   uploadingCover.value = true;
   try {
     const asset = await api.upload<{ url: string; name: string }>("/api/v1/media/uploads", file);
@@ -425,7 +455,7 @@ async function uploadCover(event: Event) {
     await saveVideo(true);
     toast.success("视频封面已更新");
   } catch (error) {
-    toast.error(formatApiError(error));
+    actionError.value = formatApiError(error);
   } finally {
     uploadingCover.value = false;
     (event.target as HTMLInputElement).value = "";
@@ -460,6 +490,7 @@ function stopPlayback() {
     playbackTimer = undefined;
   }
   window.speechSynthesis?.cancel();
+  finishPlaybackWait?.(); finishPlaybackWait = undefined;
 }
 
 async function togglePlayback() {
@@ -477,7 +508,8 @@ async function togglePlayback() {
     speak(shot.narration);
     const duration = Math.max(1, Number(shot.duration) || 4) * 1000;
     await new Promise<void>((resolve) => {
-      playbackTimer = window.setTimeout(resolve, duration);
+      finishPlaybackWait = resolve;
+      playbackTimer = window.setTimeout(() => { finishPlaybackWait = undefined; resolve(); }, duration);
     });
   }
   if (token === playbackToken) {
@@ -493,11 +525,10 @@ function selectShot(index: number) {
 
 async function toggleFullscreen() {
   if (!playerShell.value) return;
-  if (document.fullscreenElement) {
-    await document.exitFullscreen();
-  } else {
-    await playerShell.value.requestFullscreen?.();
-  }
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await playerShell.value.requestFullscreen?.();
+  } catch { actionError.value = "浏览器未能进入全屏，可继续在页面预览。"; }
 }
 
 function formatDuration(value: number) {
@@ -505,13 +536,16 @@ function formatDuration(value: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function loadImage(url: string) {
+async function loadImage(url: string) {
+  const media = await api.mediaSource(url, exportMediaRead?.signal);
+  exportMediaReleases.add(media.release);
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
+    const timeout = window.setTimeout(() => { image.onload = null; image.onerror = null; media.release(); exportMediaReleases.delete(media.release); reject(new Error("镜头图片加载超时，请检查网络后重试")); }, 20000);
     image.crossOrigin = "anonymous";
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("镜头图片加载失败，请检查网络后重试"));
-    image.src = url;
+    image.onload = () => { window.clearTimeout(timeout); resolve(image); };
+    image.onerror = () => { window.clearTimeout(timeout); media.release(); exportMediaReleases.delete(media.release); reject(new Error("镜头图片加载失败，请检查网络后重试")); };
+    image.src = media.url;
   });
 }
 
@@ -646,12 +680,14 @@ function drawWatermark(context: CanvasRenderingContext2D, width: number, height:
 }
 
 async function exportVideo() {
-  if (!workId.value || !readyShots.value.length || exporting.value) return;
+  if (!workId.value || locked.value || !allShotsReady.value) return;
   if (typeof MediaRecorder === "undefined") {
     toast.info("当前浏览器不支持浏览器端视频合成，请使用最新版 Chrome、Edge 或 Safari");
     return;
   }
   exporting.value = true;
+  exportMediaRead = new AbortController();
+  exportCanceled = false; actionError.value = ""; stopPlayback();
   exportProgress.value = 0;
   exportStatus.value = "正在检查导出权益…";
   try {
@@ -666,17 +702,22 @@ async function exportVideo() {
     const context = canvas.getContext("2d");
     if (!context) throw new Error("浏览器无法创建视频画布");
     const mimeType = mediaRecorderMime();
+    if (!mimeType) throw new Error("浏览器不支持所需的视频编码，请换用最新 Chrome 或 Edge。");
     const stream = canvas.captureStream(30);
+    exportStream = stream;
     const recorder = new MediaRecorder(stream, {
       ...(mimeType ? { mimeType } : {}),
       videoBitsPerSecond: 4_000_000,
     });
+    activeRecorder = recorder;
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) chunks.push(event.data);
     };
+    let recorderError = "";
     const stopped = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
+      recorder.onerror = () => { recorderError = "浏览器录制失败，请检查内存与编码支持后重试。"; resolve(); };
     });
     recorder.start(300);
     const scenes = [
@@ -689,6 +730,8 @@ async function exportVideo() {
       const duration = Math.max(1, scene.duration);
       const startedAt = performance.now();
       while (performance.now() - startedAt < duration * 1000) {
+        if (disposed || exportCanceled) throw new Error("本次导出已停止，编辑内容仍保留。");
+        if (recorderError) throw new Error(recorderError);
         const elapsed = performance.now() - startedAt;
         context.clearRect(0, 0, canvas.width, canvas.height);
         if (scene.kind === "cover" && coverImage) {
@@ -714,6 +757,7 @@ async function exportVideo() {
     }
     recorder.stop();
     await stopped;
+    if (recorderError) throw new Error(recorderError);
     const blob = new Blob(chunks, { type: mimeType.split(";")[0] || "video/webm" });
     if (!blob.size) throw new Error("浏览器没有生成有效的视频文件");
     const extension = blob.type.includes("mp4") ? "mp4" : "webm";
@@ -729,9 +773,16 @@ async function exportVideo() {
     exportStatus.value = "视频已生成";
     toast.success(`视频已导出为 ${extension.toUpperCase()}`);
   } catch (error) {
-    exportStatus.value = "";
-    toast.error(formatApiError(error));
+    exportStatus.value = "导出未完成";
+    actionError.value = formatApiError(error);
+    if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true;
   } finally {
+    exportMediaRead?.abort(); exportMediaRead = undefined;
+    for (const release of exportMediaReleases) release();
+    exportMediaReleases.clear();
+    if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
+    exportStream?.getTracks().forEach((track) => track.stop());
+    activeRecorder = null; exportStream = null;
     exporting.value = false;
   }
 }
@@ -740,25 +791,51 @@ function safeFilename(value: string) {
   return value.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "starpage-video";
 }
 
+async function reconnectGeneration() {
+  if (!activeJob.value || generating.value) return;
+  generating.value = true; observationInterrupted.value = false; actionError.value = "";
+  activeWatcher?.cancel();
+  activeWatcher = watchJob(activeJob.value.id, (job) => { if (!disposed) activeJob.value = job; });
+  try { await activeWatcher.promise; if (!disposed) await load(); }
+  catch (error) { if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued","running"].includes(activeJob.value.status)); } }
+  finally { generating.value = false; activeWatcher = null; }
+}
+async function saveAndExit() { try { await saveVideo(true); await router.push('/works'); } catch { /* 留在页面处理保存错误。 */ } }
+function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value || exporting.value) { event.preventDefault(); event.returnValue = ""; } }
+async function beforeNavigate() {
+  if (!project.value) return true;
+  if (busy.value) { actionError.value = "请等待当前操作结束后再离开。"; return false; }
+  try { await saveVideo(true); return true; } catch { return false; }
+}
+
 watch(
   () => route.params.id,
   () => void load(),
 );
-watch([form, shots, workTitle], scheduleVideoAutosave, { deep: true });
-watch(() => form.theme, scheduleVideoEstimate);
-onMounted(load);
+watch([form, shots, workTitle, step], scheduleVideoAutosave, { deep: true, flush: "sync" });
+onBeforeRouteLeave(beforeNavigate); onBeforeRouteUpdate(beforeNavigate);
+onMounted(() => { window.addEventListener("beforeunload", beforeUnload); void load(); });
 onBeforeUnmount(() => {
+  disposed = true; loadVersion++; estimateVersion++; exportCanceled = true;
+  exportMediaRead?.abort();
+  stopMediaObservation?.();
+  for (const release of exportMediaReleases) release();
+  exportMediaReleases.clear();
+  window.removeEventListener("beforeunload", beforeUnload);
+  if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
+  exportStream?.getTracks().forEach((track) => track.stop());
   activeWatcher?.cancel();
   stopPlayback();
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
-  if (estimateTimer) window.clearTimeout(estimateTimer);
 });
 </script>
 
 <template>
-  <div v-if="!workId" class="video-start-page">
+  <div v-if="loading" class="video-loading" role="status" aria-busy="true" aria-label="正在加载视频项目"><div class="skeleton video-loading-head" /><div class="video-loading-grid"><div class="skeleton" /><div class="skeleton" /></div></div>
+  <div v-else-if="loadError" class="page-load-error" role="alert"><strong>视频项目暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="load">重新加载</button><RouterLink to="/works" class="ghost-button">返回作品</RouterLink></div>
+  <div v-else-if="!workId" class="video-start-page">
     <section class="video-start-copy">
-      <p class="eyebrow">NEW AI VIDEO</p>
+      <p class="eyebrow">视频创作</p>
       <h2>让一个念头<br /><em>动起来。</em></h2>
       <p>从故事文案到镜头画面，再到字幕和封面。四步完成一支属于你的原创短片。</p>
       <div class="video-start-steps">
@@ -770,15 +847,18 @@ onBeforeUnmount(() => {
       <div class="video-start-note"><AppIcon name="shield" :size="16" /> 所有公开视频都需要内容审核，并使用 AIGC 标识。</div>
     </section>
 
-    <section class="video-start-form">
-      <div class="video-start-form-head"><span>CREATE A VIDEO</span><AppIcon name="video" :size="21" /></div>
+    <section class="video-start-form" :inert="creating">
+      <p v-if="createError" class="creation-error" role="alert">{{ createError }}</p>
+      <RouterLink v-if="unconfirmed" class="secondary-button" to="/works">到作品列表核对创建结果</RouterLink>
+      <div v-if="catalogError" class="creation-error"><span>{{ catalogError }}</span><button class="text-button" @click="loadCatalogs">重新加载资料</button></div>
+      <div class="video-start-form-head"><span>设定你的短片</span><AppIcon name="video" :size="21" /></div>
       <label class="field">
         <span>视频标题 <small class="field-hint">可以之后再改</small></span>
         <input v-model="startForm.title" maxlength="40" placeholder="给这支视频一个名字" />
       </label>
       <label class="field">
         <span>想讲什么？</span>
-        <textarea v-model="startForm.theme" rows="5" placeholder="例如：一颗会发光的种子乘着风穿过城市，最后落在屋顶花园……" />
+        <textarea ref="themeInput" v-model="startForm.theme" rows="5" maxlength="1500" placeholder="例如：一颗会发光的种子乘着风穿过城市，最后落在屋顶花园……" />
       </label>
       <div class="example-prompt-row">
         <button v-for="theme in themes.slice(0, 3)" :key="theme" @click="startForm.theme = theme">{{ theme }}</button>
@@ -790,7 +870,7 @@ onBeforeUnmount(() => {
       <div class="ratio-picker video-ratio-picker">
         <span>视频尺寸</span>
         <div>
-          <button v-for="ratio in ratios" :key="ratio.value" :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
+          <button v-for="ratio in ratios" :key="ratio.value" :aria-pressed="startForm.ratio === ratio.value" :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
             <i :class="`ratio-${ratio.value.replace(':', '-')}`" /><strong>{{ ratio.label }}</strong><small>{{ ratio.hint }}</small>
           </button>
         </div>
@@ -799,60 +879,59 @@ onBeforeUnmount(() => {
         <input v-model="startForm.agreementAccepted" type="checkbox" />
         <span>我已阅读并同意《视频服务协议》《AIGC 内容规范》，并确认不使用他人肖像、声音或受版权保护素材进行未授权创作。</span>
       </label>
-      <button class="start-button" :disabled="creating || !startForm.agreementAccepted" @click="startCreate">
+      <button class="start-button" :disabled="creating || !startForm.agreementAccepted || unconfirmed" @click="startCreate">
         <AppIcon name="sparkles" :size="18" />{{ creating ? "正在创建…" : "开始视频创作" }}
       </button>
       <p class="start-cost">创建免费 · 脚本、分镜与镜头画面按生成任务计费</p>
     </section>
   </div>
 
-  <div v-else-if="loading" class="video-loading">
-    <div class="skeleton video-loading-head" /><div class="video-loading-grid"><div class="skeleton" /><div class="skeleton" /></div>
-  </div>
-
   <div v-else-if="work && project" class="video-shell">
     <header class="video-topbar">
       <button class="wizard-back" @click="router.push('/works')"><AppIcon name="chevron-left" :size="18" /> 我的作品</button>
-      <input v-model="workTitle" class="video-title-input" maxlength="40" aria-label="视频标题" />
-      <span class="video-save-state">{{ saving ? "保存中…" : dirty ? "等待自动保存…" : "进度已保存" }}</span>
+      <input v-model="workTitle" class="video-title-input" :disabled="locked" maxlength="40" aria-label="视频标题" />
+      <span class="video-save-state" role="status">{{ saveError ? '保存尚未完成' : saving ? "保存中…" : dirty ? "等待自动保存…" : "进度已保存" }}</span>
       <div class="video-top-actions">
-        <span v-if="videoEstimate" class="tool-cost" :class="{ 'estimate-blocked': !videoEstimate.canRun }">{{ videoEstimate.canRun ? `下一阶段约 ${videoEstimate.cost} 积分` : videoEstimate.blockedReason || "积分不足" }}</span>
         <span class="balance-note"><span class="points-gem">✦</span>{{ session.balance }} 积分</span>
-        <button class="secondary-button" :disabled="saving" @click="saveVideo(false)"><AppIcon name="save" :size="15" /> 保存</button>
-        <button class="primary-button" @click="goStep(4)">预览 <AppIcon name="play" :size="15" /></button>
+        <button class="secondary-button" :disabled="saving || locked" @click="saveManually"><AppIcon name="save" :size="15" /> 保存</button>
+        <button class="primary-button" :disabled="locked" @click="goStep(4)">预览 <AppIcon name="play" :size="15" /></button>
       </div>
     </header>
+    <div v-if="saveError || actionError" class="creation-error" role="alert"><span>{{ saveError || actionError }}</span><button v-if="unconfirmed" class="secondary-button" :disabled="busy" @click="loadServerCopy">核对服务器版本</button><button v-else-if="saveError" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button><button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button></div>
+    <div v-if="catalogError" class="creation-error" role="alert"><span>{{ catalogError }}</span><button class="secondary-button" @click="loadCatalogs">重试资料加载</button></div>
 
     <div class="video-progress">
-      <button v-for="item in stepDefs" :key="item.index" :class="{ active: step === item.index, done: step > item.index }" @click="goStep(item.index)">
-        <span class="step-node"><AppIcon v-if="step > item.index" name="check" :size="14" /><template v-else>{{ item.index }}</template></span>
+      <button v-for="item in stepDefs" :key="item.index" :disabled="locked || saving" :aria-current="step === item.index ? 'step' : undefined" :class="{ active: step === item.index }" @click="goStep(item.index)">
+        <span class="step-node">{{ item.index }}</span>
         <span><strong>{{ item.label }}</strong><small>{{ item.hint }}</small></span>
         <i v-if="item.index < 4" />
       </button>
     </div>
 
-    <div v-if="activeJob" class="wizard-job-banner video-job-banner">
+    <div v-if="activeJob" class="wizard-job-banner video-job-banner" role="status">
       <span class="job-orbit"><AppIcon name="sparkles" :size="17" /></span>
       <div><strong>{{ generateStage }}</strong><span>{{ activeJob.stage || "正在排队" }}</span></div>
       <div class="job-progress-track"><i :style="{ width: `${activeJob.progress}%` }" /></div>
       <b>{{ activeJob.progress }}%</b>
+      <RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }" target="_blank" rel="noopener noreferrer">查看任务</RouterLink>
     </div>
 
-    <div class="video-body">
+    <div v-if="exporting" class="video-export-status" role="status"><span>{{ exportStatus }}</span><b>{{ exportProgress }}%</b><button class="secondary-button" @click="exportCanceled = true">停止导出</button></div>
+    <div class="video-body" :inert="locked">
       <section v-if="step === 1" class="video-panel video-story-step">
         <div class="video-panel-head">
           <div><p class="eyebrow">STEP 01 · STORY</p><h3>故事与旁白</h3><p>先确定情绪和节奏。AI 会写出一版可直接录制的旁白文案，每一句都能继续修改。</p></div>
           <button class="secondary-button" :disabled="!canGenerateScript" @click="runGeneration('script')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ form.script ? "重新生成文案" : "AI 生成文案" }}</button>
         </div>
         <div class="video-theme-card">
-          <textarea v-model="form.theme" rows="3" placeholder="写下主题、角色或你脑海中的一个镜头……" />
+          <textarea v-model="form.theme" rows="3" maxlength="1500" aria-label="视频主题" placeholder="写下主题、角色或你脑海中的一个镜头……" />
           <div><span>{{ form.theme.length }}/1500</span><button @click="runGeneration('script')" :disabled="!canGenerateScript"><AppIcon name="sparkles" :size="15" /> 生成视频文案</button></div>
         </div>
         <div class="example-prompt-row video-example-row"><span>示例主题</span><button v-for="theme in themes.slice(0, 4)" :key="theme" @click="form.theme = theme">{{ theme }}</button></div>
         <div class="video-script-layout">
           <div class="video-script-editor">
             <div class="video-block-head"><div><span class="generated-dot" /><strong>旁白文案</strong><small>{{ form.script.replace(/\s/g, "").length }} 字</small></div><span class="badge draft">{{ form.script ? "可编辑" : "等待生成" }}</span></div>
-            <textarea v-model="form.script" rows="18" placeholder="故事文案会出现在这里。换行会作为智能分镜的旁白断点。" />
+            <textarea v-model="form.script" rows="18" aria-label="视频旁白文案" placeholder="故事文案会出现在这里。换行会作为智能分镜的旁白断点。" />
           </div>
           <aside class="video-story-aside">
             <label class="field compact"><span>故事类型</span><select v-model="form.genre"><option>成长故事</option><option>神话</option><option>成语故事</option><option>历史故事</option><option>科普故事</option></select></label>
@@ -874,12 +953,12 @@ onBeforeUnmount(() => {
         <div v-if="shots.length" class="video-shot-list">
           <article v-for="(shot, index) in shots" :key="shot.id" class="video-shot-card">
             <div class="video-shot-index"><span>{{ String(index + 1).padStart(2, "0") }}</span><small>{{ formatDuration(shot.duration) }}</small></div>
-            <div class="video-shot-cover" :style="{ backgroundImage: shot.imageUrl ? `url(${shot.imageUrl})` : undefined }">
+            <div class="video-shot-cover" v-media-background="shot.imageUrl">
               <span v-if="!shot.imageUrl" class="video-shot-placeholder"><AppIcon name="image" :size="23" /><small>等待画面</small></span>
               <button class="video-shot-generate" :disabled="generating" @click="runGeneration('cover', shot)"><AppIcon name="wand" :size="14" /> {{ shot.imageUrl ? "重绘画面" : "生成画面" }}</button>
             </div>
             <div class="video-shot-content">
-              <div class="video-shot-title"><input v-model="shot.title" /><span class="badge draft">{{ shot.status === "ready" ? "画面就绪" : "草稿" }}</span></div>
+              <div class="video-shot-title"><input v-model="shot.title" :aria-label="`第 ${index + 1} 镜头标题`" /><span class="badge draft">{{ shot.status === "ready" ? "画面就绪" : "草稿" }}</span></div>
               <label class="field compact"><span>旁白台词</span><textarea v-model="shot.narration" rows="2" placeholder="这一刻要读出的旁白……" /></label>
               <label class="field compact"><span>画面提示</span><input v-model="shot.visual" placeholder="镜头、构图、光线和角色动作" /></label>
               <div class="video-shot-settings">
@@ -889,7 +968,7 @@ onBeforeUnmount(() => {
                 <label class="field compact"><span>字幕</span><input v-model="shot.subtitle" placeholder="默认使用旁白" /></label>
               </div>
             </div>
-            <div class="video-shot-actions"><button :disabled="index === 0" @click="moveShot(index, -1)"><AppIcon name="chevron-left" :size="15" /></button><button :disabled="index === shots.length - 1" @click="moveShot(index, 1)"><AppIcon name="chevron-right" :size="15" /></button><button class="danger" @click="removeShot(index)"><AppIcon name="trash" :size="15" /></button></div>
+            <div class="video-shot-actions"><button :disabled="index === 0" aria-label="上移镜头" @click="moveShot(index, -1)"><AppIcon name="chevron-left" :size="15" /></button><button :disabled="index === shots.length - 1" aria-label="下移镜头" @click="moveShot(index, 1)"><AppIcon name="chevron-right" :size="15" /></button><button class="danger" aria-label="删除镜头" @click="removeShot(index)"><AppIcon name="trash" :size="15" /></button></div>
           </article>
         </div>
         <div v-else class="empty-state video-empty">
@@ -907,10 +986,10 @@ onBeforeUnmount(() => {
           <button class="secondary-button" :disabled="generating" @click="runGeneration('cover')"><AppIcon name="sparkles" :size="15" /> AI 生成封面</button>
         </div>
         <div class="video-cover-layout">
-          <div class="video-cover-preview" :class="`ratio-${form.ratio.replace(':', '-')}`" :style="{ backgroundImage: form.coverUrl ? `url(${form.coverUrl})` : undefined }">
+          <div class="video-cover-preview" :class="`ratio-${form.ratio.replace(':', '-')}`" v-media-background="form.coverUrl">
             <div class="video-cover-shade" />
             <div class="video-cover-copy"><span>StarPage Original</span><h4>{{ form.coverTitle || workTitle }}</h4><p>{{ form.coverSubtitle || form.summary || "一支等待被看见的原创短片" }}</p></div>
-            <label class="video-cover-upload">{{ uploadingCover ? "上传中…" : "更换封面" }}<input type="file" accept="image/*" :disabled="uploadingCover" @change="uploadCover" /></label>
+            <button class="video-cover-upload" @click="coverInput?.click()">{{ uploadingCover ? "上传中…" : "更换封面" }}</button><input ref="coverInput" type="file" hidden accept="image/*" :disabled="uploadingCover" @change="uploadCover" />
           </div>
           <div class="video-cover-settings">
             <label class="field"><span>封面主标题</span><input v-model="form.coverTitle" maxlength="24" /></label>
@@ -936,20 +1015,20 @@ onBeforeUnmount(() => {
 
       <section v-else class="video-panel video-preview-step">
         <div class="video-panel-head">
-          <div><p class="eyebrow">STEP 04 · PREVIEW</p><h3>预览与导出</h3><p>按时间轴检查画面、字幕和旁白节奏。浏览器将录制画面为 MP4 或 WebM。</p></div>
-          <div class="video-preview-head-actions"><button class="secondary-button" @click="toggleFullscreen"><AppIcon name="maximize" :size="15" /> 全屏</button><button class="primary-button" :disabled="!readyShots.length || exporting" @click="exportVideo"><AppIcon :name="exporting ? 'refresh' : 'download'" :size="15" :class="{ spin: exporting }" />{{ exporting ? `导出中 ${exportProgress}%` : "导出视频" }}</button></div>
+          <div><p class="eyebrow">第 4 步 · 预览</p><h3>预览与导出</h3><p>按时间轴检查画面和字幕。当前下载的 MP4/WebM 包含画面与字幕，不包含旁白和背景音乐。</p></div>
+          <div class="video-preview-head-actions"><button class="secondary-button" @click="toggleFullscreen"><AppIcon name="maximize" :size="15" /> 全屏</button><button class="primary-button" :disabled="!allShotsReady || locked" @click="exportVideo"><AppIcon :name="exporting ? 'refresh' : 'download'" :size="15" :class="{ spin: exporting }" />{{ exporting ? `导出中 ${exportProgress}%` : "导出视频" }}</button></div>
         </div>
         <div class="video-preview-layout">
           <div ref="playerShell" class="video-player-shell" :class="`ratio-${form.ratio.replace(':', '-')}`">
-            <div class="video-player-stage" :style="{ backgroundImage: currentShot?.imageUrl ? `url(${currentShot.imageUrl})` : undefined }">
+            <div class="video-player-stage" v-media-background="currentShot?.imageUrl">
               <div class="video-player-vignette" />
               <div v-if="!currentShot" class="video-player-empty"><AppIcon name="video" :size="34" /><span>还没有可播放的镜头</span></div>
               <div v-else class="video-player-caption" :class="[`style-${form.subtitleStyle}`, `pos-${form.subtitlePosition}`]" :style="{ fontSize: `${form.subtitleFontSize}px` }">{{ currentShot.subtitle || currentShot.narration || currentShot.title }}</div>
               <span class="video-player-watermark">StarPage · AIGC</span>
-              <button class="video-player-play" :disabled="!shots.length" @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="24" /></button>
+              <button class="video-player-play" :disabled="!shots.length" :aria-label="playing ? '暂停预览' : '播放预览'" @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="24" /></button>
             </div>
             <div class="video-player-controls">
-              <button @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="17" /></button>
+              <button :aria-label="playing ? '暂停预览' : '播放预览'" @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="17" /></button>
               <span>{{ formatDuration(shots.slice(0, playerIndex).reduce((sum, shot) => sum + shot.duration, 0)) }} / {{ formatDuration(totalDuration) }}</span>
               <div class="video-player-timeline">
                 <button v-for="(shot, index) in shots" :key="shot.id" :class="{ active: index === playerIndex }" :style="{ flexGrow: Math.max(1, shot.duration) }" :title="shot.title" @click="selectShot(index)"><i /></button>
@@ -962,14 +1041,22 @@ onBeforeUnmount(() => {
             <div class="video-export-card">
               <div class="video-export-head"><AppIcon name="download" :size="18" /><div><strong>{{ session.plan?.level ? "会员无限导出" : "免费账户每日 1 次" }}</strong><small>MP4 / WebM · 浏览器合成</small></div></div>
               <div v-if="exporting" class="video-export-progress"><div><i :style="{ width: `${exportProgress}%` }" /></div><span>{{ exportStatus }}</span></div>
-              <p>免费账户导出会带 StarPage 与 AIGC 标识。旁白可在预览中朗读；正式配音音轨将由渲染 Worker 合成。</p>
-              <button class="primary-button" :disabled="exporting || !readyShots.length" @click="exportVideo"><AppIcon name="download" :size="15" /> {{ exporting ? "正在合成…" : "导出视频文件" }}</button>
+              <p>免费账户导出带 AIGC 标识。旁白试听使用浏览器音色，下载文件当前不含声音。全部镜头有画面后才能导出。</p>
+              <p v-if="!allShotsReady" class="video-missing-frames">还有 {{ shots.length - readyShots.length }} 个镜头缺少画面。</p>
+              <button class="primary-button" :disabled="locked || !allShotsReady" @click="exportVideo"><AppIcon name="download" :size="15" /> {{ exporting ? "正在合成…" : "导出视频文件" }}</button>
             </div>
-            <div class="video-checklist"><span class="styled-label">发布前检查</span><div><AppIcon :name="form.script ? 'check' : 'minus'" :size="15" /><span>文案与旁白</span></div><div><AppIcon :name="readyShots.length ? 'check' : 'minus'" :size="15" /><span>全部镜头画面</span></div><div><AppIcon :name="form.coverUrl ? 'check' : 'minus'" :size="15" /><span>视频封面</span></div><div><AppIcon :name="form.subtitleStyle ? 'check' : 'minus'" :size="15" /><span>字幕与 BGM 设置</span></div></div>
-            <button class="secondary-button video-publish-button" :disabled="!readyShots.length" @click="saveVideo(true).then(() => router.push('/works'))"><AppIcon name="upload" :size="15" /> 保存并前往作品发布</button>
+            <div class="video-checklist"><span class="styled-label">发布前检查</span><div><AppIcon :name="form.script ? 'check' : 'minus'" :size="15" /><span>文案与旁白</span></div><div><AppIcon :name="allShotsReady ? 'check' : 'minus'" :size="15" /><span>全部镜头画面</span></div><div><AppIcon :name="form.coverUrl ? 'check' : 'minus'" :size="15" /><span>视频封面</span></div><div><AppIcon :name="form.subtitleStyle ? 'check' : 'minus'" :size="15" /><span>字幕设置</span></div></div>
+            <button class="secondary-button video-publish-button" :disabled="!readyShots.length || locked" @click="saveAndExit"><AppIcon name="upload" :size="15" /> 保存并前往作品发布</button>
           </aside>
         </div>
       </section>
     </div>
+    <AppModal :open="Boolean(generationRequest)" title="确认视频生成任务" width="540px" @close="generationRequest = null; estimateVersion++">
+      <p class="generation-copy">{{ generationRequest?.kind === 'script' ? '生成会替换当前旁白脚本。' : generationRequest?.kind === 'storyboard' ? '重新分镜会替换镜头列表及对应画面。' : generationRequest?.shot ? '生成会替换当前镜头画面。' : '生成会替换当前视频封面。' }}生成前会先保存本页内容。</p>
+      <p v-if="estimating" class="small-empty" role="status">正在预估积分…</p><div v-else-if="estimateError" class="creation-error" role="alert"><span>{{ estimateError }}</span><button class="secondary-button" @click="generationRequest && runGeneration(generationRequest.kind, generationRequest.shot)">重新预估</button></div><p v-else-if="generationEstimate" class="generation-price">本次预计 <strong>{{ generationEstimate.cost }}</strong> 积分 · 可用 {{ generationEstimate.balance }} 积分</p><p v-if="generationEstimate && !generationEstimate.canRun" class="creation-error">{{ generationEstimate.blockedReason || '当前积分不足' }}</p>
+      <template #footer><button class="secondary-button" @click="generationRequest = null">返回编辑</button><button class="primary-button" :disabled="estimating || !generationEstimate?.canRun || locked" @click="confirmGeneration">确认生成</button></template>
+    </AppModal>
   </div>
 </template>
+
+<style scoped src="./video/workspace.css"></style>

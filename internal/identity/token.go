@@ -23,8 +23,10 @@ type Claims struct {
 	Role           string `json:"role,omitempty"`
 	OrganizationID string `json:"org,omitempty"`
 	JTI            string `json:"jti"`
+	SessionID      string `json:"sid,omitempty"`
 	IssuedAt       int64  `json:"iat"`
 	ExpiresAt      int64  `json:"exp"`
+	SessionVersion int64  `json:"sv,omitempty"`
 }
 
 type TokenPair struct {
@@ -50,22 +52,40 @@ func NewTokenManager(secret string, ttl, refreshTTL time.Duration) *TokenManager
 }
 
 func (m *TokenManager) IssuePair(subject, actorType, role, organizationID string) (TokenPair, Claims, error) {
+	return m.IssueSessionPair(subject, actorType, role, organizationID, "", 0)
+}
+
+func (m *TokenManager) IssueSessionPair(subject, actorType, role, organizationID, sessionID string, sessionVersion int64) (TokenPair, Claims, error) {
+	accessType, refreshType := "access", "refresh"
+	switch actorType {
+	case "", "user", "access":
+	case "admin":
+		accessType, refreshType = "admin", "admin-refresh"
+	case "org":
+		accessType, refreshType = "org", "org-refresh"
+	default:
+		return TokenPair{}, Claims{}, ErrInvalidToken
+	}
 	now := time.Now().UTC()
 	access := Claims{
 		Subject:        subject,
-		Type:           "access",
+		Type:           accessType,
 		Role:           role,
 		OrganizationID: organizationID,
 		JTI:            idgen.New("ses"),
+		SessionID:      sessionID,
+		SessionVersion: sessionVersion,
 		IssuedAt:       now.Unix(),
 		ExpiresAt:      now.Add(m.ttl).Unix(),
 	}
 	refresh := Claims{
 		Subject:        subject,
-		Type:           "refresh",
+		Type:           refreshType,
 		Role:           role,
 		OrganizationID: organizationID,
 		JTI:            idgen.New("rfs"),
+		SessionID:      sessionID,
+		SessionVersion: sessionVersion,
 		IssuedAt:       now.Unix(),
 		ExpiresAt:      now.Add(m.refreshTTL).Unix(),
 	}
@@ -85,6 +105,10 @@ func (m *TokenManager) IssuePair(subject, actorType, role, organizationID string
 }
 
 func (m *TokenManager) Issue(subject, actorType, role, organizationID string, ttl time.Duration) (string, Claims, error) {
+	return m.IssueVersioned(subject, actorType, role, organizationID, ttl, 0)
+}
+
+func (m *TokenManager) IssueVersioned(subject, actorType, role, organizationID string, ttl time.Duration, sessionVersion int64) (string, Claims, error) {
 	now := time.Now().UTC()
 	claims := Claims{
 		Subject:        subject,
@@ -94,6 +118,7 @@ func (m *TokenManager) Issue(subject, actorType, role, organizationID string, tt
 		JTI:            idgen.New("tok"),
 		IssuedAt:       now.Unix(),
 		ExpiresAt:      now.Add(ttl).Unix(),
+		SessionVersion: sessionVersion,
 	}
 	token, err := m.Sign(claims)
 	return token, claims, err
@@ -125,6 +150,9 @@ func (m *TokenManager) Parse(token string) (Claims, error) {
 	}
 	var claims Claims
 	if err := json.Unmarshal(payload, &claims); err != nil {
+		return Claims{}, ErrInvalidToken
+	}
+	if claims.Subject == "" || claims.JTI == "" || claims.Type == "" || claims.ExpiresAt <= claims.IssuedAt {
 		return Claims{}, ErrInvalidToken
 	}
 	if claims.ExpiresAt <= time.Now().UTC().Unix() {

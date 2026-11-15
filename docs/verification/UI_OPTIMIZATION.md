@@ -1,0 +1,890 @@
+# 全站逐页优化进度
+
+目标：根据功能清单逐页优化所有应用的可读性、信息层级、真实数据状态、操作反馈、键盘交互和响应式布局。保留 Vue/Nuxt/Vite 与各应用独立权限边界，界面使用微软雅黑和“星页”名称。
+
+## 验收口径
+
+- 导航、正文与关键操作可读，数值基线一致，宽屏不过度稀疏，窄屏不挤压内容。
+- 页面加载、空数据、筛选无结果、失败与重试分别可辨认。
+- 主操作、次要操作和危险操作有清晰层级；键盘可以到达操作，焦点清楚。
+- 现有功能清单要求保持可用，页面数据来自真实 API。
+- 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
+
+## 第三十九组：账户状态、对账与活动参与关系读取
+
+- 免费配额、当前注销请求、有效监护授权及平台积分对账进入领域仓储，当前主体/角色和登记会话在同一只读重复读事务核对。查询不创建账户、不发积分、不改变生命周期状态；读取失败维持1507并禁止缓存。
+- 每日资格按 UTC、当前会员及原领取时间计算，未来记录不重复领取；对账使用完整追加顺序及同一核对时间，保留历史负数结算、held-only结算、各项账本语义和实际余额/冻结差异，汇总溢出拒绝。
+- `000065` 同步每日领取、当前注销标记和监护历史，原时间/政策/范围保留；本人状态只读RLS和公开赛事作品只读范围各自验证，初次冲突拒绝覆盖，有损降级拒绝。
+- 活动报名仅读本人，赛事匿名只返回榜单摘要，本人投稿及逐评委点评保持私有；榜单须审核通过、有评分、同作者快照仍公开且作品未删除。零分有效，下架后本人仍可核对原提交，公开榜单即时排除。
+
+文件：`billing/{free_quota,reconciliation,reconciliation_test,commerce_repository}.go`、`identity/repository.go`、`cms/{repository,competition}.go`；`database/{account_reads,account_read_projection,account_reads_test,activity_participation,state,projection_versions,projection_fields,source_timestamps}.go`；`app/{quotas,commerce_repository,identity_repository,cms_repository,activity_competition}.go`；HTTP `handlers_quotas.go`、`handlers_privacy.go`、`handlers_guardian.go`、`handlers_public.go`、`account_reads_postgres_test.go`；迁移 `000065`、OpenAPI/校验、数据库、功能清单和架构文档。
+
+验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/billing ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestReconciliation|^TestFreeQuota|^TestAccountRead|^TestActivityRead|^TestPostgresHTTPAccountRead|^TestPostgresHTTPActivityRead' -count=1 -timeout=300s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）及当前构建浏览器78项，0失败/0取消/0跳过。`python api/openapi/verify_contracts.py` 唯一键/1578个本地引用及新增账户/活动读取契约、`docker compose config --quiet`、gofmt和 `git diff --check` 通过。
+
+领域、数据库和HTTP覆盖对账/UTC/未来记录/溢出、本人状态、历史/精度、零分/私有投稿、会员变化、退出拒绝、RLS只读、迁移往返及候选失败回滚；真实HTTP覆盖领取/重复领取、注销撤销、监护提交/撤销、报名/投稿/下架、财务权限与读表故障。活动HTTP夹具的旧前缀已按实际 `/api/public/v1/cms/activities` 修正。初轮全量发现新的赛事作品读取策略依赖 `work_deleted`，阻止旧社区迁移的空数据降级；策略改为基于既有发布状态及作品删除时间，查询保留完整可读条件，针对性升降级及再次完整Go通过。业务路由与公开边界没有放宽。
+
+继续范围：全部直接领域写命令、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史；关系读取完成不等于聚合写协调已退出。本组不覆盖真实资金、模型、短信、公证、供应链或生产升级，未启动开发服务器、发送真实消息、改动既有业务schema或创建Git提交。
+
+## 第三十八组：配置、账本、邀请及审核标签关系读取
+
+- 模型供应商/映射、音色/音乐/画风与官方/个人预设读取迁入领域仓储，当前主体、权限及登记会话在同一只读重复读事务核对。后台包含停用项，用户只取启用目录和本人/官方预设；私有供应商配置与他人个人提示词不返回，读取错误不回退旧缓存。
+- 用户账本先按本人和类型筛选再取100条，平台50条分页和准确总数在同一事务读取，保留追加顺序与原时间。邀请摘要/审核及价格历史保留原纳秒排序；奖励仅计accepted记录，不创建缺失账户或修改余额。注册使用来源邀请码时分配独立本人码、记录有效邀请人；旧账号不重写。
+- 素材审核核对当前素材归属，删除素材退出待审队列，已确认历史保留。标签目录统计实际未删除作品，推荐要求实际可读的同作者发布快照并读取当前公开互动量；撤回/删除即时排除，查询不修改引用计数。
+- `000061`–`000064` 提供强制 RLS、回填标记、原时间和创作目录/预设关系表。管理员邀请读取与写策略分离，价格历史仅允许原内容不变的首次时间补齐；已有 SQL 差异或额外记录拒绝回填，有损降级拒绝。预设创建/最近使用自行标记待提交，候选失败一起回滚。
+
+本组文件：`ai/{catalog,configuration_repository}.go`、`billing/{account_activity,commerce_repository}.go`、`admin/operations_repository.go`；`database/{ai_configuration,ai_configuration_projection,ai_configuration_test,ai_catalog_test,account_activity,account_activity_projection,account_activity_test,catalog_moderation,catalog_moderation_projection,catalog_moderation_test,commerce,domain_read,projection_versions,projection_fields,source_timestamps,state}.go`；`app/{ai_configuration_repository,catalog,commerce_repository,admin_billing,billing,identity_repository,auth,operations_repository,tag_catalog}.go`；HTTP `handlers_admin.go`、`handlers_jobs.go`、`handlers_billing.go` 和三个对应的 `*_postgres_test.go`；迁移 `000061`–`000064`；OpenAPI及校验、功能清单、代码地图、数据库及重构文档。
+
+验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`，以及 `go test -race ./internal/ai ./internal/billing ./internal/admin ./internal/identity ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestAIConfiguration|^TestConfigurationProviderCatalog|^TestAccountActivity|^TestCatalogModeration|^TestPostgresHTTPConfiguration|^TestPostgresHTTPAccountActivity|^TestPostgresHTTPCatalogModeration|^TestRegister|^TestInvite|^TestModeration' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）；当前构建浏览器78项全部通过，0失败/0取消/0跳过，1440/1024/768/390四档布局、实际微软雅黑、等高等宽数字、账本与配置失败恢复保留。`python api/openapi/verify_contracts.py` 的唯一键、1565个本地引用及新增读取/邀请契约，`docker compose config --quiet` 和 `git diff --check` 均通过。
+
+截图已核对 `admin-ai-providers-mobile.png` 与 `admin-billing-ledger.png`，配置卡片、中文和数值可读，账本弹窗完整可见。浏览器使用当前构建和隔离 API；真实注册、邀请奖励、个人预设、素材审批、目录和账本由独立 PostgreSQL/HTTP 回归证明。
+
+继续范围：积分对账、免费配额、剩余账号/活动查询、全部直接领域写命令、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史。业务写入仍经兼容快照协调；本组不证明真实模型、资金、短信、税务或生产升级已联调。未启动开发服务器、修改既有业务 schema、发送真实消息或创建 Git 提交。
+
+## 第三十七组：机构作品配额与平台任务关系读取
+
+- 机构作品/精选/原稿/配额与平台任务数组/分页/详情接入领域仓储，在同一只读重复读事务核对当前角色、登记会话、成员/任课班级和实际数据。账户查询不创建缺失记录、不修改积分批次；读取失败延续1507，敏感响应禁止缓存。
+- 教师主体仅本人及负责班级学生，成员班级与 `classes.teacher_id` 同样生效；教学、成员、学情、作品及私有媒体共用班级解析，其他教师、停用/注销/移班和跨租户成员排除。机构原稿保留作者字体、结构化文档与原创作结构。
+- 平台任务计完整未删除总数，保留当前筛选、准确详情和旧200条数组上限。同SQL微秒的任务按可追溯原纳秒排序，不以标识替换时间顺序。原重试键按当前操作员隔离，复用时继续检查原用户/任务；`000060` 将索引改为操作员+请求键，不改原数据，跨操作者同键存在时拒绝退回全局索引。
+- 真实非超级用户 RLS 验证机构原稿/配额和平台任务，只读事务不能删除业务数据。真实 HTTP 覆盖 TeacherID 任课、学生移班后目录/预览/配额撤权、已提交任务读取、注销/退出及关系表故障。207条任务验证完整分页，原纳秒倒序、跨操作员请求键和降级拒绝均有独立数据库回归。
+
+本组文件：`orgadmin/library_repository.go`、`ai/administration_repository.go`；`database/{school_scope,school_library,school_library_test,school_jobs_rls_test,admin_jobs,admin_jobs_test,content_directory,statistics,education,identity,media_access,media_access_test,domain_read}.go`、`000060_school_library_jobs.sql`；`app/{org_library_repository,org_work_preview,admin_generation_repository,admin_generation_repository_test,admin_jobs,education,service,persistence}.go`；HTTP任务/机构处理器与`school_jobs_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
+
+验证通过：独立PostgreSQL 16的`go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestSchoolLibrary|^TestAdminJobRepository|^TestPostgresHTTPSchoolLibrary|^TestAdminJobRequests|^TestPostgresHTTPMedia|^TestStatisticsInstitution' -count=1 -timeout=300s`；四端`pnpm typecheck`、`pnpm build:web`和333项`test:pages`（54/120/95/64）；Compose、OpenAPI唯一键/1521个本地引用及新增机构/任务契约、gofmt与diff检查。最新四端构建浏览器78项全部通过，0失败/0取消/0跳过，机构预览/配额和平台任务页面的四档布局、实际微软雅黑、等高数字及失败恢复沿用当前构建验收。
+
+初轮原稿RLS误用了不存在的编辑器作者列，现改为实际作品关联；测试修改的页数组与原历史共享，现复制页数组并推进新文档版本，不放宽不可变保护。重试键原全局唯一约束与操作者隔离要求不符，现同步修改应用和索引，退回旧索引前检查冲突。HTTP创建任务使用既有`/api/v1/tools/chat/runs`，没有新增无效POST任务入口。全量媒体回归中“未分配班级”夹具实际设置了同一教师的TeacherID，现使目标班级没有此任课关系；针对性媒体/HTTP及再次完整Go通过，线上权限未放宽。
+
+继续范围：剩余AI配置、素材审核、账务/邀请/标签读取，全部直接领域写命令、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史。业务写入仍由兼容快照协调，本组关系读取不表示全部后端已完成；真实模型、资金、短信、税务、供应链和用户业务库迁移仍独立验收。没有启动开发服务器、改动运行业务表、发送真实消息或创建Git提交。
+
+## 第三十六组：平台身份目录与独立原稿预览仓储
+
+- 用户/账户/订阅、有效用户会话、管理员账号、机构及课程归属选择，以及作品/回收站/系列迁入领域仓储。当前管理员、登记会话和目标数据在同一只读重复读事务核对，旧实例不再用缓存拼接目录；敏感响应禁止缓存。
+- 用户及系列公开数量按实际可读发布快照计数。积分到期摘要使用副本，不创建缺失账户、修改原批次或共享到期指针；无有效订阅时返回已有免费套餐，不补造权益。用户昵称/作品作者和关系计数读取当前 SQL。
+- 既有 HTTP 已裁剪无预览权限的正文，本组将限制下沉到仓储读取。没有当前 `works.preview` 时不查询星页设定、编辑器、视频或卡牌正文，保留兼容发布元信息（空 summary/null pages）；有权限的回收站预览继续保留原结构、顺序、精确视频时长与作者字体。公开及可恢复快照分别使用实际可读状态和原撤回记录。
+- `000059` 只增加平台身份/内容目录和独立预览的只读 RLS，无业务字段回填或原数据重写。真实非超级用户/无 RLS 绕过权限的连接验证目录和预览，读取策略不允许删除业务数据。目录、原稿、回收站、系列与用户关系读表故障返回既有 503/code 1507，不泄露内部存储，也不返回旧成功结果。
+
+本组文件：`admin/directory_repository.go`；`content/administration_repository.go`；`billing/{account_view,account_view_test}.go`；`database/{directory,directory_test,content_directory,creative,domain_read}.go`、`000059_platform_directory.sql`；`app/{directory_repository,directory_repository_test,directory_postgres_test,admin,service,persistence,generation_plan_postgres_test}.go`；HTTP 管理目录/账号处理器与 `directory_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
+
+验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/billing ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestDirectory|^TestPostgresDirectory|^TestPostgresHTTPDirectory|^TestAdminUserViews' -count=1 -timeout=240s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）；`docker compose config --quiet`；OpenAPI唯一键/1503个本地引用及目录鉴权/错误/响应契约；`git diff --check`。最新四端构建浏览器78项通过，0失败/0取消/0跳过，原字体、等高数字、四档宽度、目录失败恢复与只读预览路径均保留。
+
+初轮迁移误引用代码地图中的预留 `book_pages`，现删除此无实现策略并验证完整迁移；失败路由回归最初误认统一读取机器码，依据当前 `repositoryReadError` 修正为既有1507并同步上一组契约说明，没有改动业务错误语义。旧实例回归固定缓存以排除后台定时刷新的干扰。全量中一次并行生成等待未在3秒内到达供应商；原测试单独连续3次通过，现逐任务确认进入后才准备下一个，两者仍共同等待释放，提前失败立即报告，测试上下文留出数据库准备时间。修复后连续3次与再次完整Go通过，业务超时不变。
+
+继续范围：剩余平台任务/AI/审核及机构作品/配额查询、全部直接领域写命令、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史。关系读取完成不等于兼容快照协调全部迁出；浏览器网络夹具与随机 PostgreSQL schema 不等于真实模型、资金、短信、税务、供应链或生产迁移已联调。没有启动开发服务器、修改用户业务表、发送真实消息或创建 Git 提交。
+
+## 第三十五组：统计关系仓储、观察期与学情导出提交
+
+- 平台概览、转化/留存/成本、平台与机构学情以及运行指标接入关系仓储；同一只读重复读事务核对当前角色、登记会话、机构成员和教师负责班级。旧实例读取已提交新作品/付款，读取故障明确失败，不用旧内存或空统计补齐。
+- `000058` 保留任务、账本、订单、事件、审计和课时完成的原时间；追加历史只允许内容不变的一次性精度补齐。未来活动、提交和完成时间排除，平均耗时只取有效终态样本，开始早于创建不计入样本。已结算积分按账本追加顺序计算，不把预扣、释放或待完成任务额度当成消耗。
+- 留存显示近 14 个 UTC 注册日批次；D1/D7 观察日全部结束后才成为可用比率，不用最近登录补造历史。页面区分待观察、无样本和实际 0%，显示耗时样本数量及已记录/可能估算的上游成本；账号或财务权限变化清理旧数据。概览任务/审计使用明确摘要类型，去掉原载荷、私有主体、IP 和请求标识。
+- 平台和机构学情复用相同有效师生、实际分配课时和可读发布快照口径；CSV 按实际身份写入审计并等待提交成功才返回，读取和提交故障保留不同机器码，失败不暴露部分下载。教师不能导出全机构学情。真实 PostgreSQL 夹具发现业务 `reviewed` 点评状态被旧数据库约束拒绝，迁移补齐此状态并保留旧状态。
+- 真实非超级用户、无 RLS 绕过权限的连接验证平台统计、持久队列、机构余额和教师范围；统计只读策略不能删除业务或追加历史。运行指标保持受限标签，相同规范标签合并，避免重复 Prometheus 序列。
+
+本组文件：`admin/{model,statistics_repository,statistics,statistics_test,learning,runtime_metrics,runtime_metrics_test,dashboard_test}.go`；`billing/{ledger_totals,ledger_totals_test}.go`；`orgadmin/{statistics_repository,overview}.go`；`database/{statistics,statistics_timestamps,statistics_test,runtime_metrics,generation,generation_test,education,projection_versions,state,source_timestamps}.go`、迁移 `000058_statistics_repository.sql`；`app/{statistics,statistics_postgres_test,runtime_metrics,admin,admin_learning,org_overview,service,persistence}.go` 和旧概览回归；删除旧 `app/metrics.go`；HTTP 概览/学情/指标入口与 `statistics_postgres_test.go`；Admin `DashboardView.vue`、类型、`styles/console.css`、页面和浏览器回归；OpenAPI、校验脚本、功能清单、代码地图、数据库及重构文档。
+
+验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/admin ./internal/billing ./internal/orgadmin ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestStatistics|^TestSettledTotals|^TestOverview|^TestPostgresStatistics|^TestPostgresHTTPStatistics|^TestGenerationAccountLedgerAndQueueRollbackTogether' -count=1 -timeout=300s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（Site 54 / Studio 120 / Admin 95 / Org Admin 64）；共享 Client 10项；`docker compose config --quiet`；OpenAPI 唯一键/1453个本地引用及统计鉴权/观察期/样本/错误契约；`git diff --check`。
+
+当前四端构建浏览器78项全部通过，0失败/0取消/0跳过。最后的窄屏留存样式另通过 Admin 类型/构建及5项实际路由复验；1440/1024/768/390四档中留存四列无需横向隐藏，截图 `admin-statistics-{desktop,mobile}.png` 已视觉核对，标题无遮挡、微软字体和数字排版有实际浏览器证据。能力成本明细保留局部横向滚动。
+
+初轮真实夹具暴露点评状态 SQL 约束不符，完整检查发现3个生成功能夹具只加载旧迁移，现接入完整迁移而保留旧迁移自己的回填/升降级/RLS测试。race 复验发现旧实例夹具会被后台定时刷新影响，现固定该实例状态入口并在锁内检查旧缓存，再验证关系读取；修复后的单项及完整相关 race 通过。上述修复没有放宽权限、错误或时间保护。
+
+继续范围：剩余平台/机构目录查询、全部直接领域写命令、正式视频与音轨产物、发票/归档外部副作用、真实供应商成本和尝试历史。统计切换不表示兼容快照协调全部移除；隔离数据库/HTTP 和页面网络夹具不等于真实模型、资金、短信、税务、供应链或生产升级已联调。本组未启动开发服务器、修改用户业务表、发送真实消息或创建 Git 提交。
+
+## 第三十四组：存证实体书仓储、原请求与账号变化
+
+- 存证、印刷规格、地址、报价、作者订单和平台生产查询迁入独立仓储。原证书签名、纳秒签发时间和结构化签名源随业务事务保留；验真重新核对不可变正文，后续草稿和作品撤回不改变原签名。旧快照已经丢失原时间导致哈希不符时如实失败，不重新签名冒充历史。
+- `000057` 保存订单的原发布标识、金额、收货快照、请求键和付款绑定，付款与印刷同事务提交。地址簿删除保留历史订单，新下单校验真实归属，旧缺失地址不根据掩码补造手机号。原证书、签名源、订单和创建时间不可修改或删除，撤销不能重新激活；空数据 Up/Down 往返，有已提交边界时拒绝有损降级。
+- 整数报价校验页数、份数、规格和溢出；下单同用户同键同内容返回原订单，不同内容冲突。取消、生产、发货和完成迁入领域准备函数，失败不产生部分修改，重复动作保留原时间、运单、通知和审计。最新发布选择先比内容版本、再比精确发布时间，标识只用于同刻排序；同版本、同微秒的原时间不会丢失。
+- 证书下载改为 POST 创建或复用原产物；旧 GET 自行进入状态事务，确认文件和元信息后才返回。HTTP 附件是独立 JSON 文件，不使用普通业务响应包装；下载重新核对本人及哈希。
+- Studio 先创建实体订单、核对实际金额和原收货信息，再到订单中心选择实际可用付款方式；不在浏览器合成已支付状态。未确认和刷新只查询原键，地址未知保存也先重新查询。账号切换、迟到退出/资料/刷新和旧 401 不回填或重放到新账号，登录失败不刷新或退出当前会话；独立 resetSession 同时释放媒体，单独清理媒体缓存不改请求身份。
+- 存证显示实际验真结果，查询失败不会冒充无记录。截图复核发现原印刷/存证信息仍为 5–8px，现统一为 12–14px，哈希完整换行，窄屏操作区覆盖整行；弹窗高度、原生下载、实际微软雅黑和等高等宽数字另作浏览器验收。
+
+本组文件：`internal/notary/{repository,snapshot,snapshot_test}.go`；`internal/print/{repository,order,address,lifecycle,model,order_test}.go`；`editor/publication_order.go` 与回归；`database/{delivery,delivery_projection,delivery_test,projection_versions,projection_fields,source_timestamps,state,domain_read,content,editor}.go`、`000057_delivery_repository.sql`；`app/{delivery_repository,delivery_postgres_test,notary,print,service,persistence}.go` 及媒体订单封面引用；HTTP 存证/印刷入口、路由和真实 PostgreSQL 回归；Studio `WorksView.vue`、`works/print-order.ts`、`BillingView.vue`、`billing/checkout.ts`、类型、会话和样式，四端会话及共享 Client，Studio 页面/会话/构建浏览器与 Site 验收工具；OpenAPI、契约校验、功能清单、代码地图、数据库/重构文档与本记录。
+
+验证通过：最新代码的 `go test ./... -count=1 -timeout=480s`（独立 PostgreSQL 16）、`go vet ./...`；印刷、存证、媒体、应用、数据库及 HTTP 的相关完整 race 回归；`pnpm typecheck`、`pnpm build:web`、四端 `pnpm -r --if-present test:pages` 共331项（54/120/93/64）；共享 Client 10项及独立创作会话2项；`docker compose config --quiet`、OpenAPI 唯一键/1431个本地引用/交付鉴权、请求和错误契约、`git diff --check`。同版本发布选择另完成领域、数据库、应用与 HTTP 针对性回归，随后重新通过 Go 全量和 vet。
+
+最新四端浏览器整组77项通过，Site 19路由验收因旧90秒总时限取消；没有页面失败，其他7项 Site 回归完成。耗时诊断显示每页加载约0.6–1秒、四档排版/字体检查约8.4秒，全部19个真实SSR路由及注册/找回入口在独立复验通过。总时限改为240秒并保留逐页耗时诊断，每个浏览器动作仍有自己的超时；78个现有浏览器场景均已有通过证据。最新印刷/存证弹窗另验证四档宽度与完整可见高度、12px最低字号、实际微软雅黑、原键恢复、未确认拦截、真实验真和附件下载。当前视口截图为 `studio-print-original-order-{desktop,mobile}.png`、`studio-notary-verification-{desktop,mobile}.png`，复核未发现裁切。
+
+真实 PostgreSQL 和 HTTP 覆盖原证书/原订单往返、旧实例读取、签名和出版时间、草稿/地址变更、原请求重放/参数冲突、当前平台权限及登记会话、注销主体拒绝、产物提交失败、支付与印刷一起回滚、未付款生产拒绝、重复生产/发货/完成、撤回后仍可验真及读取故障。初轮发现社区正文拆出发布时间引起旧哈希差异、SQL空会话变量漏掉原时间保护和测试夹具把JSON附件误当业务响应，均已分别修复并复验。
+
+继续范围：全部直接领域命令、剩余平台/机构统计、正式视频和音轨、其余外部副作用及真实成本/尝试历史。隔离验证不证明真实供应链、公证服务、模型、资金、短信、税务或生产迁移已联调；浏览器使用隔离 API，真实业务由 PostgreSQL/HTTP 回归单独证明。没有启动开发服务器、修改运行业务表、发送真实消息或创建Git提交。
+
+## 第三十三组：私有媒体、当前权限与富文本原地址
+
+- 素材和生成图片建立独立访问仓储及真实媒体引用投影。匿名仅能读取当前公开内容引用、且审核通过的资源；作品撤回后重新核对。用户、平台与机构分别使用鉴权二进制入口，保留 GET/HEAD/Range，所有媒体响应使用 private/no-store，避免缓存跳过撤回和权限校验。
+- `000056` 将元信息和引用随业务事务提交，SQL 查询和 RLS 共用当前可见性函数；读取重新核对有效主体、管理员权限、登记会话、机构成员和教师班级。文件读取后再次核对访问权限与原哈希/大小，新生成图片保留原作者和机构。普通正文提到地址不会授予读取权限，新内容不能通过引用或发布给自己授权其他作者的私有媒体。
+- SQL 中独立保留的文档、角色和卡牌主题历史继续授予合法预览范围，缓存裁剪不丢失历史访问。资源访问索引失败回滚全部业务修改；空库 Up/Down 往返，有已提交访问边界时拒绝降级丢失权限记录。
+- 四端共享 Client 将原资源地址解析为各自鉴权入口，复用并发读取并释放 Blob URL；超时、取消、离开页面和账号切换均有清理，令牌不进入 URL 或外部地址。图片、背景、音频、视频、富文本、沙箱预览与原文件链接接入统一指令；阅读音轨和录制预载也使用同一资源租约。
+- CMS 可编辑富文本预览私有图片时保留原地址，保存/源码切换恢复规范正文，临时 Blob 和 DOM 属性不会写入内容。失败显示重试，不通过重画整段正文破坏当前选区。
+
+本组文件：`internal/media/{access,access_test}.go`；`database/{media_access,media_access_projection,media_access_test,state,projection_versions}.go`、迁移 `000056_media_access.sql`；`app/{media_access,media,artwork,service,persistence,editor,admin,works,jobs,cards,video}.go` 与媒体/HTTP PostgreSQL回归；HTTP 媒体/机构处理器和路由；`web/packages/api-client/src/index.ts` 与媒体回归、`web/packages/ui/src/media.ts`、四端注册及媒体绑定、阅读音轨/视频预载、后台 `CmsRichEditor.vue`；Studio 私有画布及 Admin 私有富文本浏览器回归；OpenAPI、校验、功能清单、代码地图、数据库/重构文档与本记录。
+
+验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`、媒体/应用/数据库/HTTP相关 race 回归、`pnpm typecheck`、`pnpm build:web`、四端 `test:pages` 共323项、共享 Client 媒体回归7项、`docker compose config --quiet`、OpenAPI 唯一键/1366个本地引用/媒体鉴权及错误契约、`git diff --check`。最新四端浏览器整组77项通过，0失败/0跳过；最后三处原文件链接改动另完成 Studio/Admin 构建和3项实际路由复验。四档宽度及实际微软雅黑/数字排版沿用当前构建验收，新增私有画布和富文本原地址/账号切换已检查。视觉核对产物为 `studio-editor-private-media-mobile.png`、`admin-cms-private-rich-editor.png` 和现有媒体预览截图。
+
+真实 PostgreSQL 与 HTTP 覆盖上传、待审核作者读取、素材/作品审批、匿名读取、撤回拒绝、退出拒绝、管理员当前角色、成员停用/班级移出、外来媒体自授权拒绝和事务故障。首次隔离连接使用超级用户，暴露仅靠 RLS 的不足，已将同一可见性规则加入显式查询，并重新通过针对性、完整与 race 回归；未放宽生产边界。前端测试夹具补齐取消和媒体观察能力后，页面回归全部通过。
+
+继续未完成：聚合 Service 的全部直接领域命令、其余统计、存证/实体书、正式视频音轨/产物和剩余外部副作用。真实对象存储、模型、资金、短信、税务联调与用户业务库迁移未覆盖；浏览器使用隔离 API，真实业务失败由 PostgreSQL/HTTP回归单独证明。本组未启动开发服务器、修改运行业务表、发送真实消息或创建Git提交。
+
+## 第三十二组：视频卡牌关系仓储与原主题历史
+
+- 视频与卡牌详细读取迁入领域仓储，作品详情和专用接口在同一作者事务读取完整结构，旧进程缓存不再补入当前 SQL 资料。原镜头数组顺序、精确时长、协议时间、套组/卡面字段和主题启停/版本完整往返；未知镜头列表与显式空列表分别保留。
+- `000055` 在兼容事务同步创作结构，镜头/卡面重排使用延迟唯一约束，子记录失败一起回滚作品、套组和卡面；既有卡牌标识不能迁移到其他套组或作者。回收站不可从创作入口读取，恢复保留原结构；删除先移除子记录，主题历史独立保留。首次回填遗漏已有 SQL 行或差异冲突拒绝，原精度/顺序/历史不能有损降级，空数据 Up/Down 可往返。
+- 主题目录按当前启停读取，停用主题仍可供已有套组查看；平台读取核对当前 SQL 角色，伪造或旧权限不能读取主题历史。SQL 历史图片在缓存裁剪后仍保护素材和生成文件，文件进程只取得读取权限；未公开发布历史也补齐文件进程只读检查。
+- 新卡牌发布快照和阅读器缺省字体统一为 Microsoft YaHei，已有作者快照的自选字体保留。真实应用回归覆盖卡牌发布/审批后原快照读取及默认字体。
+
+本组文件：`video/repository.go`、`cards/repository.go`、`content/repository.go`；`database/{creative,creative_projection,creative_test,content,projection_versions,projection_fields,source_timestamps,media_projection,generated_files}.go`、`000055_creative_repository.sql` 及 `000054` 文件只读策略；`app/{creative_repository,creative_postgres_test,works,video,cards,service,persistence}.go`；作品/视频/卡牌 HTTP 入口与真实路由回归；Site `BookCanvas.vue` 缺省字体；OpenAPI、校验和产品/架构/数据库文档。
+
+验证通过：`go test ./... -count=1 -timeout=480s`（独立 PostgreSQL 16 测试连接）、`go vet ./...`、`go test -race ./internal/content ./internal/video ./internal/cards ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestCreative|^TestPostgresCreative|^TestPostgresHTTPCreative|^TestCommunityRLS|^TestCommunityMigrationEmpty|^TestPostgresFileCleanup' -count=1 -timeout=240s`、`pnpm typecheck`、`pnpm build:web`、四端 `test:pages` 共323项、`docker compose config --quiet`、OpenAPI唯一键/1296个本地引用/创作读取鉴权与错误契约、`git diff --check`。四应用当前构建浏览器共76项通过，0失败/0跳过，覆盖四档布局与实际微软雅黑/数字排版。
+
+首次重排测试暴露原表触发器自动修改更新时间，现使用仓储提交触发器保留明确保存的时间；素材夹具原使用不存在的 approved 状态，改为实际 ready 后历史保护通过。HTTP 归属拒绝沿用实际403，夹具已按原契约修正。测试仅使用隔离 schema 和临时资源；浏览器使用隔离 API，真实创作/发布/失败由应用和HTTP PostgreSQL回归单独覆盖。
+
+未完成：聚合 Service 的全部直接领域命令、其余平台/机构统计、存证/实体书、完整私有媒体及正式视频音轨/产物继续推进；真实模型/资金/短信/税务联调和用户业务库迁移未覆盖。没有启动开发服务器、修改运行业务表或创建Git提交。
+
+## 第三十一组：发布社区仓储、中文检索与全站复验
+
+- 接续原聊天中断的发布/社区迁移，补齐真实应用与 HTTP 的发布、审核、旧实例读取、互动、阅读位置、失败回滚和下架验证。发布/撤回、批准/驳回及举报处置自行标记待提交，原正文、页序、字体与版本保持不变，后续草稿不改变公开阅读。
+- 修正中文标题片段查询不能命中较长标题的问题，内存与 SQL 共用相邻字索引；中英文和数字分段，独立字段不串词。真实 HTTP 使用“社区真实路由”命中“社区真实路由星页”，保留总数、末页与公开状态约束。
+- 旧点赞/收藏的未知时间保存为原零值，避免把已有互动静默丢弃；后续保存与移除可以区分未知时间和不存在记录。作品/发布/页面/互动删除同事务，独立举报与阅读历史保留；已有新数据禁止有损降级，空数据 Up/Down 可往返。
+- HTTP 夹具最初让运营员执行审批，服务正确拒绝为 403；回归保留此拒绝，并新增审核员完成审批。公开 SQL 读取故障返回 503，不用旧缓存、空列表或内部存储错误正文冒充结果。
+
+本组文件：`community/{catalog,repository,search}.go` 与领域回归；`database/{community,community_projection,community_test,domain_read,projection_versions,state,source_timestamps}.go`、迁移 `000054`；`app/{community,community_repository,cms_repository,editor,admin,persistence}.go` 和 `community_postgres_test.go`；公共/平台 HTTP 处理器与 `httpserver/community_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图和数据库/重构文档。
+
+验证通过：`go test ./... -count=1 -timeout=420s`（独立 PostgreSQL 16 测试连接）、`go vet ./...`、`go test -race ./internal/community ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestSearchTokens|^TestCommunity|^TestPostgresCommunity|^TestPostgresHTTPCommunity' -count=1 -timeout=240s`、`pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages`（54/112/93/64，共323项）、`docker compose config --quiet`、`git diff --check`。`python api/openapi/verify_contracts.py` 通过唯一键、1256 个本地引用及新增社区读取错误/鉴权契约。
+
+四应用当前构建的全部浏览器入口共76项（含路由子测试）通过，0跳过；核对1440/1024/768/390四档宽度、实际 Microsoft YaHei、等高等宽数字、旧名称清理、作者原字体和失败恢复。阅读器移动端及审核队列桌面截图另作视觉核对，未发现裁切；截图为 `site-read-fixture-publication-390.png`、`admin-reviews-desktop.png` 及各应用现有验收产物。
+
+边界：浏览器使用隔离 API，真实发布/审核/阅读和失败路径由 PostgreSQL 应用/HTTP 回归单独证明；不把模拟网络的页面验收写成真实业务全链路。后端仍需全部直接领域命令、视频/卡牌/存证/实体书仓储及完整私有媒体访问。测试只运行随机 schema 和临时资源，没有修改用户业务表、发送真实消息、启动开发服务器或创建 Git 提交。
+
+## 第三十组：正式文档导出、原请求恢复与本地文件清理
+
+- 文档任务冻结原版本和导出选项，Chromium 根据结构化文档渲染；等待期间仍能保存和取消，完成不会覆盖后续编辑。字体缺失、素材损坏或输出不完整明确失败，任务释放原预扣；产物提交故障不先结算或开放下载。
+- Studio 导出刷新后恢复原请求，只查询原任务，展示文件使用的版本；请求响应未确认时不能重新生成。HTTP 非安全上下文也能创建标准请求标识，存储只包含账号/作品隔离的请求和任务标识。
+- 文件创建先登记意图和原哈希，再在受保护的路径内写入；清理与写入互斥，重复写入不能覆盖已改变的磁盘内容。上传补齐待提交标记，SQL 元信息故障会传播并留下可核对的孤立文件。
+- 清理核对正文和 SQL 历史引用，包括其他作者仅在 SQL 中的历史；清理进程只能读取历史，不能修改它。哈希不符和删除失败保留重试，旧租约不能确认新认领；已清理路径不能重新写入。过期任务下载回执保持不变，其他输入和输出仍保护文件，无创建记录的文件不会被扫描删除。
+
+本组文件：`editor/render.go`、`media/{artifact_repository,generated_files,local_files}.go`；`platform/renderer`、`renderer/src/render-document.mjs` 和 Worker 回归；`database/{export_projection,artifacts,generated_files}.go`、迁移 `000052`/`000053`；`app/{document_export,artifact_repository,generated_file_cleanup,persistence,media,tts}.go`、对应应用/数据库回归；Studio `EditorView.vue`、请求标识及页面/构建回归；环境示例、OpenAPI、功能清单和架构/数据库文档。
+
+验证通过：`go test ./...`（独立 PostgreSQL 测试连接）、`go vet ./...`、`go test -race ./internal/app ./internal/platform/database ./internal/media -run '^TestGeneratedFile|^TestLocalFiles|^TestPostgresFileCleanup|^TestPostgresUploadRollbackRegisters|^TestPostgresDocumentExport|^TestPostgresMediaDelete' -count=1`、`pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages`（Site 54 / Studio 112 / Admin 93 / Org Admin 64，共323项）、`docker compose config --quiet`、`git diff --check`。OpenAPI 唯一键和 1237 个本地引用及现有机构/创作契约通过。
+
+Studio 最新构建浏览器整组47项（含路由子测试）全部通过。导出恢复单独核对1440/1024/768/390四档宽度、实际微软雅黑、等高等宽数字及原任务查询。新增用例首次失败是将基于 `role="dialog"` 的弹窗误查为原生 `dialog` 标签，诊断证明预估与按钮状态正常；使用实际弹窗定位后，针对性及整组回归通过。
+
+真实 renderer 的 Go 回归与 Node 两项回归通过；实际 PDF 经 Poppler 转为两页 PNG 检查，首末页比例、图片/形状位置和文字无裁切；PDF 提取的字体为 Microsoft YaHei 和 KaiTi，作者楷体保持不变。截图为 `document-layout.png`、`document-author-font.png`、`document-pdf-1.png`、`document-pdf-2.png` 和 `studio-editor-export-original-{desktop,mobile}.png`。
+
+未完成/未覆盖：全后端的直接 SQL 命令和剩余领域仓储、完整私有媒体访问、其余对象存储/视频/卡牌生命周期、发票与归档外部提交，以及真实模型、资金、短信和税务文件联调。Windows Chromium 的成品核验不证明部署环境已安装所有作者字体；缺失字体会明确失败。所有数据库测试使用随机隔离 schema 和临时文件，未运行用户业务库迁移、启动开发服务器或创建 Git 提交。
+
+## 第二十九组：运营仓储、通知 Outbox 与原时间版本
+
+- 接续身份、订单、CMS 和教育仓储，补齐运营配置、通知/模板、审计/活动事件、机构请求和导出列表的关系表读取及投影。通知历史与外部意图同事务提交，原业务请求重放不重复站内消息或外部投递；联系资料在认领时读取。
+- 外部通知改为持久租约认领，旧租约、确认故障、有限重试、终态回执、损坏载荷和停用收件人均有明确结果。无数据库开发模式也保留尝试/终态，保存失败不先投递，外部等待期间可以继续保存；HTTP/SMTP 取消有实际连接验证。
+- 原纳秒时间通过 `000051` 的 Schema 1 行内原值保留，查询后可以条件保存，旧版本及同微秒的不同版本仍拒绝。新修改按 PostgreSQL 微秒精度推进，旧精度信息不遮盖独立 SQL 更新；回填冲突和降级丢失精度有保护。
+- 后台通知列表分别显示站内写入、外部入队、等待/已交付/失败/跳过，并在可见分区串行刷新。旧历史没有可追溯外部结果时如实显示未提供。桌面与移动截图检查了状态数字，移动端按原表格交互横向滚动查看统计。
+- 真实订单冒烟补齐下单提交标记、优惠 `applied` 状态及支付时的渠道结算输出。跨实例下单重放、支付故障回滚、积分单次发放、优惠单次使用、结算后渠道不可改写和内部退款负数账本通过；CMS 的发布正文/原版本、保存回滚、草稿私有和后台权限也通过。
+
+本组文件：`internal/admin/operations_repository.go`、`cms/{notification_model,notification_repository,outbox,delivery}.go`、`orgadmin/operation_repository.go`；`database/{operations,operations_projection,outbox,source_timestamps}.go` 与身份/财务/通用领域接线；`app/{operations_repository,external_notifications,timestamp_postgres_test,notification_outbox_test,commerce_postgres_test,cms_postgres_test}.go` 及相邻保存入口；`platform/timestamp`、对应真实领域/数据库/HTTP回归；迁移 `000047`–`000051`、后台 `SystemView.vue`/类型/浏览器回归、环境示例、OpenAPI及架构/数据库文档。
+
+验证通过：`go test ./...`（设置隔离 PostgreSQL 测试连接）、`go vet ./...`、`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver ./internal/cms ./internal/education ./internal/identity ./internal/billing ./internal/platform/upstream`、`pnpm typecheck`、`pnpm build:web`、`pnpm --filter @starpage/admin test:pages`（93 项）、`docker compose config --quiet`、`git diff --check`。OpenAPI 唯一 YAML 键和 1232 个本地引用及现有机构/创作契约通过。后台系统实际构建浏览器回归通过 44 个页面/弹窗宽度组合、实际 Microsoft YaHei、投递计数刷新、权限/未知结果和导出，运行错误为零。
+
+全量首次回归发现旧测试夹具缺少本机通道白名单，以及通过删除模拟旧库会碰到追加历史保护。夹具显式设置隔离端点白名单，在核对随机测试 schema 后重新初始化全部投影，针对性和末次全量回归通过。订单首次真实冒烟发现下单用例未标记待提交，修复后增加优惠/渠道及退款一起验证。上述失败没有通过放宽生产权限或删除业务历史来处理。
+
+未完成/未覆盖：全部直接领域 SQL 命令与剩余统计/发布/社区/视频/卡牌/存证/实体书仓储，正式导出、私有媒体完整访问、生成文件的提交后清理、发票/归档的外部副作用、真实供应商成本/完整尝试历史及真实资金/短信/税务文件联调。通知 Outbox 不等同跨系统恰好一次。所有数据库测试使用随机 schema 和独立测试实例，没有运行已有业务 schema 的迁移、发送真实消息、启动开发服务器或创建 Git 提交。
+
+## 第二十八组：生成原请求恢复、共享请求与任务积分事务
+
+- 工具页携带原请求键，提交结果未确认或返回缺少任务 ID 时保留标识；只查询原任务，查不到不能返回编辑重发。刷新恢复同一请求，查到后转为任务观察；换工具或账号不回填旧输入、结果或存储标识，sessionStorage 不保存提示词。
+- 共享 API Client 的写请求固定原请求 ID 和正文，认证刷新不能重放请求期间的后续编辑；传输中断、响应结构缺失或不完整的服务错误明确表示未确认，编码失败在发送前拒绝。原请求 ID 随后台任务、队列和供应商传递，其他生成入口按请求和目标派生去重键。
+- 后端任务/账户/账本已接入关系表，预扣、队列、结果和释放同事务；同租约重复开始、迟到旧尝试和目标已修改的结果拒绝。供应商等待不挡住保存和取消，不同页面可以独立提交；输出失败有限重试，最终释放原预扣。数据库模式的本地与独立 Worker 统一持久队列，重启恢复及失败确认不先结束账务。
+
+本组文件：Studio `ToolView.vue`、任务类型与页面/构建测试；共享 API Client 和 `tests/request-trace.test.cjs`；`ai/{request,execution,gateway,speech,repository}.go`、`billing/{reservation,repository}.go`、数据库生成/队列/租约实现、`app/generation_plan.go`、`local_worker.go` 与相邻入口；HTTP 原请求与 Worker 接口、迁移 `000045`、OpenAPI、架构与数据库文档。
+
+验证通过：`go test ./...`、`go vet ./...`、四端 `pnpm typecheck` / `pnpm build:web`、`docker compose config --quiet`、OpenAPI 1223 个本地引用及唯一键/机构/创作版本契约、`git diff --check`。Site 54 / Studio 110 / Admin 93 / Org Admin 64，共321项页面回归，以及共享 Client 四项请求追踪回归通过。最新四端构建的浏览器复验为 Site 8 / Studio 46 / Admin 9 / Org Admin 12，共75项含路由子测试全部通过；四档排版、实际 Microsoft YaHei、等高等宽数字和未确认恢复已检查。
+
+真实 PostgreSQL/HTTP 已覆盖请求重放、任务/积分/队列回滚、账本不可改写、租约、供应商等待期间保存/取消、不同页合并、失败退回及本地重启恢复。数据库、AI、积分、应用、HTTP、Worker 和上游客户端相关包的完整 race 回归通过；数据库分页夹具补充有效的另一位作者后单独确认，并重新完成数据库包完整 race。迁移与故障注入只针对随机测试 schema，未修改正在运行的业务表。
+
+未覆盖：真实供应商/支付资金/短信、正式视频和音轨、专有涂抹/录音克隆、私有媒体完整访问、生成文件未确认提交后的清理、通知 Outbox 与全部直接 SQL 命令仓储。浏览器使用真实构建及隔离 API，数据库与 HTTP 用随机测试 schema，未启动开发服务器或修改运行业务表。
+
+## 页面清单
+
+| 应用 | 页面 | 当前进度 |
+|---|---|---|
+| 全站 | 字体、品牌名称与数值 | 四端共享微软雅黑与等高等宽数字；实际构建路由浏览器检查通过，作品字体保留，远程字体失败降级已验 |
+| Studio | 导航壳、工作台首页 | 源码、交互回归及四档实际字体/布局/移动导航验收通过；真实服务联调继续待验 |
+| Studio | 我的作品、系列、回收站 | 源码、搜索分页/错误回归及四档构建验收通过，修复手机工具栏整页溢出；系列/实体书全业务联调仍待验 |
+| Studio | 开始创作、故事、角色、分镜 | 四步向导及创建页面、保存/生成/导入/忙碌回归与四档构建验收通过；供应商和跨设备恢复仍待验 |
+| Studio | 编辑器、图层、音频、预览、发布、导出 | 实际路由字体、画布两轴边缘、图层键盘、比例预览及1504副作用拦截验收通过；正式导出/生成文件质量和音频联调待验 |
+| Studio | 视频创作、卡牌工坊 | 保存与生成/导出失败回归、已保存项目及四档构建验收通过；正式视频音轨和完整成片仍待实现 |
+| Studio | AI 工具目录、各工具页 | 目录及通用页实际路由和轮询恢复验收通过；涂抹、录音克隆等专有控件与供应商仍待完成 |
+| Studio | 角色库、收藏、素材、音频 | 源码及引用/复用回归、全部路由四档构建验收通过；真实素材存储/媒体资源生命周期仍待验 |
+| Studio | 任务中心、积分会员、个人中心 | 分区失败、任务详情、订单原请求核对和资料草稿浏览器验收通过；真实支付/多实例事务仍待验 |
+| Studio | 登录、注册、学习空间、作业 | 四档构建字体及零分/作业锁/学习未知结果/匿名入口验收通过；真实短信与机构学习联调继续待验 |
+| Site | 导航、首页、广场、专题 | 真实 Nuxt SSR 四档布局/字体、导航/筛选及失败恢复通过 |
+| Site | 阅读、系列、存证验真 | 真实 SSR 与阅读翻页/缩放、作者字体保留、远程字体失败、进度及留言举报核对通过 |
+| Site | 博客列表与文章、活动列表与详情 | 实际路由、报名/投稿与课时深链接、表单/弹窗四档构建验收通过；真实业务联调待验 |
+| Site | 会员、教育、课程列表与详情、儿童首页 | 真实 SSR、咨询同键重试、会员原订单与金额核对、课程进度回归通过；真实供应商/支付未联调 |
+| Site | 登录、关于、条款、隐私 | 实际路由及注册/找回入口四档字体、账号字段校验通过；真实协议运营生命周期待验 |
+| Admin | 导航、登录、仪表盘、用户 | 源码及交互回归完成；Chrome 构建页面的字体、四档宽度、权限显示、弹窗与失败恢复验收通过，实际服务端到端链路待验收 |
+| Admin | 管理员账号 | 搜索筛选、权限详情、创建/编辑/密码重置及失败核对已优化；Vue/HTTP/领域回归和四档宽度浏览器验收通过，真实服务链路待验收 |
+| Admin | 作品、发布/素材审核、举报 | 源码及领域/HTTP/Vue 回归完成，准确快照与四档宽度浏览器验收通过；真实服务媒体及处置链路仍待验收 |
+| Admin | AI 配置、生成任务 | 五个配置分区与任务页源码优化完成；37 项累计 Vue 回归和浏览器分区验收通过，真实供应商/入队联调及多进程事务待完成 |
+| Admin | 计费、订单、退款、发票、套餐价格、优惠渠道、对账邀请 | 九分区源码已优化；44 项累计 Vue 回归及浏览器金额/时间/状态验收通过，真实渠道资金与税务文件未接通 |
+| Admin | 课程与学情 | 课程编辑/课时预览/来源边界/独立状态操作已优化；49 项累计 Vue 回归、HTTP/领域与浏览器检查通过，真实机构学习链路待验收 |
+| Admin | CMS、活动名单与赛事评审 | 九分区、富文本、编排、反馈导出及恢复已优化；79 项累计 Vue 回归、领域/HTTP 和八组浏览器回归通过，真实服务联调仍待验收 |
+| Admin | 系统、审计、组织与咨询 | 七分区、配置/灰度/消息/机构与导出已优化；93 项累计 Vue 回归、领域/HTTP、九组浏览器回归通过，真实服务和跨进程事务仍待验收 |
+| Org Admin | 导航、登录、概览与学情 | 源码、14 项 Vue 回归、领域/HTTP 与两组浏览器回归通过，四档宽度和实际微软雅黑已复验；真实机构服务链路待验收 |
+| Org Admin | 成员、课程与班级 | 完整字段、独立分区、原请求/版本恢复及实际字体/四档浏览器验收通过，真实数据库事务仓储待迁 |
+| Org Admin | 作品、配额、设置 | 真实结构化草稿预览、展映编排、配额请求核对、设置冲突和审计范围验收通过；多进程仓储继续待完成 |
+
+本阶段默认开发端口未发现前端服务，未自行启动。后台新增不监听端口的浏览器回归：Chrome 直接接收构建资源与测试 API，已能验证页面实际渲染与交互；真实业务服务链路及尚未覆盖页面仍待验收，不据此缩小全站目标。
+
+## 第二十七组：全站复验与作者系列条件保存
+
+- 从上一聊天的 PostgreSQL 文档提交断点继续，完成跨实例刷新、可取消入口、历史提交回执、初次回填冲突保护与后台提交步骤。真实文档、作品、历史和作者字体通过隔离 PostgreSQL/HTTP 验证；迁移与事务细节见 `BACKEND_REFACTOR.md` 第二、三阶段。
+- 四端重新通过类型检查与构建；Site 54 项、Studio 102 项、Admin 93 项、Org Admin 64 项原有交互回归全部通过。Site 8 项、Studio 44 项含路由子测试、Admin 9 项、Org 12 项完整浏览器复验通过，桌面/平板/手机标题、数值和正文实际使用微软雅黑，四档宽度无整页溢出。
+- 系列管理改为读取本作者完整系列，不能仅用当前作品页/类型/分页中的作品顺序。资料与顺序一次 PATCH，初次读取失败不提交空顺序，提交锁定输入及关闭；409/1504 后先查询，查询保留本页编辑并可选择已保存资料或显式保存当前输入。创作向导传原更新时间，逐次保存和新增角色推进条件版本；冲突停止重放，查询不替换本地故事。
+- 新增五项 Studio 交互回归，覆盖创建角色版本衔接、创作冲突核对、完整系列/单请求保存、查询失败锁定与迟到详情隔离。新增系列浏览器回归覆盖超过一页的完整作品、合并保存、四档弹窗/实际字体、字段与关闭锁、冲突后的查询和保留输入。Studio 107 项页面测试与45项浏览器含路由子测试通过。
+
+本组文件：`WorksView.vue`、`BookCreateView.vue`、Studio `pages.test.cjs`、`studio.browser.cjs`、`studio-fixtures.cjs`；`content/work.go`、`book.go`、`repository.go`、作者系列 GET、作品删除/复制和相邻 API/Schema；数据库文档/内容/素材仓储、迁移 `000040`–`000044` 与真实领域/应用/HTTP 回归；OpenAPI、功能清单、代码地图和数据库/后端重构记录。
+
+未覆盖或仍在推进：外部供应商/支付资金/短信、正式视频成片与音轨、专有涂抹/录音控件、媒体私有访问和全领域直接 SQL 命令仓储。UI 构建回归使用隔离 API，真实业务数据库/HTTP 验证单独执行；没有启动开发服务器、发送真实消息、提交 Git 或修改用户运行业务表。
+
+## 第二十六组：机构剩余页面与全站浏览器验收
+
+- 成员页完整保留教师/学生、职务、班级、家长、启停与 CSV 导入。姓名/电话/初始密码/班级完整校验，CSV 支持引号和逐行失败；已成功行移出重试，未知行查询原请求。启停和家长资料保留原值校验，旧身份、卸载及跨详情响应不回填。
+- 课程页保留班级、课程、教学模板、作业和点评四分区，独立失败恢复及分页；课时正文/视频和 ID 完整保存，公共课只读，发布与班级课程检查清楚。创建查询原请求，编辑检查原版本；另一个操作更新版本不被当成自己的保存成功。点评保留合法零分与原提交/原点评时间，学生作品使用真实结构化草稿预览。
+- 校内作品保留作品、推荐、跨班展映和教学素材四分区。预览按准确作品读取星页文档、视频分镜和卡牌正背面，保留作者字体，支持媒体失败重试；展映起止时间保留精度、写入锁定和原版本核对。教师仅返回负责班级有效成员的作品与素材。
+- 配额页显示真实机构/教师范围与去重成员余额，分配使用可查询原请求；404 不解锁或重发。设置页资料与审计独立加载，策略和原时间版本保留，未知保存只查询，冲突后显式选择新资料或保留草稿。存储配额只读，不显示虚构学生/班级示例或安全运行状态。
+- 公共站使用真实 Nuxt `localFetch` SSR 渲染并将资源交给 Chrome，工作台及机构端使用真实 Vite 构建；全部使用隔离 API，不监听开发端口。Site 完整八组回归包含 19 主路由及注册/找回入口、34 次 SSR、148 个页面/弹窗宽度组合及 26 项实际字体验收。Studio 完整 44 项浏览器回归包含 32 已登录路由子测试、匿名入口与 184 个宽度组合，验证 HTTP 请求键、画布、错误恢复与提交锁。
+- 浏览器发现并修正三处真实问题：Site 咨询/会员及 Studio 下单/新增分镜的 `randomUUID` 在 HTTP 环境不可用，改用共享随机源回退；Studio 手机作品工具栏整页溢出，改为完整窄屏重排；编辑器远程字体错误会阻断路由且放大后画布底部不可达，改为挂载后非阻塞字体加载及明确 `minmax(0,1fr)` 画布网格高度。
+
+本组文件：机构五个剩余 `views/*.vue` 及 `views/members`、`courses`、`works`、`quota`、`settings` 页面私有目录；机构 `tests/members.*`、`curriculum.*`、`works.*`、`account-operations.*` 与浏览器 helper；`identity/org_member.go`、`org_settings.go`，`education/institution.go`、`template.go`、`exhibition.go`，`app/org_class_members.go`、`org_curriculum.go`、`org_operations.go`、`org_work_preview.go` 和相邻教育/媒体/快照/审计实现；OpenAPI、`000038`、`000039`、数据库与重构文档。公共站及工作台新增浏览器 helper/test/fixtures，共享 `api-client.createRequestKey`、`ui/document-fonts.ts`、四端画布字体入口和 Studio 作品/编辑器 CSS；各应用测试脚本及现有 Playwright 依赖。
+
+验证通过：`go test ./...`、`go vet ./...`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1198 个本地引用/唯一键/机构操作契约。机构 64 项 Vue 回归与 12 项浏览器回归全部通过，累计 136 个页面/弹窗四档宽度组合，真实标题和统计数值使用 Microsoft YaHei；`go test -race ./internal/identity ./internal/education ./internal/orgadmin ./internal/app ./internal/platform/httpserver` 通过。公共站 54 项 Vue 回归、八项浏览器回归及 Studio 请求标识/字体加载失败单测通过；Studio 现有状态测试与全部实际路由浏览器回归通过。
+
+迁移仅在 PostgreSQL 16 隔离验证 schema 内执行 Up/Down、默认值、状态/唯一性和真实非超级用户 RLS 测试，最后回滚全部 schema/临时角色，未修改运行业务表。浏览器证据仅证明当前构建和隔离 API 下的页面行为；真实支付资金、短信/AI供应商、机构全链路、媒体访问生命周期、跨进程事务、正式视频成片以及专有蒙版/录音克隆仍待实现或联调，后端领域 PostgreSQL 仓储工作继续推进。
+
+## 第二十五组：机构登录、导航、概览与学情
+
+- 登录使用独立机构令牌和资料恢复页，不预填凭据。并发恢复共用请求，资料失败关闭权限并保留可恢复凭据；登录、资料更新和退出的迟到响应不能覆盖新会话。权限菜单、安全返回路径与无权限落点共用规则，移动导航及弹窗维护焦点循环、滚动锁和关闭后的焦点恢复。
+- 概览与学情 CSV 共用 `orgadmin.BuildOverview`。仅统计身份、角色和机构一致的有效成员并按用户去重；教师限制在负责班级，学生课程按实际分配及当前有效课时去重。公开作品读取可见快照；过去活动才参与活跃统计，旧课时与跨租户引用排除。内部成员资料不进入概览 JSON。
+- 页面显示当前范围及统计时间，零配额不显示虚构百分比；读取失败保留旧统计并说明状态，筛选重置分页。CSV 使用独立导出权限，失败可重试，卸载后迟到响应不触发下载，文本按字面值防止公式执行。
+
+本组文件：机构 `src/stores/session.ts`、`lib/api.ts`、`lib/navigation.ts`、`router/index.ts`、`layouts/OrgLayout.vue`、`components/OrgModal.vue`、`views/LoginView.vue`、`SessionView.vue`、`AccessView.vue`、`DashboardView.vue`、`views/dashboard/overview.css`、全局样式、类型及测试；`internal/orgadmin/overview.go`、`overview_test.go`、`app/org_access.go`、`org_overview.go`、`org_overview_test.go`、机构鉴权相邻实现、HTTP `org_entry_test.go`、OpenAPI、功能清单和代码地图。
+
+接续复验通过：`node --test web/apps/org-admin/tests/entry.test.cjs`（14 项）、`go test ./internal/orgadmin ./internal/app ./internal/platform/httpserver`、相关文件 `gofmt -l`、`pnpm --filter @starpage/org-admin build`、两组 `entry.browser.cjs` 浏览器回归、OpenAPI 1153 个本地引用与唯一键检查、`docker compose config --quiet`。浏览器覆盖概览、登录、资料恢复、无权限页和移动导航共 20 个四档宽度组合，实际标题与统计数字均为 Microsoft YaHei；导航最后改动已重新构建复验。前一聊天最后一次 `go test ./...`、`go vet ./...`、`pnpm typecheck` 均已退出成功，后续新增改动仍须阶段全量检查。
+
+未覆盖：真实机构账号登录、完整学生学习与 CSV 业务链路、跨进程会话撤销、真实数据库提交故障和领域 PostgreSQL 仓储。浏览器使用真实构建及隔离 API，HTTP 使用真实路由及隔离内存状态，不修改运行中的机构数据。机构成员、课程、作品、配额与设置，以及 Site/Studio 完整浏览器验收和全后端仓储继续按原目标推进。
+
+## 第二十四组：后台系统、审计、机构与通知
+
+- 系统页面保留审计、灰度、配置、通知、机构、咨询，并将数据导出作为独立分区。各分区按真实权限独立读取，故障不阻断其他分区，分页与筛选明确使用当前已读取数据；删除固定“平台服务正常/队列与渲染健康”和 Demo 状态，环境读取运行配置。正文、字段、数值及弹窗继续使用微软雅黑，列表与详情在四档宽度可用。
+- 站点配置以已保存内容和更新时间展示，编辑使用独立确认弹窗。保留全部客服、备案、协议、上传、积分、注册、维护、支付与分享字段；完整校验后一次保存，不静默截断。当前管理员权限与可选 `expectedUpdatedAt` 在服务端核对，返回数组与保存状态独立。
+- 功能开关保留真实零灰度，关闭后不清空策略，重新打开不隐式扩大比例。租户与环境名单先校验；编辑使用原版本，保存期间固定开关目标。机构目录失败保留选择，重试后再提交。
+- 机构创建先校验完整字段、唯一编码及账号，账号密码只进入哈希存储，不返回或写审计。编辑先制作独立副本，额度/套餐等后项失败不先改变状态；低于已用额度拒绝，原套餐保存不自动续期，空套餐真正解除绑定。更新时间复用现有 `organizations.updated_at`；批量最多 100 行，支持 CSV 引号与逗号，逐行失败完整展示，明确结果后只保留失败行继续处理。
+- 通知补齐全部/最近 30 天登录/会员/指定用户、站内/短信/邮件/微信、模板创建/编辑/删除、未来排期及取消。有效用户和站内路径在服务端核对；到点失败记录原因和新状态。创建通知与模板携带操作者隔离的请求标识，重复请求不产生第二次发送/创建；模板和取消操作使用可选条件版本。保留完整已保存历史，已排队不描述为已送达或已读。
+- 导出统一通过 API Client 下载，JSON 如实描述为用户、订单、积分流水和审计基础数据。当前 `data.export` 在创建、生成、读取和下载时校验；同操作者、同请求标识的导出返回原任务，不同范围冲突。生成及归档失败有明确状态，产物到期或不完整拒绝下载，错误不返回内部地址。页面轮询串行、切换/隐藏/卸载停止，未知结果只恢复标识并查询，不重发。
+- 所有修改有确认、忙碌锁、未保存关闭保护和未知结果核对；恢复只存管理员隔离的分区、记录与请求标识，不存正文、联系人或密码。换账号清除旧表单和旧查询结果。实际浏览器发现数字输入自动转换导致字符串校验报错，系统与 CMS 相同入口已改为明确转换，CMS 浏览器补充修改名额后的实际提交验证。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/SystemView.vue`、`views/system/schema.ts`、`csv.ts`、`console.css`
+- `web/apps/admin/src/lib/download.ts`、`src/types.ts`、`package.json`
+- `web/apps/admin/tests/system-console.test.cjs`、`system-console.browser.test.cjs`；CMS 页面与浏览器回归中的数字名额校验
+- `internal/admin/settings.go`、`request.go`、`model.go`，`internal/identity/organization.go`、`model.go`，`internal/cms/notifications.go`
+- `internal/app/settings.go`、`feature_flags.go`、`admin.go`、`admin_organizations.go`、`admin_export_jobs.go`、`notifications_admin.go`、`system_console_test.go`
+- `internal/platform/httpserver/handlers_admin.go`、`system_console_test.go`
+- `db/migrations/000036_admin_export_request.sql`、`000037_notification_operations.sql`、数据库说明、OpenAPI、功能清单、代码地图和后端重构记录
+
+验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/admin ./internal/identity ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web`、`pnpm --filter @starpage/admin test:pages` 累计 93 项；构建后的五个后台浏览器测试文件共九组通过，累计 152 个页面/分区宽度组合。本组七分区 × 四档宽度共 28 个组合，连同编辑/详情弹窗执行 44 项宽度检查，覆盖编辑数字、实际版本、模板及定向排期、批量失败保留、只读权限、导出下载、未知结果刷新恢复。标题及统计实际字体为 Microsoft YaHei，桌面配置与手机导出截图已检查。OpenAPI 1135 个引用、唯一键及系统版本/请求契约、`docker compose config --quiet`、`git diff --check` 通过。
+
+迁移在 PostgreSQL 16 临时表事务中验证 Up/Down、旧数据空默认值、按操作者隔离的请求唯一性和通知状态约束，随后回滚；业务表没有执行迁移。浏览器使用真实构建与隔离 API，HTTP 测试使用真实路由与隔离内存状态，不发送真实消息、不操作运行机构或真实导出文件。
+
+未覆盖：真实通知供应商最终送达、真实机构登录及套餐/额度联调、真实归档存储、跨进程请求去重与权限变更、多实例调度和领域 PostgreSQL 事务。当前规范化表继续预留，运行持久化仍是聚合快照；协议正文/同意记录与配置版本的完整运营同步仍待验收。机构后台、Site/Studio 的完整浏览器验收、专有工具控件和全后端仓储工作继续保持待办。
+
+## 第二十三组：后台 CMS、活动名单与赛事评审
+
+- 九个分区分别读取、重试和按权限显示；状态筛选对应当前内容类型，表格保留系列作品数、标签引用数、排序及推荐信息。文章与活动保留完整本地时间，未改动时间原样回传精度。字体与数字沿用微软雅黑；移动端可点击名称查看详情，列表提供横向滚动提示。
+- 富文本保留标题、正文、加粗、斜体、列表、引用、链接、图片和视频；工具栏及插入弹窗保留键盘选区。HTML 源码输入不在每次按键时改写，应用、切换或保存时净化；外部重置与自身输入回传分别处理。保存时禁用编辑、模式切换及插入操作，预览保持空 sandbox 和内容策略，媒体按配置 API 来源解析，失败可重载。SEO 摘要与标签继续提供真实编辑入口。
+- 文章保存和审核原样回传 `expectedUpdatedAt`；错误 ID 不创建记录，短链接不区分大小写唯一。运营可提交审核及未来排期，审核通过后发布；撤回或驳回取消排期。发布时间由服务端维护，正文编辑不接受客户端改写既有发布时间。文章 12 个标签完整保存，系列超出 8 个标签或 300 字说明明确拒绝，失败不部分修改。
+- 专题保留作品顺序与已有选择，启用标签推荐追加结果；目录、推荐和编辑目标分别隔离迟到响应。表单只转换声明的布尔字段，标题中的 `true`/`false` 保持文本。写入前保存管理员隔离的记录标识，冲突或未知结果只查询核对；刷新恢复查询目标，不保存正文、反馈内容或联系方式，不自动重发。
+- 活动名单首次打开即读取，筛选、换活动、关闭及换账号隔离旧结果。报名审核意见保存在 `reviewNote`，作者 `note` 保留；整场 CSV 包含两种说明、当前权限及审计。赛事操作读取投稿指定的准确快照，校验快照/作品/作者一致，媒体失败重试后重新确认；仅当前管理员的评分被更新，`0` 为有效分数，遗漏或 null 评分返回 400。保存和未知结果核对锁定父页目标及路由。
+- 反馈详情保留附件、最近回复与完整已记录历史；回复使用当前处理人、实际前后状态，CSV 正确显示首条与最近回复，旧记录不导出空的最近回复。CSV 使用实际 `/export.csv` 路由，ZIP 按状态归档；归档只包含提交人自有附件，读取失败或尺寸不完整返回错误，不生成成功归档审计。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/CmsView.vue`、`views/cms/schema.ts`、`console.css`、`rich-text.ts`、`ActivityRoster.vue`、`components/CmsRichEditor.vue`
+- `web/apps/admin/src/types.ts`、`web/apps/site/app/types.ts`、`web/apps/admin/package.json`
+- `web/apps/admin/tests/cms-console.test.cjs`、`cms-roster.test.cjs`、`cms-console.browser.test.cjs`、`cms-rich.browser.test.cjs`、`cms-roster.browser.test.cjs`
+- `internal/cms/editorial.go`、`editorial_test.go`、`model.go`
+- `internal/app/cms.go`、`activities.go`、`activity_competition.go`、`tag_catalog.go`、`admin.go`、`feedback_archive.go`、`editorial_test.go`
+- `internal/platform/httpserver/handlers_admin.go`、`cms_console_test.go`
+- `db/migrations/000035_signup_review_note.sql`、`db/README.md`、OpenAPI、功能清单、代码地图和重构记录
+
+验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web` 和最终后台构建；`pnpm --filter @starpage/admin test:pages` 累计 79 项。构建后执行四个后台浏览器测试文件，八组回归全部通过，累计 124 个页面/分区宽度组合；本组九分区 × 四档宽度共 36 个组合，列表及编辑/详情弹窗执行 72 项宽度检查，另验收名单窄屏、精确快照、零分、未知结果刷新恢复与只读权限。Chrome 实际字体报告确认标题和统计数值为 Microsoft YaHei；桌面、手机、富文本与快照预览截图已检查。OpenAPI 1091 个引用、唯一键与 CMS 条件版本/标签契约、`docker compose config --quiet`、`git diff --check` 通过。
+
+迁移在 PostgreSQL 16 临时表事务验证 Up/Down、空默认值、非空约束及作者说明不变，随后回滚。业务表没有执行迁移。浏览器使用真实构建和隔离 API，HTTP 测试使用真实路由及隔离内存服务，均不能代替真实服务端到端验收。
+
+未覆盖：真实媒体跨域及视频播放、公开站与运营审核/定时发布联调、跨进程名额与评分冲突、CMS 请求回放和领域数据库事务、旧内容历史版本迁移。后台系统/审计/组织/咨询、机构后台、Site/Studio 的完整浏览器验收和剩余后端仓储工作继续保留在全站目标中。
+
+## 第二十二组：后台课程与学情
+
+- 课程页面：扩大正文、说明和操作字号，公共课程与机构课程分别统计，不将校内课程描述为匿名可见；来源筛选增加“仅公共课程”，机构记录缺失不伪装公共来源。课程、机构列表和学情独立读取及失败重试，列表搜索/分页和迟到响应隔离。
+- 编辑：保留全部课时，空标题不再被静默丢弃；支持课时上移/下移、时长、正文和视频 URL。保存前确认来源、状态及课时内容，未保存关闭需确认；记录存在引用时服务器拒绝跨来源迁移或删除。课时排序保留 ID，已有学习记录的课时删除受保护。
+- 发布和恢复：状态变更使用独立 endpoint，只传状态及版本，不把列表里的旧课时全部回写。保存/状态冲突或未知结果先查询核对，重复点击不产生并发写入。公开课程提供配置来源的精确课程链接，机构课程不给出公共阅读入口。
+- 预览和导出：按课时选择真实正文/视频，视频失败可识别，关闭弹窗时卸载媒体。导出使用统一 API Client 的鉴权下载，独立导出权限控制按钮和服务端；下载后清理临时 URL，文件时点与页面说明一致。
+- 学情：有效机构与身份一致的有效师生去重；只用学生实际分配的已发布可学习课程，课程/课时去重，排除跨机构、草稿、教师及已删除课时的进度。平台平均按有课程学生加权，不被空机构拉低；近 30 日活跃采用天数。作业提交按有效学生和匹配班级/作业校验。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/CoursesView.vue`、`views/courses/catalog.css`、`lib/download.ts`
+- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
+- `internal/education/course.go`、`course_test.go`
+- `internal/app/admin_courses.go`、`admin_courses_test.go`、`admin_learning.go`
+- `internal/identity/permission.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
+
+验证通过：`pnpm --filter @starpage/admin test:pages` 累计 49 项；新增 Chrome 浏览器回归检查课程页 1440/1024/768/390px、标题与数字实际微软雅黑、公开/校内预览、媒体失败和关闭、空课时拒绝、重排 ID 保留、视频字段提交、冲突查询、状态独立请求、删除标题确认和鉴权 CSV 下载。截图已检查桌面列表、手机列表和课时编辑。`go test ./...`、`go vet ./...`、`go test -race ./internal/education ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1056 个引用与课程契约、`git diff --check` 通过。最终构建 `node --test web/apps/admin/tests/browser.test.cjs` 的 5 组回归全部通过，累计覆盖 88 个页面或分区宽度组合。
+
+未覆盖：真实服务连机构账号的创建→分配→学习→学情链路、真实课程媒体跨域与私有权限、跨进程版本冲突及课程学习历史归档。没有改动业务数据库或启动开发服务；本组不新增迁移。CMS 富文本、活动报名/赛事、其余运营内容与系统页继续留在全站清单中，下一阶段继续处理。
+
+已读取的 CMS 后续检查点：`CmsView.vue` 将十类接口合并加载，一项失败会中断整体回填；定时文章用 UTC 字符串填本地时间控件，活动编辑只保留日期；多种写操作使用浏览器原生提示框且缺少提交互斥/未知结果核对。保留富文本格式工具、媒体插入与预览、专题作品排序与标签推荐、活动报名和投稿评分、反馈回复历史及导出，不能在优化中删掉这些能力。相关后端主要在 `cms.go`、`activities.go`、`activity_competition.go`、`tag_catalog.go`，应继续逐项核对当前权限和版本边界。
+
+## 第二十一组：后台计费与订单
+
+- 九个分区分别读取和重试，搜索/状态筛选与分页不互相覆盖；金额汇总明确对应当前筛选。单个分区失败不使其他记录消失。详情列出订单金额、交易号、退款阶段、发票/物流记录等，积分对账可打开用户原始账本分页。
+- 金额按元输入，最多两位小数，严格换算到分，拒绝静默四舍五入。优惠券时间按浏览器本地时区回填并转换为带时区时间提交，空日期传 null；百分比明确表示减免比例。套餐权益保留完整逐行文案，不再当作短标签处理。
+- 价格编辑与历史恢复包含标准/会员、模型和分辨率覆盖，空覆盖显式清除；提交携带当前版本。退款审批携带打开时阶段，同人复核在前后端均拒绝；旧状态或未知结果只查询核对，不自动重放。待确认操作只保存管理员隔离的记录标识，刷新后可继续查询。
+- 资金与文件状态：直接退款、复核与补单明确是内部处理结果，真实渠道到账需另行核对。发票开具/交付页面如实展示登记能力；已作废发票不可再开具，不再生成指向不存在接口的下载地址。税务开票与真实文件仍待实现，不因 UI 优化宣称完成。
+- 后端：财务写入验证当前管理员，完整字段先校验后写入；退款最终结算检查发票与实体书生产，实体生产检查支付状态。发票交付并发拦截，相同已登记交付不重复发送，交付中禁止作废。邀请奖励验证双方有效、非同人及数值范围后写入，失败不先发一方。
+- 对账：零金额的积分结算通过冻结变化计入消耗，同时兼容旧负金额结算；概览采用同一口径，退款回收显示正数。新增只读账本查询，原账本不被改写。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/BillingView.vue`、`views/billing/schema.ts`、`values.ts`、`console.css`、`types.ts`
+- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
+- `internal/billing/administration.go`、`administration_test.go`
+- `internal/app/admin_billing.go`、`admin_billing_test.go`、`admin.go`、`billing.go`、`quotas.go`、`print.go`、`invites.go`、`service.go`、`billing_checkout_test.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
+
+验证通过：`pnpm --filter @starpage/admin test:pages` 累计 44 项；实际 Chrome 构建页面的九分区在 1440/1024/768/390px 共 36 个组合通过，标题使用 Microsoft YaHei。新增浏览器验证金额多余小数拒绝、东八区优惠券回填与提交、完整历史价格恢复、同人退款复核拦截、退款未知结果刷新恢复、套餐完整权益保存、发货及发票交付登记、用户账本、只读权限与分区失败恢复。测试使用隔离 API，不访问业务数据。
+
+阶段命令：`go test ./...`、`go vet ./...`、`go test -race ./internal/billing ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过。OpenAPI 1044 个引用及账本/审批/价格/日期约束校验、`git diff --check` 通过。最终构建的 `node --test web/apps/admin/tests/browser.test.cjs` 累计 4 组全部通过，共覆盖 84 个页面或分区宽度组合。
+
+未覆盖：真实支付收退款、税务开票与文件下载、真实邮件/快递最终送达、跨进程幂等和数据库事务、会员退款权益回收。管理员发起退款的发票/生产前置检查与渠道已退款后的记账分离，保留回调既有行为并增加回归。浏览器与本地 HTTP 测试只证明页面及当前用例行为。运行数据库未修改，无新迁移，未启动开发服务；后台 CMS、课程、系统和机构端继续待办。
+
+## 第二十组：AI 配置与生成任务
+
+- AI 页面：供应商/模型、音色音乐风格、提示词模板和卡牌主题保留独立功能，增加搜索、启用筛选、分页、详情、明确保存/删除确认及未保存输入保护；各分区独立加载/失败/重试，旧供应商响应不能覆盖模型页的新数据。音乐读取 `copyrightStatus`，保存映射到 `copyright`，修复旧页面空版权字段覆盖问题。上游成本使用最多 6 位小数的元输入并换算整数微元。
+- 供应商：刷新按钮改为读取配置，不伪称健康检测；展示已保存路由状态和运行观测，容量明确为配置值。重置熔断默认关闭，仅明确选择时才清除失败/冷却；普通编辑不伪造最近健康时间。
+- 模型与目录：完整字段验证后提交独立模型副本，移除能力和停用均保护最后一个启用模型；更新同步供应商模型列表。AI 目录与主题应用入口验证当前管理员权限，版权地址限定无嵌入凭据的 HTTP(S)，超长主要字段拒绝。供应商容量、真实上游联调和目录跨客户端版本控制仍保持待办。
+- 任务：服务端分页读取全部历史匹配任务和准确 total，按 ID 详情不依赖当前筛选；任务能力补齐文本/卡牌/审核。每 5 秒串行刷新，隐藏页面、待确认操作和卸载停止后续计时器；刷新失败显示明确提示，不伪装空队列。
+- 重试与取消：`jobs.write` 与读取分开，运营及超级管理员可以写，审核员/审计员仅查看。重试先预估当前费用和原模型可用性，提交时再检查费用与限制；同一请求键只创建/预扣一次，费用变化返回冲突。取消已取消任务不重复释放，操作均记录原因。待确认任务仅保存管理员隔离的任务/请求标识，刷新后查询恢复，不自动重建。
+- 浏览器修复：HTTP 测试来源没有 `crypto.randomUUID` 时使用 `getRandomValues` 生成随机请求键，保证本地 HTTP 场景可操作。两页标题实际使用 Microsoft YaHei；五个 AI 分区和任务页在 1440/1024/768/390px 均无整页溢出。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/AiView.vue`、`JobsView.vue`、`views/ai/operations.css`、`types.ts`
+- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
+- `internal/ai/configuration.go`、`configuration_test.go`、`model.go`
+- `internal/identity/permission.go`
+- `internal/app/admin.go`、`admin_jobs.go`、`admin_ai_jobs_test.go`、`jobs.go`、`catalog.go`、`catalog_validation.go`、`cards.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `db/migrations/000034_admin_job_retry.sql`、`api/openapi/openapi.yaml`
+- 功能清单、代码地图、数据库字段说明、后端重构记录、本记录
+
+验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 37 项；构建后 `node --test web/apps/admin/tests/browser.test.cjs` 累计 3 组，新增五个 AI 分区及任务的 24 个宽度组合，连同已有页面共 48 个页面/分区宽度组合。实际浏览器覆盖成本精度、音乐版权、配置失败恢复、放弃草稿、任务分页/费用确认、未知重试刷新恢复、取消和只读权限。`go test ./...`、`go vet ./...`、`go test -race ./internal/ai ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1023 个引用及任务/模型契约检查、`git diff --check` 通过。并发重试/单次预扣、持久化失败重放、取消单次释放、账号/模型不可用拒绝均有应用测试。迁移在 PostgreSQL 16 临时表事务验证 Up/Down、旧记录默认值和非空请求唯一约束后回滚。
+
+未覆盖：真实供应商、实际跨进程任务队列及账单联调，任务入队与持久化事务、全局容量治理、多实例幂等。AI 配置创建与修改仍缺少完整请求回放/乐观版本；模板/主题的真实媒体生成和供应商音色资源需进一步验收。数据库业务表未执行迁移，未启动开发服务器或提交代码。剩余后台计费、CMS、课程、系统以及机构端继续按原目标推进。
+
+## 第十九组：作品管理与审核举报
+
+- 作品列表：搜索、类型/状态与回收站分别管理加载、无结果和失败；每页 20 条，批量选择最多 50 个且目标在操作时固定。详情请求互不覆盖，分类保存携带修改版本，系列仅显示同作者数据，读取失败不会将系列默认为空后保存。
+- 预览：查看结构化创作页面、视频镜头与卡牌资料，或最新发布快照；审核/举报读取记录指定的快照 ID，公开入口直达对应阅读地址。`ContentPreview.vue` 处理页面比例、对象层级/旋转、文字、图片、形状、图标、旁白和音频，提供翻页与文字检查。作品字体异步加载，不阻塞后台路由；资源失败时系统字体降级。
+- 操作：上下架、恢复草稿、分类及永久删除采用明确弹窗，危险删除需完整标题确认。提交互斥，未知结果或状态冲突先查询，批量结果保留全部失败明细。回收站恢复不直接公开，公开恢复由服务器重新验证曾经审核通过的快照。
+- 审核：发布、素材、举报三队列按权限独立读取，失败不会伪装为空。审核通过/驳回不预填结论，提交需填写说明并确认；发布审批前先读取相应快照。素材支持图片/音频/视频检查，举报展示证据和处理说明，处理中举报可继续解决、驳回或下架，批量最多 100 条。
+- 后端：分类在完整校验后提交；快照审批拒绝已撤回、替代、归属不符及已删除作品，审批时复查素材，批准后旧公开版本停止公开。恢复只选曾审核通过的撤回快照；下架/举报处置停止所有公开和待审版本，并取消待审记录。作者重新提交、撤回、删除同步维护审核队列。权限由服务端当前管理员身份校验，预览与资料、举报与审核分别限定。
+- 删除保护：管理员彻底删除拒绝实体订单、存证及进行中任务引用，保留素材与审计，不再误按作品 ID 删除订单。该保护未宣称已统一所有作者端删除行为。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/WorksView.vue`、`ReviewsView.vue`、`views/content/operations.css`、`components/ContentPreview.vue`、`types.ts`
+- `web/apps/admin/package.json`、`pnpm-lock.yaml`（复用已有 document-schema 工作区包）、`tests/console.test.cjs`、`tests/browser.test.cjs`
+- `internal/content/curation.go`、`curation_test.go`
+- `internal/app/admin.go`、`admin_publications.go`、`admin_publications_test.go`、`editor.go`、`works.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
+
+验证通过：`pnpm --filter @starpage/admin test:pages` 累计 29 项；四端构建后 `node --test web/apps/admin/tests/browser.test.cjs` 累计 2 组、6 个路由 × 4 档宽度（24 组合）。新增作品/审核页桌面与手机截图、快照翻页、精确阅读链接、同作者系列、永久删除确认、素材及举报证据、未知结果不重放、只读权限均已检查。浏览器直接加载实际构建文件并使用隔离 API，阻断远程字体请求也不影响页面使用。`go test ./...`、`go vet ./...`、`go test -race ./internal/content ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过；OpenAPI 1005 个引用及内容操作约束、`git diff --check` 通过。
+
+未覆盖：连接真实服务的完整登录→创作→发布→审核→公开阅读链路、真实媒体播放/失效权限、所有作品字体及复杂卡牌/视频排版。素材索引、外部审核与发布版本绑定、数据库事务和多进程幂等继续待办；本轮不改变数据库表结构或运行数据，不启动开发服务。
+
+## 第十八组：管理员账号与会话失效
+
+- 页面：统一可读字号，增加账号数、启用数和超管数，支持姓名/账号/ID 搜索、角色及状态筛选、每页 20 条；初次加载、失败、无数据和筛选无结果分别显示。详情列出服务端实际权限与登录信息，范围备注明确不影响数据或租户授权。
+- 操作：创建、资料编辑和密码重置各有明确用途。账号管理员不能操作超级管理员，当前账号及最后一个启用超管的角色/状态在界面受限，服务端再次校验。提交前列出变更、填写原因并确认；两次密码一致且长度合规才可提交。忙碌时禁止关闭，未保存草稿可显式放弃，成功/未知结果/关闭时清除密码。
+- 恢复：旧请求不覆盖新列表，冲突或未确认写入只查询核对，不重放密码；查询失败不能确认完成。自助改密或修改验证码设置成功后退出登录，修改本人姓名立即更新会话显示，迟到的会话读取不覆盖新资料。
+- 服务端：新增 identity 账号规范化与完整 patch 校验，在副本上准备全部字段；当前操作者权限、超管保护和 `expectedUpdatedAt` 检查通过后统一提交。修复先改角色后报错的部分写入，以及账号管理员可重置超级管理员密码的越权路径。审计保存前后资料和安全变更布尔标记，不含密码或哈希。
+- 会话：角色、状态、验证码配置或密码变化会递增 `sessionVersion`，访问及刷新时都核对版本。停用后恢复不会复活旧令牌；版本进入真实应用快照，重新构建服务后仍拒绝旧会话。旧快照和令牌默认版本 0；账号修改时间不随登录变化，旧零值时间可作为首次更新条件。
+
+本组改动文件：
+
+- `web/apps/admin/src/views/AdminsView.vue`、`views/admins/accounts.css`、`stores/session.ts`、`types.ts`
+- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
+- `internal/identity/admin_account.go`、`admin_account_test.go`、`model.go`、`token.go`
+- `internal/app/admin_accounts.go`、`admin_accounts_test.go`、`admin.go`、`service.go`
+- `internal/platform/httpserver/admin_console_test.go`
+- `db/migrations/000033_admin_session_version.sql`、`api/openapi/openapi.yaml`
+- 功能清单、代码地图、数据库字段说明 `PROJECT_STRUCTURE.md`、后端重构记录、本记录
+
+验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 21 项；`pnpm build:web` 后执行 `node --test web/apps/admin/tests/browser.test.cjs`，累计 4 路由 × 4 档宽度共 16 个组合通过。新增浏览器流程覆盖账号创建、超管保护入口、本人角色/状态禁用、放弃草稿、密码冲突查询、列表失败重试和只读状态；新增弹窗桌面/手机截图已检查，标题与统计数值的实际字体为 Microsoft YaHei。全量 `go test ./...`、`go vet ./...`、`go test -race ./internal/identity ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、四端构建、`docker compose config --quiet` 通过；OpenAPI 968 个引用与账号约束、`git diff --check` 通过。迁移在 PostgreSQL 16 临时表事务中验证默认 0、负值拒绝、Up/Down 并回滚。
+
+仍待完成：浏览器当前使用隔离 API，实际登录/跨设备改密/服务重启/持久化故障的完整业务服务联调未验证；未直接执行业务库迁移。多进程会话版本同步、强制全客户端条件更新、创建幂等回放、领域仓储事务和完整 TOTP/挑战认证继续待办。其余 Admin、Org 页面及全站剩余浏览器验收继续推进，未启动开发服务或创建提交。
+
+## 第十七组：平台后台导航、登录、概览与用户
+
+- 接续中断补丁：完成新增测试、HTTP 冒烟、契约和文档收尾。修正弹窗测试中的属性传递方式，新增忙碌与禁止关闭的断言。
+- 导航与登录：根据当前权限显示菜单，无权限转到访问页；返回路径限制在已授权页面，环境标签读取公开配置。登录移除演示预填凭据，校验验证码、拦截重复提交、清理成功后的敏感输入；会话恢复请求合并，暂时故障不开放权限，退出后迟到响应不能恢复旧身份。
+- 概览：成功率仅以成功和失败任务为分母；排队、执行中及取消分别计数。收入与趋势统一按当前已支付订单统计，积分消耗显示已结算扣减的正数。主数据和分析独立失败重试，服务端裁剪财务、任务及审计明细，TypeScript/OpenAPI 的可选字段与权限保持一致。
+- 用户管理：列表分页、批量选择、详情和会话加载分别管理状态；旧响应不覆盖新筛选或账号。处置前显示目标快照、内容和原因，并需显式确认；未知结果保留查询核对入口，积分写入不自动重放，批量部分失败完整展示。
+- 后端：处置校验下沉到 identity，应用入口验证 `users.write`；原因统一为去除首尾空白后的 1–200 字符。停用撤销旧会话，恢复不复活旧令牌，已注销账号不能恢复。积分调整使用明确的 Actor 类型，拒绝余额不足、零值及整数溢出，成功追加账本与含请求标识的前后值审计。读取账户视图的路径使用写锁，避免积分批次压缩时的数据竞争。
+- 浏览器发现与修复：390px 下概览表格曾把网格撑至 568px，现显式允许列和子项收缩，表格只在自身容器内滚动。登录验证码说明被旧高优先级规则压成 6px，现修正为 12px 并加入实际字号断言。原生弹窗补齐 Tab/Shift+Tab 循环；嵌套弹窗分别管理滚动锁，关闭后恢复触发控件焦点。
+
+本组改动文件：
+
+- `web/apps/admin/src/layouts/AdminLayout.vue`、`components/AdminModal.vue`、`views/LoginView.vue`、`DashboardView.vue`、`UsersView.vue`、`AccessView.vue`
+- `web/apps/admin/src/lib/navigation.ts`、`lib/api.ts`、`stores/session.ts`、`router/index.ts`、`styles/console.css`、`main.ts`、`types.ts`
+- `web/apps/admin/package.json`、`tests/console.test.cjs`、`tests/browser.test.cjs`、`pnpm-lock.yaml`（新增浏览器回归所需的 `playwright-core`）
+- `internal/admin/model.go`、`dashboard.go`、`dashboard_test.go`
+- `internal/identity/administration.go`、`administration_test.go`
+- `internal/app/admin.go`、`billing.go`、`admin_console_test.go`
+- `internal/platform/httpserver/handlers_admin.go`、`admin_console_test.go`
+- `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
+
+验证范围：后台 14 项 Vue 状态回归；浏览器回归加载实际构建的 `/dashboard`、`/users`、`/login`，检查 1440/1024/768/390px 共 12 个路由宽度组合、移动导航、只读权限、无权限落点、错误重试、会话读取失败、嵌套弹窗、忙碌关闭拦截、未知积分结果只查询一次。Chrome 的实际字体报告确认概览标题与数字均为 Microsoft YaHei，数字样式为等高等宽；页面无运行时异常。浏览器使用测试 API，不能据此声明真实登录、数据持久化或业务全链路完成。
+
+验证通过：`pnpm --filter @starpage/admin test:pages`（14 项）、`pnpm --filter @starpage/admin test:browser`（1 组实际浏览器回归）、`go test ./...`、`go vet ./...`、`go test -race ./internal/admin ./internal/identity ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`；OpenAPI YAML 的 956 个引用及用户处置约束检查、`git diff --check` 通过。后续仅对最后的样式修正重建后台并重复浏览器回归。
+
+仍待完成：管理员账号及其他 Admin/Org 页面；全站其余路由的浏览器验收；真实后台登录、权限变更、持久化失败和跨设备操作链路。积分调整仍无服务端请求幂等键，刷新或离开页面后的恢复、跨进程提交去重与领域数据库事务继续纳入后端重构。验证码当前使用服务端配置码，完整 TOTP/挑战流程未实现。未改变业务数据库和运行数据，未启动开发服务。
+
+## 第十六组：其余公共页面与验真
+
+- 公共登录：清除演示凭据入口、默认协议勾选与固定注册奖励承诺。登录/注册/密码恢复统一可读表单，手机号/密码/数字验证码校验，提交中锁定输入和模式切换；注册/重置未知结果先引导登录核对，不重复提交。验证码用途独立倒计时，卸载后迟到响应不产生计时器，成功重置清理敏感输入；返回路径只接受有效站内路径。
+- 儿童首页：移除“访问即安全模式”的虚假状态和作品占位，展示账号实际儿童模式；提供星页/画图/视频/作品/活动入口，儿童主题推荐搜索、公开课程和启用基础工具，链接使用运行配置。监护设置与会员说明面向家长入口清楚；访问页面不更改账号设置。
+- 关于/条款/隐私：增大正文、目录、辅助文字，统一留白和窄屏布局，目录锚点避开固定导航；关于页增加教育/反馈入口，条款隐私交叉链接。未改协议核心正文内容，不自动升级条款版本。
+- 存证页：新增编号输入与错误重试、编号/哈希复制反馈；分别显示有效状态、签名、快照读取、哈希、作品与作者标识校验。无效证书不提供阅读入口，有效历史证书但作品未公开显示独立说明；算法和证书用途边界如实展示。
+- 后端：儿童目录公开约束、短信用途与未配置通道反馈、注册昵称长度、撤销证书无效及签名校验结果；同时修复管理端活动草稿被公开过滤隐藏的相邻问题。
+
+本组改动文件：
+
+- `web/apps/site/app/pages/login.vue`、`kids/index.vue`、`about.vue`、`terms.vue`、`privacy.vue`、`notary/[certificateNo].vue`
+- `web/apps/site/app/assets/css/information-refresh.css`、`utils/public-navigation.ts`、`types.ts`、`nuxt.config.ts`
+- `web/apps/site/tests/public.test.cjs`、`remaining-public-tests.cjs`
+- `internal/notary/verification.go`、`verification_test.go`、`model.go`
+- `internal/app/notary.go`、`cms.go`、`auth.go`、`public_remaining_test.go`
+- `internal/platform/httpserver/handlers_auth.go`、`auth_sms_test.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：公共站 `pnpm --filter @starpage/site test:pages` 累计 54 项、Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/notary ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML、935 个引用和认证/验真字段检查、`git diff --check` 通过。新增测试覆盖短信用途 HTTP 边界、无真实通道时不伪报送达、儿童目录、管理员草稿列表、撤销/缺失快照/元数据不符与最新证书；前端继续使用实际 Vue setup 和模拟网络，非真实浏览器验收。
+
+未覆盖：真实浏览器字体/数字、响应式、键盘和表单验收，实际登录/短信与存证下载业务链路。儿童文本筛选并非全面适龄审核；存证仍是服务端快照签名机制。Site 主路由完成源码优化并不表示全站验收完成，Admin/Org 和已有专有功能缺口继续待办。本轮未启动开发服务或修改运行数据。
+
+## 第十五组：公共会员、教育与课程
+
+- 会员：套餐/周期/FAQ/账户/订单分区读取，真实配置生成对比表，不再写死额外权益矩阵或假自动续费。零价体验套餐引导查看账号权益，不伪造在线领取。购买需登录，先生成订单核对实付和优惠，再显式付款；配置失败不默认模拟支付，原订单可恢复/查询/继续，付款成功后的账户刷新失败单独显示。
+- 购买恢复：Site 按账号保存小型购买请求及订单 ID，重试沿用原标识；二维码串行查询、12 秒请求超时、失败上限、关闭和卸载清理，账号变化隔离迟到结果。Cookie 会话与 Studio 独立。
+- 教育：移除固定学生数、学校案例、课时长度与试用承诺，保留课程/班级/作品教学流程、真实公开课程和学校咨询入口。咨询字段校验、显式沟通用途同意、提交互斥；未知结果保留原输入，用同一请求核对回执。
+- 课程列表：关键词、年级、分类、排序和页码由 URL 驱动，支持返回恢复，空结果与错误可区分。课程卡片使用实际有效课时统计与讲师信息。
+- 课程详情：显示真实简介与课时目录，图文/视频、视频失败重试、学习进度和完成/取消操作。未成功读取进度前不修改，未知结果先查询；课程或账号变化后旧响应不更新当前页。移除假课程导览播放位、固定课程介绍与配套资源承诺。
+- 页面继续使用微软雅黑和等高等宽数字，主要文字 14–17px，窄屏重排表单、课程卡片、课时目录与会员卡；CSS 通过 Nuxt 配置加载。
+
+本组改动文件：
+
+- `web/apps/site/app/pages/membership.vue`、`edu/index.vue`、`edu/courses/index.vue`、`edu/courses/[id].vue`
+- `web/apps/site/app/components/CourseCard.vue`、`composables/useMembershipPurchase.ts`、`useCourseStudy.ts`、`utils/course-query.ts`
+- `web/apps/site/app/assets/css/academy-refresh.css`、`app/types.ts`、`nuxt.config.ts`、`tests/public.test.cjs`、`tests/academy-tests.cjs`
+- `internal/education/consultation.go`、`consultation_test.go`、`learning.go`、`model.go`
+- `internal/app/cms.go`、`education.go`、`student_learning.go`、`consultation_test.go`
+- `db/migrations/000032_consultation_request_key.sql`、`api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：公共站 `pnpm --filter @starpage/site test:pages` 累计 46 项、Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/education ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML、931 个引用和教育字段检查、`git diff --check` 通过。迁移 000032 在 PostgreSQL 16 临时表事务验证旧行默认值、非空唯一键、Up/Down 并回滚。测试包含实际应用快照失败后的原请求重放；前端使用真实 Vue setup 与模拟网络，不替代浏览器验收。
+
+未覆盖：真实浏览器会员/咨询/课程布局与键盘操作、微信真实付款回调及退款、真实媒体播放、跨设备课时状态与数据库事务。会员文案来自现有套餐配置，其全部权益发放仍需业务核验；公开页优化不代表账务/订阅后端重构完成。本轮未启动开发服务、未付款或提交真实咨询，迁移未改业务表。
+
+## 第十四组：博客与活动页面
+
+- 博客列表：分类、关键词与分页由 URL 驱动，返回时恢复条件；当前分页窗口、空结果与读取错误区分，正文摘要/日期/标签使用真实数据。文章页重排正文宽度、字号与图片/表格/代码块，目录来自正文标题；展示实际署名，移除固定“带走一件事”。
+- 活动列表：名称/地点关键词、级别、日期阶段筛选，明确未开始/进行中/已结束及人数不限；移除固定赛事宣传卡和自动参赛承诺。活动介绍、参赛规则和时间均从活动数据展示。
+- 活动详情：报名状态、赛事结果与作品选择分别加载和失败提示；名额满时明确候补，结束后停止新增报名和投稿。排行榜真实零分正常展示，作品链接可打开阅读；报名与投稿为独立状态。
+- 报名与投稿：弹窗内保存草稿，失败保留输入，提交中锁定关闭和重复操作。未知报名先读本人记录；未知投稿或 409 冲突先读取服务器记录，显式选择采用服务器内容/保留本地，再允许重提。投稿作品使用服务端搜索分页，不自动选中第一项，翻页保留已选择项目；更新已有投稿需确认清除评审影响。
+- 分享：文章和活动共用配置读取、设备分享/复制反馈；用户取消不会自动复制，配置错误可重试。页面与弹窗均使用微软雅黑和可读字号，窄屏重排表单和列表。
+- 后端：公开状态修正，报名规范化、投稿重复与乐观校验、可见排行榜、活动配置整体校验。审核备注独立字段同步 Admin 显示，零分在管理表也不当作空值；数据库临时表事务验证迁移后回滚。
+
+本组改动文件：
+
+- `web/apps/site/app/pages/blog/index.vue`、`blog/[slug].vue`、`activities/index.vue`、`activities/[id].vue`
+- `web/apps/site/app/components/ContentShare.vue`、`composables/useActivityParticipation.ts`、`utils/editorial.ts`
+- `web/apps/site/app/assets/css/editorial-refresh.css`、`app/types.ts`、`nuxt.config.ts`、`tests/public.test.cjs`、`tests/editorial-tests.cjs`
+- `web/apps/admin/src/types.ts`、`views/CmsView.vue`
+- `internal/cms/participation.go`、`participation_test.go`、`model.go`
+- `internal/app/cms.go`、`activities.go`、`activity_competition.go`、`editorial_test.go`
+- `db/migrations/000031_activity_submission_review_note.sql`、`api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：公共站 `pnpm --filter @starpage/site test:pages` 累计 36 项、Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/cms ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML、928 个引用及活动字段检查、`git diff --check` 通过。迁移 000031 在现有 PostgreSQL 16 的临时表事务中验证 Up、默认值、创作说明不变和 Down 后回滚；未操作业务表。前端测试使用真实 Vue setup 和模拟 API/Nuxt 数据层，不代替浏览器验收。
+
+未覆盖：真实浏览器排版/目录滚动/弹窗焦点，真实报名和投稿发布/审核链路；数据库多实例名额与投稿并发。未启动开发服务，没有报名真实活动或发布作品，迁移未改业务表。
+
+## 第十三组：阅读器、系列与专题
+
+- 阅读画布：与编辑器共用各比例设计尺寸，修正横屏/竖页/方形文字位置差异，保留作者选择的字体、字重、字距、竖排；按可用宽高适配并支持 125/150/200% 放大滚动。页码选择、上一/下一页、缩略图和键盘入口清楚，快捷键避开表单/弹窗；全屏状态由浏览器事件确认。
+- 配音与连续阅读：优先播放快照中的 audioUrl，没有配音时使用设备朗读，支持暂停/继续/停止；静默页停留后翻页，末页结束关闭连续播放。手动翻页、关闭弹窗、页面隐藏和卸载会取消旧播放/定时器，失败就地反馈。
+- 阅读位置：按账号与作品隔离本机记录，较新位置优先；远端恢复不能覆盖已手动翻页，初次登录也不拉回正在阅读的访客。写入串行，10 秒请求超时，失败保留本地并提供查询/核对/重试，离开前提交待保存位置。
+- 留言/举报：原生 dialog 提供滚动和焦点管理，提交期间禁止关闭；评论区分公开与待审核，本人可以查询待审核内容。失败不清空输入；不确定结果先查询后显式决定重提。证据上传格式、大小、数量校验，部分上传成功保留，举报可查询本人处理记录。
+- 分享：配置失败不默认放开，复制失败显示可手动复制链接，用户取消设备分享不自动复制。系列/专题进入阅读后可返回原合集；直接打开阅读页可回广场并恢复保存筛选。
+- 合集：系列/专题共用介绍、公开计数、顺序列表、搜索/类型筛选与分页，编号保留原编排序。后端同一作品选择最新可读快照，专题内容一致读取并去重。
+
+本组改动文件：
+
+- `web/apps/site/app/pages/read/[id].vue`、`pages/series/[id].vue`、`pages/topics/[id].vue`
+- `web/apps/site/app/components/BookCanvas.vue`、`SiteDialog.vue`、`CollectionContent.vue`
+- `web/apps/site/app/composables/useReaderAudio.ts`、`useReadingPosition.ts`、`useSiteApi.ts`
+- `web/apps/site/app/assets/css/reading-refresh.css`、`app/types.ts`、`nuxt.config.ts`
+- `web/apps/site/tests/public.test.cjs`、`reader-tests.cjs`
+- `internal/community/reading.go`、`reading_test.go`、`internal/app/reading_test.go`
+- `internal/app/community.go`、`public_catalog.go`、`cms.go`
+- `internal/platform/httpserver/handlers_public.go`、`router.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：公共站 `pnpm --filter @starpage/site test:pages` 累计 26 项、Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/community ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML、919 个引用与阅读/举报鉴权契约检查、`git diff --check` 通过。页面测试运行真实 Vue setup 与进度/朗读状态代码，媒体、定时器、网络和 Nuxt 数据层使用测试替身。
+
+未覆盖：真实浏览器各比例画布、配音/设备朗读、全屏和 dialog 的实际行为；真实网络的跨设备进度、证据上传与审核；评论/举报服务端请求幂等与数据库领域事务。视频当前公开产物只有分镜，页面明确为分镜阅读，未冒充完整视频播放。本轮未启动开发服务或写入真实用户内容。
+
+## 第十二组：公共导航、首页与作品广场
+
+- 导航/页脚：字号、点击尺寸和对比度调整，应用入口读取运行配置，当前路由标识和跳到正文入口；移动导航/帮助复用原生 dialog，用户菜单支持外部关闭和 Escape。移除假备案号、无效社交入口、演示二维码与无依据客服时段；联系方式来自公开配置，保留反馈/教程/教育合作入口。
+- 首页：重排创作/教育双入口、四步创作、视频/卡牌/工具入口、作品、教育、会员与文章/活动推荐。公开统计仅显示真实 API 值，移除虚构学校/满意度/创作者数字及作品占位；读取失败提供重试，空内容不伪造成作品。
+- 广场：URL 统一驱动关键词/类型/主题/系列/排序/页码，支持卡牌与音频；浏览器前进后退和返回阅读保存的筛选/滚动恢复一致。分页窗口跟随当前页，提供首页/末页；查询失败、加载、无匹配分别展示。
+- 作品卡：真实链接进入阅读，喜欢/收藏为独立可键盘操作按钮，提供名称/按下状态和计数；图片失败提供可辨认占位，统计类型不再把视频一律显示为页数。每作品互动互斥，断网/1504 后查询最新状态再允许切换。
+- 账号与通知：Nuxt app 内共享 API Client 和认证查询，避免并发刷新轮换；短暂网络错误保留凭据和重试入口，退出后迟到读取不能恢复用户。通知失败保留已有记录并展示错误，工作台通知跳到配置的 Studio 地址。
+- 后端：公开系列不暴露内部未公开集数/作品顺序，统一已发布且未删除作品范围；稳定排序、页码限幅、专题编号与首页统计范围同步修复。
+
+本组改动文件：
+
+- `web/apps/site/app/layouts/default.vue`、`pages/index.vue`、`pages/square.vue`
+- `web/apps/site/app/components/PublicationCard.vue`、`SiteDialog.vue`、`SiteNotifications.vue`
+- `web/apps/site/app/composables/useSiteApi.ts`、`useSquareState.ts`、`usePublicationActions.ts`
+- `web/apps/site/app/utils/public-navigation.ts`、`square-query.ts`、`assets/css/public-refresh.css`、`types.ts`
+- `web/apps/site/package.json`、`nuxt.config.ts`、`tests/public.test.cjs`
+- `internal/app/public_catalog.go`、`public_catalog_test.go`、`community.go`、`cms.go`
+- `internal/community/pagination.go`、`pagination_test.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：公共站 `pnpm --filter @starpage/site test:pages` 11 项，Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/community ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。构建发现新增样式无法内联的警告后，改由 Nuxt 全局 CSS 配置加载并重新构建 Site，无该警告。OpenAPI YAML、916 个引用和广场参数检查通过。
+
+未覆盖：实际浏览器的排版、原生 dialog 键盘行为和滚动恢复，多浏览器图片/视频、真实登录与网络中断；当前 Vue 回归使用无界面 renderer 和 Nuxt 数据工具替身，不能代替浏览器验收。未启动开发服务或改动运行中的用户数据。
+
+## 第十一组：学生学习空间与作业
+
+- 学习空间：课程、作业、近期作品、发布总数独立加载；不再取前四门课/八个作品冒充累计数据。班级课程优先，课程搜索/状态筛选/分页，待交作业直达详情；成长记录从实际总数与可访问课程进度汇总。
+- 课时学习：在 Studio 内打开课程图文/视频，选择课时、完成/取消标记，不依赖另一个应用的登录态。视频失败可重试，进度未确认时先读取当前状态；跨课程迟到响应不会覆盖新课，权限撤销后清除详情。
+- 作业：学生角色入口、状态/关键词筛选、清晰截止时间、班级/课程上下文、点评与零分展示。关闭作业只读，逾期未关闭可以补交；作品选择使用服务端搜索和分页，支持星页/视频/卡牌等本人作品，打开时按实际作品类型路由。
+- 提交：弹窗关闭保留本页草稿，提交期间锁定操作，失败保留输入；改变已点评内容需明确确认。未确认结果或 409 冲突先查询并显式核对，成功后才清理草稿；未选择作品时可独立提交文字说明。离开有未提交内容的页面会提示。
+- 字号与布局：正文 14–16px、辅助文字 12–13px，继续使用微软雅黑与等高等宽数字；课程/作业/课时目录按窄屏重排，进度用原生 progress，操作提供焦点与状态反馈。
+- 后端：公共课程排除校本内容，学生接口按真实机构班级授权；课程进度归纳与作业准备逻辑进入教育领域。提交重放保留已有点评，修改提交时检查原时间，关闭作业和非法作品在写入前拒绝。
+
+本组改动文件：
+
+- `web/apps/studio/src/views/LearningView.vue`、`AssignmentsView.vue`、`src/App.vue`、`src/types.ts`
+- `web/apps/studio/src/views/education/CourseStudyModal.vue`、`learning.ts`、`education.css`
+- `web/apps/studio/tests/pages.test.cjs`、`education-tests.cjs`
+- `internal/education/learning.go`、`learning_test.go`、`model.go`
+- `internal/app/student_learning.go`、`student_learning_test.go`、`education.go`
+- `internal/platform/httpserver/handlers_works.go`、`router.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 98 项、`go test ./...`、`go vet ./...`、`go test -race ./internal/education ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。初次全量测试发现时钟精度使提交时间重复的问题，修复后确定性用例与提交相关测试连续 30 次通过。OpenAPI YAML、917 个引用及本组课程路径参数检查通过；`git diff --check` 通过。
+
+未覆盖：实际浏览器的课时媒体播放、键盘与断网布局验收，真实机构/学生全链路，数据库事务及多进程提交冲突。未启动开发服务、未创建真实课程或提交学生作业，原有运行数据未修改。
+
+## 第十组：积分、会员与购买恢复
+
+- 积分页重排余额卡、账本、套餐、订单、发票、邀请与价格目录；保留微软雅黑等高等宽数字，主要文字 14–16px，辅助文字至少 12px。账户/目录/支付配置/订单等分别加载和失败重试。
+- 账本按类型筛选，明确最近 100 条范围与预扣/结算区别；订单提供名称/ID/状态筛选和每页 10 条的本地分页。累计消耗、下次领取时间、会员价格取真实字段，移除无功能的年付优惠按钮。
+- 购买改为生成订单、核对实际优惠和金额、显式付款；支付配置必须成功读取并明确启用，配置失败不会回退模拟付款。已有订单可继续付款，关闭弹窗不会丢弃订单。
+- 小型购买请求按用户存入 sessionStorage；创建或付款结果不确定时先查询原订单，相同请求重试沿用原标识，不新建同一次购买。二维码轮询串行，单次读取 12 秒超时，连续四次失败或达到观察上限后提供手动恢复，关闭/卸载/页面隐藏取消计时与在途读取；返回可见时继续查询。
+- 发票只选择未开票的已支付订单，提交期间锁定字段，失败保留输入；退款和发票的不确定提交均提供显式查询。作废票隐藏下载，文件通过受保护下载流程读取。邀请复制等待浏览器结果，链接指向 Studio 注册页并读取邀请码。
+- 后端同步订单请求标识、共用积分包目录、结算前校验和退款账本修复；订单幂等仅为当前单进程与快照保证，未宣称数据库事务已迁移。
+
+本组改动文件：
+
+- `web/apps/studio/src/views/BillingView.vue`、`RegisterView.vue`
+- `web/apps/studio/src/views/billing/checkout.ts`、`billing.css`
+- `web/apps/studio/src/types.ts`、`tests/pages.test.cjs`、`tests/billing-tests.cjs`
+- `internal/billing/checkout.go`、`checkout_test.go`、`model.go`
+- `internal/app/billing.go`、`billing_checkout_test.go`、`admin.go`、`wechat_pay.go`（`auth.go` 注释按账户视图真实行为更正）
+- `internal/platform/httpserver/handlers_billing.go`、`router.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 86 项、`go test ./...`、`go vet ./...`、`go test -race ./internal/billing ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML 和 901 个内部引用检查通过，`git diff --check` 通过。前端回归执行实际页面 setup 与购买状态代码，网络、计时器和存储为可控替身；不代替浏览器及真实支付验收。
+
+未覆盖：实际路由的浏览器视觉验收、真实微信扫码付款与回调/退款、数据库/多实例并发、订单过期与自动释放优惠名额、会员退款权益回收；公共站会员页的购买流程仍待同步优化。没有发起真实支付，也没有启动开发服务或修改运行数据。
+
+## 第九组：登录、注册与个人中心
+
+- 登录/注册表单统一可读字号、控件高度与窄屏布局，移除正常页面预填的演示凭据、虚构创作数量和固定积分承诺。协议默认不勾选，协议链接指向配置的公共站；密码显示按钮提供可访问名称。
+- 手机号、数字验证码和密码长度校验；登录后仅接受安全的站内返回路径。验证码请求与倒计时清理覆盖页面卸载；发送和提交期间禁用重复操作，重置/注册结果未确认时引导先登录核对，不重复提交。
+- 个人资料、通知、协议、设备、注销与监护授权独立载入，区分数据未加载与空数据；路由 tab 校验并响应变化。导航、表单、统计、说明与操作字号提升到可阅读尺寸。
+- 资料保存提交独立快照，保存响应只回填期间没有再编辑的字段；签到、协议确认、设备操作不会覆盖未保存草稿。保存未确认时保留输入，查询服务器资料并显式选择采用服务器值或保留本地编辑后才恢复提交。
+- 通知标记、反馈、注销、监护授权与设备下线增加重复提交防护和分区错误反馈；反馈响应不清空后续输入。注销/监护授权未确认时先查询状态，未获取数据前不展示可提交的空表单。移除无依据的会话地域及处理时限。
+- 后端资料更新整体校验，账户读取写锁、密码恢复错误次数与旧会话撤销、损坏密码哈希拒绝同步完成，详见后端重构记录。
+
+本组改动文件：
+
+- `web/apps/studio/src/views/LoginView.vue`、`RegisterView.vue`、`ProfileView.vue`
+- `web/apps/studio/src/views/account/auth.css`、`profile.css`
+- `web/apps/studio/src/types.ts`、`web/apps/studio/tests/pages.test.cjs`
+- `internal/identity/profile.go`、`profile_test.go`、`password.go`、`password_test.go`
+- `internal/app/auth.go`、`profile_test.go`
+- `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
+
+验证：累计 74 项前端回归、`go test ./...`、`go vet ./...`、`go test -race ./internal/identity ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过。账户测试使用实际 Vue setup、模拟 API 与无界面 renderer，后端测试使用独立内存实例，没有注册真实账号或修改运行数据。
+
+未覆盖：真实浏览器可视布局和焦点流程、真实短信、实际登录会话/注销冷静期的端到端操作、数据库提交故障。积分会员页仍需支付配置、已有订单复用、轮询清理与失败恢复优化；个人中心头像上传、手机号换绑仍沿用当前功能边界。
+
+## 第一组改动与验证
+
+- 工作台：账户卡、六个创作入口、可聚焦的最近作品卡片；排队/运行任务分别查询，作品、任务和已发布作品独立记录失败状态，提供重试。
+- 我的作品：24 项分页、筛选摘要、一键清除、网格/列表、持久化显示偏好；旧请求不覆盖新条件，末页数据减少时回退；区分空列表、无匹配和失败，回收站只显示恢复/彻底删除操作；菜单可用键盘打开/Escape 关闭，菜单不再受卡片裁切。
+- 开始创作：四步说明、可阅读的主题表单与比例选项、1500 字上限、就地必填提示、失败保留输入，提交中禁用重复操作。
+- 导航壳：提高辅助文字可读性，加入跳到正文入口，隐藏的移动导航不参与键盘焦点；删除未实现的快捷键提示。
+
+本组修改文件：
+
+- `web/apps/studio/src/App.vue`
+- `web/apps/studio/src/styles/main.css`
+- `web/apps/studio/src/views/HomeView.vue`
+- `web/apps/studio/src/views/WorksView.vue`
+- `web/apps/studio/src/views/BookCreateView.vue`
+- `web/apps/studio/package.json`
+- `web/apps/studio/tests/pages.test.cjs`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+验证命令：`pnpm --filter @starpage/studio test:pages`（5 个交互回归通过）、`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`docker compose config --quiet`、`git diff --check`。Go 包当前无测试文件，只证明编译/静态检查通过。交互测试编译真实 Vue SFC，在无界面 renderer 中运行 setup、watch 和生命周期；不证明 CSS 布局或浏览器渲染效果。
+
+未覆盖：真实登录后的桌面/平板/手机排版、菜单与页面焦点的浏览器表现、真实 API 写入、系列/导出/实体书弹窗的业务冒烟。其余页面保留在上方清单继续推进。
+
+## 第二组改动与验证
+
+- 故事页：正文 16px，参数与操作 14px、说明 12px；补充自己写故事入口，保留空白正文编辑区域，导入明确只支持 TXT/Markdown 且不超过 2 MB；读取失败或空文件保留原文。
+- 角色页：加大形象预览、角色说明与编辑操作，提供角色风格和参考图字段；角色保存失败保留弹窗，创建后补存失败时重试更新同一个角色。
+- 分镜页：镜头卡片分区、叙事阶段选择、上移/下移/移除、空列表手动添加入口，排序保留 ID 并同步序号。
+- 向导保存：串行提交独立快照；请求期间的输入继续补存，跳转等待最后一次提交；失败显示持久提示与重试入口，路由离开和关闭浏览器时保护未保存内容。跨窗口乐观锁仍属于 API 后续工作，本轮未改变 BookPatch 契约。
+- 生成：故事/分镜/角色统一展示服务端积分预估与覆盖范围；预估失败或不能运行时禁止确认；提交与生成期间锁定编辑，失败保留原有内容；参数变更后的旧预估不覆盖新结果。
+- 共享弹窗：对话框初始焦点、Tab/Shift+Tab 循环、Escape 仅关闭最上层、忙碌时禁止关闭、关闭后归还焦点、叠层和页面滚动锁定。
+- 路由加载：Studio 所有业务页面按路由动态导入。最终构建的入口脚本为约 145.60 kB（gzip 55.21 kB），编辑器约 58.41 kB（gzip 18.42 kB）按需下载，消除了本轮出现的单块超过 500 kB 提示；这些是构建体积数据，不是网络性能实测。
+
+本组修改文件：
+
+- `web/apps/studio/src/views/BookCreateView.vue`
+- `web/apps/studio/src/components/AppModal.vue`
+- `web/apps/studio/src/styles/main.css`
+- `web/apps/studio/src/router/index.ts`
+- `web/apps/studio/package.json`
+- `web/apps/studio/tests/pages.test.cjs`
+- `web/apps/studio/tests/modal.test.cjs`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+验证结果：`pnpm --filter @starpage/studio test:pages` 共 13 项通过，覆盖保存中继续输入、退出等待、失败重试、过期预估、生成失败、角色重试去重、导入失败、镜头排序以及弹窗键盘/叠层逻辑；`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`docker compose config --quiet` 通过。最后的弹窗层级与路由拆分变更另通过 Studio 构建（含 typecheck）。`git diff --check` 通过。
+
+未覆盖：真实浏览器对 fieldset 禁用、弹窗焦点、路由切换加载和各断点的呈现；真实生成供应商、服务端写入与积分结算冒烟；重新打开向导时恢复生成任务的完整流程。当前仍没有启动开发服务，全站目标继续保持未完成。
+
+## 第三组：编辑器与文档保存后端
+
+- 编辑器：工具栏、页面缩略图、属性、图层和声音面板统一可读字号；页面/属性面板可收起，平板以侧面板展示；画布适配同时考虑宽高，放大后使用可滚动舞台保留边缘访问。
+- 图层：选择、可见性和锁定使用独立键盘按钮，支持命名；锁定对象不能删除、移动或修改几何；复制页遵守页数限制。图片替换保留原对象 ID、位置和尺寸。
+- 保存：一个文档只发出一个保存请求，继续输入后补存；保存失败或 409 冲突不会继续发布/导出/生成/离开；版本相同但内容不同的本地草稿仍可恢复。
+- 音频与任务：声音目录故障不阻断画布载入；生成、发布、上传期间锁定编辑；旁白完成后刷新服务端文档和 revision。场景/旁白/导出使用服务端积分预估。
+- 预览与交付：作品预览复用全屏弹窗与焦点管理，按宽高适应横竖页，贴纸和形状随比例缩放；用页码选择代替大量圆点。导出、版本、素材选择分别显示失败与重试，缺少下载文件不会显示导出成功。
+- 后端：文档保存校验和规范化迁入 `internal/editor`，应用服务保留权限及一次性状态提交。详细范围和后续阶段见后端重构文档。
+
+本组修改文件：
+
+- `web/apps/studio/src/views/EditorView.vue`
+- `web/apps/studio/src/views/editor/editor.css`
+- `web/apps/studio/src/components/AppModal.vue`
+- `web/apps/studio/src/styles/main.css`
+- `web/apps/studio/tests/pages.test.cjs`
+- `internal/editor/save.go`
+- `internal/editor/save_test.go`
+- `internal/app/editor.go`
+- `internal/app/editor_test.go`
+- `api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/architecture/BACKEND_REFACTOR.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+验证：`pnpm --filter @starpage/studio test:pages` 累计 21 项通过，新增编辑器串行保存、失败阻断发布/导出、独立声音目录、宽高缩放、图片替换失败、锁定/弹窗快捷键隔离、本地草稿恢复、旁白版本同步及缺失导出文件；`go test ./...`、`go vet ./...`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过。后续旁白同步与私有样式收尾再通过 Studio 构建及 21 项回归。`git diff --check` 通过。
+
+未覆盖：浏览器可视验收、真实生成/支付/导出文件质量、数据库持久化故障、跨进程并发、预览音频播放的真实浏览器兼容性。没有启动开发服务器，也没有修改现有运行数据。
+
+## 第四组：任务中心与提交结果未确认
+
+- 任务列表改为每页 20 条的服务端筛选分页，可查找较早任务；统计明确当前页范围，增加按任务 ID 直接查询。
+- 标题/筛选/状态/操作字号及留白调整，按桌面与窄屏布局；任务 ID、耗时、创建时间、预扣/结算/释放状态可辨认；详细参数默认折叠，优先展示创作输入与结果。
+- 轮询按请求结束后重新安排，页面不可见时停止；刷新失败保留旧数据和错误提示，列表/详情请求丢弃过期结果。视频、卡牌跳到各自编辑器，过期附件不再提供可点击下载。
+- 重试先读取积分预估并确认，提交期间禁用重复点击；任务取消/重试得到持久化未确认响应后，在主动查询成功前禁用再次提交。账户刷新失败不误报任务操作失败。
+- 编辑器与向导停止重放未确认保存；向导查询服务器正文并与保留的本地编辑并列，核对后才能显式重新保存。
+- 后端写响应等待持久化，存储异常返回 503/1504；快照与任务入队适配器拆开；任务重试规则归入 AI 领域，并保留原工具与计价参数。
+
+本组改动文件：
+
+- `internal/platform/httpserver/mutation_response.go`
+- `internal/platform/httpserver/mutation_response_test.go`
+- `internal/platform/httpserver/middleware.go`
+- `internal/platform/httpserver/response.go`
+- `internal/platform/apperr/error.go`
+- `internal/app/service.go`
+- `internal/app/persistence.go`
+- `internal/app/persistence_test.go`
+- `internal/app/external_jobs.go`
+- `internal/app/jobs.go`
+- `internal/app/admin.go`
+- `internal/ai/retry.go`
+- `internal/ai/retry_test.go`
+- `web/packages/api-client/src/index.ts`
+- `web/apps/studio/src/views/JobsView.vue`
+- `web/apps/studio/src/views/EditorView.vue`
+- `web/apps/studio/src/views/BookCreateView.vue`
+- `web/apps/studio/tests/pages.test.cjs`
+- `api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/architecture/BACKEND_REFACTOR.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+本组尚未覆盖实际浏览器布局与操作、真实数据库故障和请求幂等。接口故障测试使用注入持久化回调，快照测试调用真实应用状态编码流程并注入存储故障；这些不等价于数据库事务验收。
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 29 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/app ./internal/ai ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML 解析和内部 `$ref` 校验通过，`git diff --check` 无问题。
+
+## 第五组：AI 工具与任务连接恢复
+
+- 工具目录：名称/用途搜索、分类与无结果状态，启用工具过滤，账户适用的目录价格，实际消耗以服务端预估为准；目录和历史请求独立处理失败。移除装饰性虚假生成进度，最近结果可进入准确任务详情。
+- 通用工具页：字号和双栏工作区重排、窄屏单栏、独立目录/预估/历史错误提示，参考图必填工具不能缺图提交；抠图/扩图提供默认操作描述。图片可放大，音频和文本结果可复用，视频 URL 存在时使用播放器。
+- 生成状态：价格预估失败或不可运行时禁用提交，参数修改立即清除过期价格；生成期间锁定输入并保留上次结果。提交结果未确认时先查历史，进度连接中断时重连同一任务；sessionStorage 只保存按用户和工具区分的任务 ID，刷新可恢复。
+- 聊天：中文输入法 Enter 不误提交，示例先填入再发送，回复通过响应式数组更新，新对话保留为明确操作。
+- 共享任务监听：首条消息后断线、损坏消息、错误任务 ID 或 12 秒无进度时转为串行轮询；读取失败最多四次退避重试；终态 progress 即可结束，不依赖第二条 done；取消页面观察会中止在途读取、定时器与事件流。
+- 后端：`ai.BindToolInput` 统一工具启用与能力边界，预估/提交/重试均接入；扣分前重新检查配置；积分预估读余额涉及到期结算，因此改用写锁。
+
+本组修改文件：
+
+- `web/apps/studio/src/views/ToolsView.vue`
+- `web/apps/studio/src/views/ToolView.vue`
+- `web/apps/studio/src/views/tools/workspace.css`
+- `web/apps/studio/src/lib/jobs.ts`
+- `web/apps/studio/package.json`
+- `web/apps/studio/tests/jobs.test.cjs`
+- `web/apps/studio/tests/pages.test.cjs`
+- `internal/ai/tool_input.go`
+- `internal/ai/tool_input_test.go`
+- `internal/app/job_inputs.go`
+- `internal/app/job_inputs_test.go`
+- `internal/app/jobs.go`
+- `api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/architecture/BACKEND_REFACTOR.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+未完成/未验证：真实浏览器版式、SSE 网络断连与刷新恢复、供应商生成质量、多轮模型上下文、多图与区域蒙版/涂鸦画布、录音授权与克隆流程。现有语音克隆接口实际进入通用 TTS，页面已明确标为尚未接入并禁止冒用普通合成提交；该能力仍在全站待办内。工具入口和通用表单完成不代表专有工具功能已经完成。
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 41 项（含 6 项独立任务监听测试），`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`go test -race ./internal/ai ./internal/app`、`docker compose config --quiet`。末次图片预览及迟到请求保护调整另通过 Studio 构建和 41 项回归。OpenAPI YAML/引用检查及 `git diff --check` 通过。测试使用模拟网络/时钟与无界面 Vue renderer，不代替真实浏览器验收。
+
+## 第六组：素材、音频与收藏
+
+- 素材库：名称/格式搜索、类型与审核状态筛选、清除条件、图片区分预览与管理操作；数字与辅助文字统一可读字号；上传仅展示当前服务端支持的文件格式。新增图片、音视频预览弹窗，文件加载和下载失败在弹窗内可见。
+- 素材与音频共用列表/上传/删除请求状态，拦截重复操作，过期列表不能覆盖新上传；引用冲突保留项目，未确认写入先刷新查询，不自动重复收藏切换。
+- 音频库：搜索/状态筛选、MP3/WAV/M4A 和 10 MB 限制、单条播放、筛选及卸载停止播放、播放错误重试；只统计已读取文件的时长并展示分母，不冒充全部总时长。
+- 收藏：公开作品与素材分别加载，单个接口失败仍展示另一类；增加卡牌筛选，阅读入口可键盘访问，视频在预览后才加载；取消收藏使用服务端 active 结果，上传时间不再标成收藏时间。
+- 下载：统一 API Client `assetBlob`，拒绝非 HTTP(S) 与带账号的地址；外部素材请求不发送令牌/Cookie，API 文件支持一次会话刷新，API 重定向不自动携带凭证跳转。
+- 后端：删除检查覆盖历史文档、角色参考图/版本、视频镜头、卡牌主题历史与嵌套任务输入/输出；文件查询参数和片段不改变其引用身份。机构列表同时限制成员机构与资产机构。素材 GET/HEAD 支持 Range，音频拖动可以分段读取。
+
+本组修改文件：
+
+- `web/apps/studio/src/views/AssetsView.vue`
+- `web/apps/studio/src/views/AudioView.vue`
+- `web/apps/studio/src/views/FavoritesView.vue`
+- `web/apps/studio/src/views/media/library.css`
+- `web/apps/studio/src/components/AssetPreview.vue`
+- `web/apps/studio/src/lib/media-library.ts`
+- `web/apps/studio/src/lib/api.ts`
+- `web/packages/api-client/src/index.ts`
+- `web/apps/studio/package.json`
+- `web/apps/studio/tests/pages.test.cjs`
+- `web/apps/studio/tests/asset-download.test.cjs`
+- `internal/media/references.go`
+- `internal/media/references_test.go`
+- `internal/app/media.go`
+- `internal/app/media_test.go`
+- `internal/platform/httpserver/handlers_media.go`
+- `internal/platform/httpserver/router.go`
+- `internal/platform/httpserver/media_content_test.go`
+- `api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/architecture/BACKEND_REFACTOR.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+未覆盖：真实浏览器排版/播放器兼容性、跨域 CDN 下载、真实对象存储删除失败及数据库回滚；素材读取的公开/私有边界尚沿用原有实现，待下一阶段治理。媒体列表 API 当前仍返回完整数组，超大素材库的服务端分页仍待实现。本组不改数据库结构或运行数据。
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 49 项（含下载凭证隔离、过期会话刷新、非法 URL、上传校验/竞态、音频单条播放、收藏部分失败）；`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`go test -race ./internal/media ./internal/app ./internal/platform/httpserver`、`docker compose config --quiet`。OpenAPI YAML/引用/HEAD 契约及 `git diff --check` 通过。后端测试使用临时文件验证引用冲突不删文件、越权拒绝、未引用文件可删和跨机构隔离；Range/HEAD 使用 HTTP 测试响应验证。
+
+## 第七组：角色库与跨作品复用
+
+- 角色目录/编辑/版本/生成确认/加入作品弹窗统一可读字号与响应式布局，卡片图像可放大；类别、名称/外观搜索和有无形象分别筛选。
+- 角色列表、动作目录、版本历史和目标作品分别展示错误；作品仅查询本人星页，支持搜索与分页；表单保存失败保留输入和自定义类别/风格，动作表情明确四项上限。
+- 生成先展示服务端价格，断线保留原图并提供任务重连；未确认写操作禁止重复提交，需刷新核对。版本列表展示历史图像，恢复和复制有独立忙碌状态。
+- 后端加入作品改用来源明确的复用接口，在同一写锁内幂等；生成成功追加形象历史，复制保留原图，删除检查实际作品引用及运行任务，拒绝不存在或越权的生成目标。
+
+本组文件：`web/apps/studio/src/views/RolesView.vue`、`web/apps/studio/src/views/roles/library.css`、`web/apps/studio/tests/pages.test.cjs`、`web/packages/document-schema/src/index.ts`、`internal/content/model.go`、`internal/content/character.go`、`internal/content/character_test.go`、`internal/app/characters.go`、`internal/app/characters_test.go`、`internal/app/works.go`、`internal/app/jobs.go`、`internal/platform/httpserver/handlers_works.go`、`internal/platform/httpserver/router.go`、`db/migrations/000030_character_library_source.sql`、`api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`docs/architecture/PROJECT_STRUCTURE.md`、`docs/architecture/BACKEND_REFACTOR.md`、`docs/verification/UI_OPTIMIZATION.md`。
+
+验证：前端累计 55 项交互回归通过；`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`go test -race ./internal/content ./internal/app`、`docker compose config --quiet` 通过。迁移使用 PostgreSQL 16 临时表验证升级/默认值/来源唯一性/降级后回滚。未覆盖：真实路由视觉验收、角色生图供应商、刷新后的角色生成恢复、业务 schema 升级和关系表仓储；旧版复制出来的角色无法推断来源。全站及后端重构仍在继续。
+
+## 第八组：视频与卡牌工坊
+
+- 视频：创建、故事、镜头、封面字幕、预览步骤重排可读字号与布局，补齐加载/资料/保存错误；字幕字号保留实际设置值。生成前单独确认积分和覆盖范围，提交期间锁定编辑，断线后重连原任务。
+- 视频保存：标题与项目串行保存，请求期间新编辑补存，不用旧响应覆盖正文/镜头；切步和退出等待保存，503/1504 后停止重试并提示核对服务器版本。
+- 视频播放/导出：暂停释放待完成播放循环；全部镜头有图才允许导出，后端也拒绝静默略过空镜头。录制器启动失败/错误/取消/卸载释放媒体轨道，图像读取增加超时。页面明确当前下载只有画面和字幕，不包含旁白/BGM。
+- 卡牌：主题、套组、卡牌/卡背/属性表单提高字号，卡牌按钮支持键盘；生成前预估积分，发布前确认，满 24 张不能再添加，最后一张不能删除。
+- 卡牌保存：套组和各卡牌分别记录已提交快照，保存所有有改动的卡牌并串行补存；不使用套组旧响应覆盖卡面。失败保留编辑，不继续切换、生成或导出。
+- 后端：视频和卡牌 patch 提交前做整次校验，视频在独立副本上规范化后提交；无效协议/步骤/名称/重复镜头/非有限时长不会造成部分修改。镜头清空同步作品数量归零。
+
+本组修改文件：
+
+- `web/apps/studio/src/views/VideoCreateView.vue`
+- `web/apps/studio/src/views/video/workspace.css`
+- `web/apps/studio/src/views/CardWorkshopView.vue`
+- `web/apps/studio/src/views/cards/workshop.css`
+- `web/apps/studio/tests/pages.test.cjs`
+- `internal/video/validation.go`
+- `internal/video/validation_test.go`
+- `internal/cards/validation.go`
+- `internal/cards/validation_test.go`
+- `internal/app/video.go`
+- `internal/app/cards.go`
+- `internal/app/creative_patch_test.go`
+- `api/openapi/openapi.yaml`
+- `docs/product/FEATURE_CATALOG.md`
+- `docs/architecture/CODE_MAP.md`
+- `docs/architecture/BACKEND_REFACTOR.md`
+- `docs/verification/UI_OPTIMIZATION.md`
+
+未覆盖：浏览器实际版式、字幕与卡面溢出、MediaRecorder 成品播放质量、真实供应商、跨窗口版本冲突、正式音轨合成、失败/取消后的免费导出额度返还。视频标题/项目仍是两个请求，卡组多个卡牌也仍是多个请求，串行补存不是跨请求事务。录制仅支持本地浏览器，服务端正式视频渲染仍待完成。
+
+验证通过：`pnpm --filter @starpage/studio test:pages` 累计 63 项，新增套组/卡面保存隔离、全部修改补存、保存失败阻断后续操作、视频新输入保留、播放暂停释放、缺镜头禁导出、录制失败资源清理及切换项目失败隔离；`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`go test -race ./internal/video ./internal/cards ./internal/app`、`docker compose config --quiet`。最后的项目切换保护另通过 Studio 构建和 63 项回归；OpenAPI YAML/内部引用和 `git diff --check` 通过。未启动开发服务器，尚无本组真实浏览器视觉验收证据。

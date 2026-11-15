@@ -1,15 +1,12 @@
 package app
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
@@ -25,37 +22,24 @@ type aiGatewayResponse struct {
 	ImageURL   string              `json:"imageUrl"`
 }
 
-func (s *Service) callAIGateway(capability, prompt, provider, model, workID string, parameters map[string]any) (*aiGatewayResponse, error) {
-	if strings.TrimSpace(s.cfg.AIGatewayURL) == "" {
-		return nil, fmt.Errorf("AI gateway is not configured")
+func gatewayRequest(capability, prompt, provider, model, workID string, parameters map[string]any) ai.GenerateRequest {
+	requestParameters := copyMap(parameters)
+	jobID, _ := requestParameters["__jobId"].(string)
+	requestID, _ := requestParameters["__requestId"].(string)
+	delete(requestParameters, "__jobId")
+	delete(requestParameters, "__requestId")
+	return ai.GenerateRequest{JobID: jobID, RequestID: requestID, Capability: capability, Prompt: prompt, Provider: provider, Model: model, WorkID: workID, Parameters: requestParameters}
+}
+
+func decodeGatewayResult(prepared *gatewayResult) (*aiGatewayResponse, error) {
+	if prepared == nil {
+		return nil, errors.New("AI generation result has not been prepared")
 	}
-	payload, err := json.Marshal(map[string]any{
-		"capability": capability, "prompt": prompt, "provider": provider, "model": model,
-		"workId": workID, "parameters": parameters,
-	})
-	if err != nil {
-		return nil, err
-	}
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, s.cfg.AIGatewayURL+"/v1/generate", bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	if token := strings.TrimSpace(s.cfg.AIGatewayToken); token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := (&http.Client{Timeout: 60 * time.Second}).Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return nil, fmt.Errorf("AI gateway returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+	if prepared.Err != nil {
+		return nil, prepared.Err
 	}
 	var result aiGatewayResponse
-	if err := json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&result); err != nil {
+	if err := json.Unmarshal(prepared.Body, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

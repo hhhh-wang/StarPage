@@ -1,6 +1,7 @@
 package app
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -14,10 +15,19 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
 var articleHTMLPolicy = func() *bluemonday.Policy {
 	policy := bluemonday.UGCPolicy()
+	policy.AllowElements("video", "source", "figure", "figcaption")
+	mediaURL := regexp.MustCompile(`^(?:https?://[^\\\x00-\x20]+|/(?:[^/\\\x00-\x20][^\\\x00-\x20]*)?)$`)
+	// UGCPolicy validates src URLs, but does not validate video poster URLs.
+	policy.AllowAttrs("src", "poster").Matching(mediaURL).OnElements("video")
+	policy.AllowAttrs("src").Matching(mediaURL).OnElements("source")
+	policy.AllowAttrs("controls", "playsinline").OnElements("video")
+	policy.AllowAttrs("preload").Matching(regexp.MustCompile(`^(none|metadata|auto)$`)).OnElements("video")
+	policy.AllowAttrs("type").Matching(regexp.MustCompile(`^video/(mp4|webm|ogg)$`)).OnElements("source")
 	policy.RequireNoFollowOnLinks(true)
 	return policy
 }()
@@ -43,17 +53,12 @@ type ArticleList struct {
 	PageSize int           `json:"pageSize"`
 }
 
-type ConsultationInput struct {
-	School  string `json:"school"`
-	Contact string `json:"contact"`
-	Phone   string `json:"phone"`
-	Needs   string `json:"needs"`
-}
+type ConsultationInput = education.ConsultationInput
 
 func (s *Service) HomePage() *HomePage {
-	publications := s.ListPublications("", PublicationFilter{Sort: "hot", Page: 1, PageSize: 6})
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	publications := s.listPublicationsLocked("", PublicationFilter{Sort: "hot", Page: 1, PageSize: 6})
 	banners := make([]cms.Banner, 0)
 	for _, banner := range s.banners {
 		if banner.Enabled {
@@ -75,7 +80,7 @@ func (s *Service) HomePage() *HomePage {
 	}
 	activities := make([]cms.Activity, 0)
 	for _, activity := range s.activities {
-		if activity.Featured {
+		if activity.Featured && activity.Status == "published" {
 			activities = append(activities, copyValue(*activity))
 		}
 	}
@@ -101,15 +106,15 @@ func (s *Service) HomePage() *HomePage {
 		"courses":  0,
 	}
 	creators := map[string]bool{}
-	for _, publication := range s.publications {
-		if publication.Status == content.StatusPublished {
+	for _, publication := range s.latestPublicationsLocked() {
+		if s.publicationVisibleLocked(publication) {
 			creators[publication.AuthorID] = true
 			stats["chapters"] += int64(len(publication.Pages))
 		}
 	}
 	stats["creators"] = int64(len(creators))
 	for _, course := range s.courses {
-		if course.Status == "published" {
+		if course.Status == "published" && course.SchoolID == "" {
 			stats["courses"]++
 		}
 	}
@@ -153,8 +158,20 @@ func (s *Service) Articles(articleType, query string, page, pageSize int) *Artic
 		item.Summary = articleTextPolicy.Sanitize(item.Summary)
 		items = append(items, item)
 	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].PublishedAt.After(items[j].PublishedAt) })
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].PublishedAt.Equal(items[j].PublishedAt) {
+			return items[i].PublishedAt.After(items[j].PublishedAt)
+		}
+		return items[i].ID < items[j].ID
+	})
 	total := len(items)
+	last := 1
+	if total > 0 {
+		last = (total-1)/pageSize + 1
+	}
+	if page > last {
+		page = last
+	}
 	start := (page - 1) * pageSize
 	if start > total {
 		start = total
@@ -185,9 +202,16 @@ func (s *Service) Activities() []cms.Activity {
 	defer s.mu.RUnlock()
 	result := make([]cms.Activity, 0)
 	for _, activity := range s.activities {
-		result = append(result, copyValue(*activity))
+		if activity.Status == "published" {
+			result = append(result, copyValue(*activity))
+		}
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].StartAt.Before(result[j].StartAt) })
+	sort.SliceStable(result, func(i, j int) bool {
+		if !result[i].StartAt.Equal(result[j].StartAt) {
+			return result[i].StartAt.Before(result[j].StartAt)
+		}
+		return result[i].ID < result[j].ID
+	})
 	return result
 }
 
@@ -195,7 +219,7 @@ func (s *Service) Activity(id string) (*cms.Activity, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	activity := s.activities[id]
-	if activity == nil {
+	if activity == nil || activity.Status != "published" {
 		return nil, apperr.NotFound("活动不存在")
 	}
 	result := copyValue(*activity)
@@ -225,19 +249,33 @@ func (s *Service) Notices() []cms.Notice {
 }
 
 func (s *Service) CreateConsultation(input ConsultationInput) (*education.Consultation, error) {
-	if strings.TrimSpace(input.School) == "" || strings.TrimSpace(input.Contact) == "" || !validPhone(strings.TrimSpace(input.Phone)) {
-		return nil, apperr.BadRequest("请填写学校、联系人和有效手机号")
+	input, err := education.NormalizeConsultation(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if input.RequestKey != "" {
+		for _, existing := range s.consultations {
+			if existing.RequestKey != input.RequestKey {
+				continue
+			}
+			if existing.School != input.School || existing.Contact != input.Contact || existing.Phone != input.Phone || existing.Needs != input.Needs {
+				return nil, apperr.Conflict("同一次咨询请求不能更改内容，请使用新的请求标识")
+			}
+			result := copyValue(*existing)
+			return &result, nil
+		}
+	}
 	consultation := &education.Consultation{
-		ID:        idgen.New("edu"),
-		School:    strings.TrimSpace(input.School),
-		Contact:   strings.TrimSpace(input.Contact),
-		Phone:     strings.TrimSpace(input.Phone),
-		Needs:     strings.TrimSpace(input.Needs),
-		Status:    "new",
-		CreatedAt: time.Now().UTC(),
+		ID:         idgen.New("edu"),
+		RequestKey: input.RequestKey,
+		School:     strings.TrimSpace(input.School),
+		Contact:    strings.TrimSpace(input.Contact),
+		Phone:      strings.TrimSpace(input.Phone),
+		Needs:      strings.TrimSpace(input.Needs),
+		Status:     "new",
+		CreatedAt:  time.Now().UTC(),
 	}
 	s.consultations[consultation.ID] = consultation
 	result := copyValue(*consultation)
@@ -248,27 +286,53 @@ func (s *Service) KidsHome() map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	works := make([]PublicationCard, 0)
-	for _, publication := range s.publications {
-		if publication.Status == content.StatusPublished && containsAny(publication.Tags, "儿童", "亲子", "成长") {
+	for _, publication := range s.latestPublicationsLocked() {
+		text := publication.Title + " " + publication.Summary
+		for _, page := range publication.Pages {
+			text += " " + page.Narration
+			for _, object := range page.Objects {
+				if object.Type == "text" {
+					if value, ok := object.Props["text"].(string); ok {
+						text += " " + value
+					}
+				}
+			}
+		}
+		risk, _ := assessRiskForUser(&identity.User{KidMode: true}, text)
+		if containsAny(publication.Tags, "儿童", "亲子", "成长") && risk == "low" {
 			works = append(works, PublicationCard{PublicationSummary: publicationSummary(publication)})
 		}
 	}
+	sort.SliceStable(works, func(i, j int) bool { return newerPublication(works[i], works[j]) })
 	if len(works) > 6 {
 		works = works[:6]
 	}
 	courses := make([]education.Course, 0)
 	for _, course := range s.courses {
-		if course.Status == "published" {
-			courses = append(courses, copyValue(*course))
+		if course.Status == "published" && course.SchoolID == "" {
+			courses = append(courses, education.PublishedCourse(*course, false))
 		}
 	}
+	sort.SliceStable(courses, func(i, j int) bool {
+		if !courses[i].CreatedAt.Equal(courses[j].CreatedAt) {
+			return courses[i].CreatedAt.After(courses[j].CreatedAt)
+		}
+		return courses[i].ID < courses[j].ID
+	})
 	if len(courses) > 4 {
 		courses = courses[:4]
+	}
+	tools := []map[string]string{}
+	for _, key := range []string{"chat", "text-to-image", "image-to-image", "tts"} {
+		if tool, ok := s.tools[key]; ok && tool.Enabled {
+			tools = append(tools, map[string]string{"key": tool.Key, "name": tool.Name, "description": tool.Description})
+		}
 	}
 	return map[string]any{
 		"greeting": "今天想创造什么？",
 		"works":    works,
 		"courses":  courses,
+		"tools":    tools,
 		"policy": map[string]any{
 			"mode":          "strict",
 			"moderation":    "所有提示词与生成内容进入儿童安全审核",
@@ -294,6 +358,19 @@ func (s *Service) AdminArticles(actor identity.Actor) []cms.Article {
 }
 
 func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.Article, error) {
+	return s.SaveArticle(actor, cms.ArticleInput{Article: input})
+}
+func (s *Service) SaveArticle(actor identity.Actor, request cms.ArticleInput) (*cms.Article, error) {
+	input := request.Article
+	if err := cms.ValidateArticle(input); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	if strings.TrimSpace(input.Title) == "" {
 		return nil, apperr.BadRequest("文章标题不能为空")
 	}
@@ -305,7 +382,7 @@ func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.A
 	}
 	if status == "published" || status == "scheduled" {
 		if !identity.HasAdminPermission(actor.Role, "cms.review") && !identity.HasAdminPermission(actor.Role, "cms.publish") {
-			return nil, apperr.BadRequest("独立审核已启用，请保存为 review 后由审核员发布")
+			return nil, apperr.Forbidden("独立审核已启用，请保存为 review 后由审核员发布")
 		}
 	}
 	if status == "rejected" && !identity.HasAdminPermission(actor.Role, "cms.review") {
@@ -314,12 +391,16 @@ func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.A
 	if status == "scheduled" && (input.ScheduledAt == nil || !input.ScheduledAt.After(time.Now().UTC())) {
 		return nil, apperr.BadRequest("定时发布需要填写未来时间")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	var article *cms.Article
 	if input.ID != "" {
 		article = s.articles[input.ID]
+		if article == nil {
+			return nil, apperr.NotFound("文章不存在")
+		}
+		if request.ExpectedUpdatedAt != nil && !timestamp.Matches(*request.ExpectedUpdatedAt, article.UpdatedAt) {
+			return nil, apperr.Conflict("文章已变化，请重新读取后核对")
+		}
 	}
 	if article == nil {
 		article = &cms.Article{
@@ -327,19 +408,27 @@ func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.A
 			AuthorID: actor.AdminID, AuthorName: firstNonEmpty(actor.DisplayName, actor.AdminID),
 		}
 	}
+	slug := firstNonEmpty(strings.TrimSpace(input.Slug), strings.ToLower(strings.ReplaceAll(article.ID, "_", "-")))
+	for _, other := range s.articles {
+		if other.ID != article.ID && strings.EqualFold(other.Slug, slug) {
+			return nil, apperr.Conflict("文章短链接已存在")
+		}
+	}
+	previousTime := article.UpdatedAt
+	copy := copyValue(*article)
+	article = &copy
 	article.Title = strings.TrimSpace(input.Title)
 	article.Type = firstNonEmpty(input.Type, cms.ArticleBlog)
-	article.Slug = firstNonEmpty(strings.TrimSpace(input.Slug), strings.ToLower(strings.ReplaceAll(article.ID, "_", "-")))
+	article.Slug = slug
 	article.Summary = strings.TrimSpace(articleTextPolicy.Sanitize(input.Summary))
 	article.Content = articleHTMLPolicy.Sanitize(input.Content)
-	article.CoverURL = input.CoverURL
-	article.Tags = sanitizeTags(input.Tags)
+	article.CoverURL = strings.TrimSpace(input.CoverURL)
+	article.Tags = cms.NormalizeArticleTags(input.Tags)
 	article.SEOKeywords = strings.TrimSpace(input.SEOKeywords)
-	previousStatus := article.Status
 	article.Status = status
-	article.UpdatedAt = now
+	article.UpdatedAt = timestamp.Next(previousTime, now)
 	// 定时发布：scheduled + 未来时间进入待发布，到点由调度循环转为 published。
-	if input.ScheduledAt != nil {
+	if input.ScheduledAt != nil && (article.Status == "review" || article.Status == "scheduled" || article.Status == "published") {
 		scheduledAt := input.ScheduledAt.UTC()
 		if article.Status == "published" && scheduledAt.After(now) {
 			article.Status = "scheduled"
@@ -349,31 +438,29 @@ func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.A
 		} else {
 			article.ScheduledAt = nil
 		}
-	} else if article.Status != "scheduled" {
+	} else {
 		article.ScheduledAt = nil
 	}
-	if article.Status == "review" && previousStatus != "review" {
+	if article.Status == "review" {
 		article.SubmittedAt = &now
 		article.ReviewedAt = nil
 		article.ReviewedBy = ""
 		article.ReviewNote = ""
 	}
-	if input.PublishedAt.IsZero() {
-		if article.Status == "published" {
-			article.PublishedAt = now
-		}
-	} else {
-		article.PublishedAt = input.PublishedAt
+	if article.Status == "published" && article.PublishedAt.IsZero() {
+		article.PublishedAt = now
 	}
 	s.articles[article.ID] = article
 	s.auditLocked(actor, "admin.cms.article.save", "article", article.ID, "保存文章《"+article.Title+"》")
+	s.markDirtyLocked()
 	result := copyValue(*article)
 	return &result, nil
 }
 
 type ArticleReviewInput struct {
-	Action string `json:"action"`
-	Note   string `json:"note"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	Action            string     `json:"action"`
+	Note              string     `json:"note"`
 }
 
 func (s *Service) ReviewArticle(actor identity.Actor, articleID string, input ArticleReviewInput) (*cms.Article, error) {
@@ -383,12 +470,23 @@ func (s *Service) ReviewArticle(actor identity.Actor, articleID string, input Ar
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.review")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	note, err := identity.AdministrationReason(input.Note)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	article := s.articles[articleID]
 	if article == nil {
 		return nil, apperr.NotFound("文章不存在")
 	}
 	if article.Status != "review" {
 		return nil, apperr.Conflict("只有待审核文章可以审核")
+	}
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, article.UpdatedAt) {
+		return nil, apperr.Conflict("文章正文已更新，请重新预览后审核")
 	}
 	now := time.Now().UTC()
 	beforeStatus := article.Status
@@ -398,23 +496,38 @@ func (s *Service) ReviewArticle(actor identity.Actor, articleID string, input Ar
 		} else {
 			article.Status = "published"
 			article.PublishedAt = now
+			article.ScheduledAt = nil
 		}
 	} else {
 		article.Status = "rejected"
+		article.ScheduledAt = nil
 	}
 	article.ReviewedAt = &now
 	article.ReviewedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
-	article.ReviewNote = truncateRunes(strings.TrimSpace(input.Note), 300)
-	article.UpdatedAt = now
+	article.ReviewNote = note
+	article.UpdatedAt = cms.NextSubmissionTime(article.UpdatedAt, now)
 	s.auditChangeLocked(actor, "admin.cms.article.review", "article", article.ID, "审核文章《"+article.Title+"》",
 		map[string]any{"status": beforeStatus},
 		map[string]any{"status": article.Status, "note": article.ReviewNote})
+	s.markDirtyLocked()
 	result := copyValue(*article)
 	return &result, nil
 }
 
 func (s *Service) AdminActivities(actor identity.Actor) []cms.Activity {
-	return s.Activities()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	result := make([]cms.Activity, 0, len(s.activities))
+	for _, activity := range s.activities {
+		result = append(result, copyValue(*activity))
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		if !result[i].StartAt.Equal(result[j].StartAt) {
+			return result[i].StartAt.Before(result[j].StartAt)
+		}
+		return result[i].ID < result[j].ID
+	})
+	return result
 }
 
 func (s *Service) AdminBanners(actor identity.Actor) []cms.Banner {
@@ -444,12 +557,22 @@ func (s *Service) UpsertBanner(actor identity.Actor, input cms.Banner) (*cms.Ban
 	if placement != "home-hero" && placement != "home-secondary" {
 		return nil, apperr.BadRequest("Banner 位置需为 home-hero 或 home-secondary")
 	}
-	if link := strings.TrimSpace(input.Link); link != "" && !strings.HasPrefix(link, "/") {
+	if !cms.LocalLink(strings.TrimSpace(input.Link)) {
 		return nil, apperr.BadRequest("Banner 链接必须是站内路径")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	if !cms.MediaURL(input.ImageURL) || input.Sort < 0 || input.Sort > 9999 || len([]rune(input.Subtitle)) > 120 {
+		return nil, apperr.BadRequest("运营位地址、排序或副标题无效")
+	}
 	banner := s.banners[input.ID]
+	if input.ID != "" && banner == nil {
+		return nil, apperr.NotFound("运营位不存在")
+	}
 	action := "admin.cms.banner.update"
 	if banner == nil {
 		banner = &cms.Banner{ID: idgen.New("ban")}
@@ -472,15 +595,18 @@ func (s *Service) PublicTopics() []cms.Topic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]cms.Topic, 0)
+	publications := s.latestPublicationsLocked()
 	for _, topic := range s.topics {
 		if !topic.Enabled {
 			continue
 		}
 		item := copyValue(*topic)
 		valid := make([]string, 0, len(item.WorkIDs))
+		seen := map[string]bool{}
 		for _, workID := range item.WorkIDs {
-			if work := s.works[workID]; work != nil && work.DeletedAt == nil {
+			if publications[workID] != nil && !seen[workID] {
 				valid = append(valid, workID)
+				seen[workID] = true
 			}
 		}
 		item.WorkIDs = valid
@@ -497,34 +623,28 @@ func (s *Service) PublicTopics() []cms.Topic {
 
 func (s *Service) PublicTopic(topicID string) (*cms.Topic, []PublicationCard, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	topic := s.topics[topicID]
 	if topic == nil || !topic.Enabled {
-		s.mu.RUnlock()
 		return nil, nil, apperr.NotFound("专题不存在或已下线")
 	}
 	item := copyValue(*topic)
-	s.mu.RUnlock()
 	cards := make([]PublicationCard, 0)
+	publications := s.latestPublicationsLocked()
+	seen := map[string]bool{}
 	for _, workID := range item.WorkIDs {
-		publicationID := ""
-		s.mu.RLock()
-		for _, publication := range s.publications {
-			if publication.WorkID == workID && publication.Status == content.StatusPublished {
-				publicationID = publication.ID
-				break
-			}
-		}
-		s.mu.RUnlock()
-		if publicationID == "" {
+		publication := publications[workID]
+		if publication == nil || seen[workID] {
 			continue
 		}
-		detail, err := s.GetPublication("", publicationID)
-		if err != nil {
-			continue
-		}
+		seen[workID] = true
 		cards = append(cards, PublicationCard{
-			PublicationSummary: publicationSummary(&detail.Publication),
+			PublicationSummary: publicationSummary(publication),
 		})
+	}
+	item.WorkIDs = []string{}
+	for _, card := range cards {
+		item.WorkIDs = append(item.WorkIDs, card.WorkID)
 	}
 	return &item, cards, nil
 }
@@ -552,8 +672,18 @@ func (s *Service) UpsertTopic(actor identity.Actor, topicID string, input cms.To
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	if len(input.WorkIDs) > 100 || len([]rune(input.Description)) > 300 || !cms.MediaURL(input.CoverURL) || input.Sort < 0 || input.Sort > 9999 {
+		return nil, apperr.BadRequest("专题内容、封面、排序或作品数超限")
+	}
 	now := time.Now().UTC()
 	topic := s.topics[topicID]
+	if topicID != "" && topic == nil {
+		return nil, apperr.NotFound("专题不存在")
+	}
 	action := "admin.cms.topic.update"
 	if topic == nil {
 		topic = &cms.Topic{ID: idgen.New("tpc"), CreatedAt: now}
@@ -596,6 +726,10 @@ func (s *Service) UpsertTopic(actor identity.Actor, topicID string, input cms.To
 func (s *Service) DeleteTopic(actor identity.Actor, topicID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return err
+	}
 	topic := s.topics[topicID]
 	if topic == nil {
 		return apperr.NotFound("专题不存在")
@@ -634,7 +768,20 @@ func (s *Service) UpsertNotice(actor identity.Actor, input cms.Notice) (*cms.Not
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	notice := s.notices[input.ID]
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	if !cms.LocalLink(input.Link) {
+		return nil, apperr.BadRequest("公告链接须为安全站内路径")
+	}
+	notice, err := legacyRecord(s.notices, input.ID, func(value *cms.Notice) string { return value.ID })
+	if err != nil {
+		return nil, err
+	}
+	if input.ID != "" && notice == nil {
+		return nil, apperr.NotFound("公告不存在")
+	}
 	action := "admin.cms.notice.update"
 	if notice == nil {
 		notice = &cms.Notice{ID: idgen.New("ntc"), CreatedAt: time.Now().UTC()}
@@ -676,7 +823,17 @@ func (s *Service) UpsertFAQ(actor identity.Actor, input cms.FAQ) (*cms.FAQ, erro
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "cms.write")
+	if err != nil {
+		return nil, err
+	}
+	if input.Sort < 0 || input.Sort > 9999 {
+		return nil, apperr.BadRequest("排序需为 0–9999")
+	}
 	faq := s.faqs[input.ID]
+	if input.ID != "" && faq == nil {
+		return nil, apperr.NotFound("FAQ 不存在")
+	}
 	action := "admin.cms.faq.update"
 	if faq == nil {
 		faq = &cms.FAQ{ID: idgen.New("faq")}
@@ -698,7 +855,17 @@ func (s *Service) UpdateActivity(actor identity.Actor, input cms.Activity) (*cms
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if !cms.MediaURL(input.CoverURL) || len([]rune(input.Summary)) > 1000 || len([]rune(input.Content)) > 100000 {
+		return nil, apperr.BadRequest("活动封面或正文无效")
+	}
 	activity := s.activities[input.ID]
+	if input.ID != "" && activity == nil {
+		return nil, apperr.NotFound("活动不存在")
+	}
 	if activity == nil {
 		activity = &cms.Activity{
 			ID:      idgen.New("act"),
@@ -707,25 +874,14 @@ func (s *Service) UpdateActivity(actor identity.Actor, input cms.Activity) (*cms
 			EndAt:   time.Now().UTC().AddDate(0, 2, 0),
 		}
 	}
-	activity.Title = input.Title
-	activity.CoverURL = input.CoverURL
-	activity.Level = input.Level
-	activity.Kind = input.Kind
-	activity.Summary = input.Summary
-	activity.Content = input.Content
-	activity.Location = input.Location
-	if !input.StartAt.IsZero() {
-		activity.StartAt = input.StartAt
+	next, err := cms.PrepareActivity(*activity, input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if !input.EndAt.IsZero() {
-		activity.EndAt = input.EndAt
-	}
-	activity.Capacity = input.Capacity
-	activity.Status = firstNonEmpty(input.Status, "draft")
-	activity.Featured = input.Featured
-	activity.AllowSubmissions = input.AllowSubmissions
-	activity.JudgingCriteria = truncateRunes(strings.TrimSpace(input.JudgingCriteria), 1000)
+	before := copyValue(*activity)
+	*activity = next
 	s.activities[activity.ID] = activity
+	s.auditChangeLocked(actor, "admin.activity.save", "activity", activity.ID, "保存活动", map[string]any{"title": before.Title, "status": before.Status, "capacity": before.Capacity}, map[string]any{"title": next.Title, "status": next.Status, "capacity": next.Capacity})
 	result := copyValue(*activity)
 	return &result, nil
 }

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -12,33 +14,48 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-type CreateOrderInput struct {
-	Kind          string `json:"kind"`
-	ProductID     string `json:"productId"`
-	PaymentMethod string `json:"paymentMethod"`
-	CouponCode    string `json:"couponCode"`
-}
-
-type CreateInvoiceInput struct {
-	OrderID   string `json:"orderId"`
-	Title     string `json:"title"`
-	TaxNumber string `json:"taxNumber"`
-	Email     string `json:"email"`
-}
+type CreateOrderInput = billing.OrderInput
+type CreateInvoiceInput = billing.InvoiceInput
 
 func (s *Service) BillingOverview(userID string) (*billing.BillingOverview, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	if repository := s.commerceRepository(); repository != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, err := repository.LoadBillingOverview(ctx, userID)
+		return result, repositoryReadError(err)
+	}
+	var committedAccount *billing.Account
+	var committedLedger []billing.LedgerEntry
+	if s.billingStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		state, err := s.billingStore.LoadAccountLedger(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		committedAccount, committedLedger = &state.Account, state.Ledger
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if _, appErr := s.currentUserLocked(userID); appErr != nil {
 		return nil, appErr
 	}
 	account := s.accountViewLocked(userID)
+	if committedAccount != nil {
+		account = *committedAccount
+	}
 	subscription, plan := s.activeSubscriptionLocked(userID)
 	ledger := make([]billing.LedgerEntry, 0)
 	for i := len(s.ledger) - 1; i >= 0 && len(ledger) < 12; i-- {
 		entry := s.ledger[i]
 		if entry.UserID == userID {
 			ledger = append(ledger, copyValue(*entry))
+		}
+	}
+	if committedLedger != nil {
+		ledger = committedLedger
+		if len(ledger) > 12 {
+			ledger = ledger[:12]
 		}
 	}
 	return &billing.BillingOverview{
@@ -49,7 +66,25 @@ func (s *Service) BillingOverview(userID string) (*billing.BillingOverview, erro
 	}, nil
 }
 
-func (s *Service) Ledger(userID string, entryType string) []billing.LedgerEntry {
+func (s *Service) Ledger(userID string, entryType string) ([]billing.LedgerEntry, error) {
+	if s.billingStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rows, err := s.billingStore.LoadLedger(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		result := make([]billing.LedgerEntry, 0)
+		for _, row := range rows {
+			if entryType == "" || entryType == "all" || row.Type == entryType {
+				result = append(result, row)
+			}
+			if len(result) >= 100 {
+				break
+			}
+		}
+		return result, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]billing.LedgerEntry, 0)
@@ -66,7 +101,7 @@ func (s *Service) Ledger(userID string, entryType string) []billing.LedgerEntry 
 			break
 		}
 	}
-	return result
+	return result, nil
 }
 
 func (s *Service) Plans() []billing.Plan {
@@ -87,28 +122,36 @@ func (s *Service) Pricing() []billing.PricingRule {
 	defer s.mu.RUnlock()
 	result := make([]billing.PricingRule, 0, len(s.pricing))
 	for _, rule := range s.pricing {
-		result = append(result, rule)
+		result = append(result, copyValue(rule))
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].Capability < result[j].Capability })
 	return result
 }
 
 func (s *Service) CreateOrder(userID string, input CreateOrderInput) (*billing.Order, error) {
-	kind := strings.TrimSpace(input.Kind)
-	productID := strings.TrimSpace(input.ProductID)
-	if kind == "" {
-		kind = "plan"
+	input, err := billing.NormalizeOrderInput(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if productID == "" {
-		return nil, apperr.BadRequest("请选择购买项目")
-	}
-	paymentMethod := firstNonEmpty(input.PaymentMethod, "wechat")
+	kind, productID, paymentMethod := input.Kind, input.ProductID, input.PaymentMethod
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, appErr := s.currentUserLocked(userID)
 	if appErr != nil {
 		return nil, appErr
+	}
+	if input.IdempotencyKey != "" {
+		for _, existing := range s.orders {
+			if existing.IdempotencyKey != input.IdempotencyKey {
+				continue
+			}
+			if existing.UserID != userID || !billing.MatchesOrderInput(*existing, input) {
+				return nil, apperr.Conflict("购买请求标识已被使用，不能变更该次购买的商品或优惠信息")
+			}
+			result := copyValue(*existing)
+			return &result, nil
+		}
 	}
 	paymentMethods := defaultSiteSettings().PaymentMethods
 	if s.settings != nil && len(s.settings.PaymentMethods) > 0 {
@@ -119,19 +162,20 @@ func (s *Service) CreateOrder(userID string, input CreateOrderInput) (*billing.O
 	}
 	now := time.Now().UTC()
 	order := &billing.Order{
-		ID:            idgen.New("ord"),
-		UserID:        userID,
-		UserName:      user.Nickname,
-		Kind:          kind,
-		ProductID:     productID,
-		Status:        billing.OrderPending,
-		PaymentMethod: paymentMethod,
-		CreatedAt:     now,
+		ID:             idgen.New("ord"),
+		IdempotencyKey: input.IdempotencyKey,
+		UserID:         userID,
+		UserName:       user.Nickname,
+		Kind:           kind,
+		ProductID:      productID,
+		Status:         billing.OrderPending,
+		PaymentMethod:  paymentMethod,
+		CreatedAt:      now,
 	}
 	switch kind {
 	case "plan":
 		plan := s.plans[productID]
-		if plan == nil || !plan.Enabled {
+		if plan == nil || !plan.Enabled || plan.PriceCents <= 0 || plan.ID == billing.PlanFree || plan.ID == billing.PlanEducation {
 			return nil, apperr.BadRequest("会员套餐不存在或已下架")
 		}
 		order.ProductName = plan.Name
@@ -164,6 +208,7 @@ func (s *Service) CreateOrder(userID string, input CreateOrderInput) (*billing.O
 		})
 	}
 	s.orders[order.ID] = order
+	s.markDirtyLocked()
 	result := copyValue(*order)
 	return &result, nil
 }
@@ -236,6 +281,13 @@ func (s *Service) UpsertChannel(actor identity.Actor, channelID string, input Ch
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if len([]rune(strings.TrimSpace(input.Contact))) > 80 {
+		return nil, apperr.BadRequest("渠道联系人最多 80 个字符")
+	}
 	for _, candidate := range s.channels {
 		if candidate.ID != channelID && strings.EqualFold(candidate.Code, code) {
 			return nil, apperr.Conflict("渠道码已存在")
@@ -306,6 +358,13 @@ func (s *Service) UpsertCoupon(actor identity.Actor, couponID string, input Coup
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if input.Value > billing.MaxAdminAmount || input.MinAmountCents > billing.MaxAdminAmount || input.MaxDiscountCents > billing.MaxAdminAmount {
+		return nil, apperr.BadRequest("优惠券金额超过允许范围")
+	}
 	for _, candidate := range s.coupons {
 		if candidate.ID != couponID && strings.EqualFold(candidate.Code, code) {
 			return nil, apperr.Conflict("兑换码已存在")
@@ -317,6 +376,9 @@ func (s *Service) UpsertCoupon(actor identity.Actor, couponID string, input Coup
 	if couponID != "" && coupon == nil {
 		return nil, apperr.NotFound("优惠券不存在")
 	}
+	if coupon != nil && input.TotalQuota > 0 && input.TotalQuota < coupon.UsedCount {
+		return nil, apperr.Conflict("总额度不能低于已使用及已预留数量")
+	}
 	if coupon == nil {
 		coupon = &billing.Coupon{ID: idgen.New("cpn"), CreatedAt: now}
 		action = "admin.coupon.create"
@@ -327,8 +389,8 @@ func (s *Service) UpsertCoupon(actor identity.Actor, couponID string, input Coup
 	coupon.Value = input.Value
 	coupon.MinAmountCents = input.MinAmountCents
 	coupon.MaxDiscountCents = input.MaxDiscountCents
-	coupon.StartsAt = input.StartsAt
-	coupon.EndsAt = input.EndsAt
+	coupon.StartsAt = copyValue(input.StartsAt)
+	coupon.EndsAt = copyValue(input.EndsAt)
 	coupon.TotalQuota = input.TotalQuota
 	coupon.PerUserLimit = perUserLimit
 	coupon.Enabled = input.Enabled
@@ -402,9 +464,6 @@ func (s *Service) releaseCouponReservationLocked(orderID string) {
 }
 
 func (s *Service) PayOrder(userID, orderID string) (*billing.Order, error) {
-	if !s.cfg.MockPaymentsEnabled() {
-		return nil, apperr.Forbidden("当前环境已关闭模拟支付，请使用真实支付渠道")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	order := s.orders[orderID]
@@ -418,8 +477,15 @@ func (s *Service) PayOrder(userID, orderID string) (*billing.Order, error) {
 	if order.Status != billing.OrderPending {
 		return nil, apperr.Conflict("订单状态不允许支付")
 	}
+	if order.AmountCents > 0 && !s.cfg.MockPaymentsEnabled() {
+		return nil, apperr.Forbidden("当前环境已关闭模拟支付，请使用真实支付渠道")
+	}
 	now := time.Now().UTC()
-	if err := s.markOrderPaidLocked(order, now, "MOCK-"+strings.ToUpper(order.ID[len(order.ID)-8:])); err != nil {
+	tradeNo := "MOCK-" + strings.ToUpper(order.ID)
+	if order.AmountCents == 0 {
+		tradeNo = "ZERO-" + strings.ToUpper(order.ID)
+	}
+	if err := s.markOrderPaidLocked(order, now, tradeNo); err != nil {
 		return nil, err
 	}
 	result := copyValue(*order)
@@ -429,6 +495,14 @@ func (s *Service) PayOrder(userID, orderID string) (*billing.Order, error) {
 // markOrderPaidLocked is the single settlement path shared by the mock pay
 // endpoint and the signed channel webhook, so entitlements cannot diverge.
 func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, channelTradeNo string) error {
+	if err := billing.ValidateSettlement(*order, s.plans[order.ProductID]); err != nil {
+		return apperr.Conflict(err.Error())
+	}
+	for _, existing := range s.orders {
+		if existing.ID != order.ID && channelTradeNo != "" && existing.ChannelTradeNo == channelTradeNo {
+			return apperr.Conflict("该渠道交易号已绑定其他订单")
+		}
+	}
 	order.Status = billing.OrderPaid
 	order.PaidAt = &paidAt
 	order.ChannelTradeNo = channelTradeNo
@@ -453,9 +527,6 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 	switch order.Kind {
 	case "plan":
 		plan := s.plans[order.ProductID]
-		if plan == nil {
-			return apperr.Internal("套餐配置缺失")
-		}
 		subscription := s.subscriptions[userID]
 		if subscription == nil {
 			subscription = &billing.Subscription{
@@ -483,6 +554,7 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 			Type:         billing.LedgerGrant,
 			Amount:       order.Points,
 			BalanceAfter: account.Balance,
+			HeldAfter:    account.Held,
 			Scene:        "积分充值",
 			RefID:        order.ID,
 			Note:         order.ProductName,
@@ -491,36 +563,37 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 		s.markPrintOrderPaidLocked(userID, order.ID, now)
 	}
 	s.recordUserEventLocked(userID, "pay", order.Kind)
+	s.markDirtyLocked()
 	return nil
 }
 
-// markOrderRefundedLocked mirrors the admin refund settlement for channel
-// refund callbacks, including point clawback and print order rollback.
+// markOrderRefundedLocked is shared by direct refunds, refund reviews and callbacks.
 func (s *Service) markOrderRefundedLocked(order *billing.Order, reason string) error {
+	if order.Status != billing.OrderPaid && order.Status != billing.OrderRefundRequested && order.Status != billing.OrderRefundFirstApproved {
+		return apperr.Conflict("订单状态不允许退款")
+	}
+	if order.Kind == "points" {
+		account := s.accounts[order.UserID]
+		if order.Points <= 0 || account == nil || account.Balance < order.Points {
+			return apperr.Conflict("用户积分已消耗，需人工回收后再退款")
+		}
+	}
 	now := time.Now().UTC()
 	order.Status = billing.OrderRefunded
 	order.RefundedAt = &now
 	order.RefundReason = reason
 	s.rollbackChannelOrderLocked(order, now)
 	userID := order.UserID
-	s.appendLedgerLocked(billing.LedgerEntry{
-		UserID:       userID,
-		Type:         billing.LedgerRefund,
-		Amount:       0,
-		BalanceAfter: s.accountLocked(userID).Balance,
-		Scene:        "订单退款",
-		RefID:        order.ID,
-		Note:         reason,
-	})
+	refundPoints := int64(0)
 	if order.Kind == "points" {
 		account := s.accountLocked(userID)
-		if account.Balance < order.Points {
-			return apperr.Conflict("用户积分已消耗，需人工回收后再退款")
-		}
 		s.consumePointLotsLocked(account, order.Points)
 		account.Balance -= order.Points
 		account.UpdatedAt = now
+		refundPoints = -order.Points
 	}
+	account := s.accountLocked(userID)
+	s.appendLedgerLocked(billing.LedgerEntry{UserID: userID, Type: billing.LedgerRefund, Amount: refundPoints, BalanceAfter: account.Balance, HeldAfter: account.Held, Scene: "订单退款", RefID: order.ID, Note: reason})
 	if order.Kind == "physical_book" {
 		for _, printOrder := range s.printOrders {
 			if printOrder.BillingOrderID == order.ID {
@@ -529,7 +602,8 @@ func (s *Service) markOrderRefundedLocked(order *billing.Order, reason string) e
 			}
 		}
 	}
-	s.addNotificationLocked(userID, "billing", "退款已处理", "订单 "+order.ID+" 已退款："+reason, "/billing")
+	s.addNotificationLocked(userID, "billing", "退款已登记", "订单 "+order.ID+" 的退款状态和内部结算已登记："+reason+"。渠道资金到账请另行核对。", "/billing")
+	s.markDirtyLocked()
 	return nil
 }
 
@@ -637,6 +711,12 @@ func (s *Service) Orders(userID string) []billing.Order {
 }
 
 func (s *Service) BillingOrder(userID, orderID string) (*billing.Order, error) {
+	if repository := s.commerceRepository(); repository != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, err := repository.LoadOrder(ctx, userID, orderID)
+		return result, repositoryReadError(err)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	order := s.orders[orderID]
@@ -652,8 +732,9 @@ type RefundRequestInput struct {
 }
 
 type RefundReviewInput struct {
-	Action string `json:"action"`
-	Note   string `json:"note"`
+	ExpectedStatus string `json:"expectedStatus"`
+	Action         string `json:"action"`
+	Note           string `json:"note"`
 }
 
 // RequestRefund lets the buyer submit a refund request without changing the
@@ -689,7 +770,7 @@ func (s *Service) RequestRefund(userID, orderID string, input RefundRequestInput
 	order.RefundFirstApprovedBy = ""
 	order.RefundFirstApprovedAt = nil
 	order.RefundFirstApprovalNote = ""
-	s.addNotificationLocked(userID, "billing", "退款申请已提交", "订单 "+order.ID+" 的退款申请已提交，财务将在 1-3 个工作日内处理。", "/billing")
+	s.addNotificationLocked(userID, "billing", "退款申请已提交", "订单 "+order.ID+" 的退款申请已提交，审核进度会通过通知告知。", "/billing")
 	s.auditChangeLocked(identity.Actor{UserID: userID, DisplayName: order.UserName}, "billing.refund.request", "order", order.ID,
 		"用户申请退款："+reason, map[string]any{"status": billing.OrderPaid},
 		map[string]any{"status": order.Status, "reason": reason})
@@ -708,6 +789,14 @@ func (s *Service) AdminReviewRefund(actor identity.Actor, orderID string, input 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	note, noteErr := identity.AdministrationReason(note)
+	if noteErr != nil {
+		return nil, apperr.BadRequest(noteErr.Error())
+	}
 	order := s.orders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("订单不存在")
@@ -715,12 +804,15 @@ func (s *Service) AdminReviewRefund(actor identity.Actor, orderID string, input 
 	if order.Status != billing.OrderRefundRequested && order.Status != billing.OrderRefundFirstApproved {
 		return nil, apperr.Conflict("仅待审批或待复核退款申请可以处理")
 	}
+	if input.ExpectedStatus != "" && input.ExpectedStatus != order.Status {
+		return nil, apperr.Conflict("退款阶段已变化，请重新读取后确认")
+	}
 	now := time.Now().UTC()
 	actorID := firstNonEmpty(actor.AdminID, actor.UserID)
-	order.RefundReviewedAt = &now
-	order.RefundReviewedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
-	order.RefundReviewNote = note
 	if action == "reject" {
+		order.RefundReviewedAt = &now
+		order.RefundReviewedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
+		order.RefundReviewNote = note
 		previousStatus := order.Status
 		order.Status = billing.OrderPaid
 		s.addNotificationLocked(order.UserID, "billing", "退款申请未通过", "订单 "+order.ID+" 的退款申请未通过："+note, "/billing")
@@ -731,6 +823,9 @@ func (s *Service) AdminReviewRefund(actor identity.Actor, orderID string, input 
 		return &result, nil
 	}
 	if order.Status == billing.OrderRefundRequested {
+		order.RefundReviewedAt = &now
+		order.RefundReviewedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
+		order.RefundReviewNote = note
 		order.Status = billing.OrderRefundFirstApproved
 		order.RefundFirstApprovedByID = actorID
 		order.RefundFirstApprovedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
@@ -747,6 +842,9 @@ func (s *Service) AdminReviewRefund(actor identity.Actor, orderID string, input 
 		return nil, apperr.Forbidden("退款复核必须由与初审不同的管理员完成")
 	}
 	reason := firstNonEmpty(note, order.RefundRequestReason, "用户退款申请")
+	if err := s.validateAdminRefundLocked(order); err != nil {
+		return nil, err
+	}
 	if err := s.markOrderRefundedLocked(order, reason); err != nil {
 		return nil, err
 	}
@@ -768,8 +866,9 @@ func (s *Service) Subscription(userID string) *billing.Subscription {
 }
 
 func (s *Service) CreateInvoice(userID string, input CreateInvoiceInput) (*billing.Invoice, error) {
-	if strings.TrimSpace(input.Title) == "" || strings.TrimSpace(input.TaxNumber) == "" {
-		return nil, apperr.BadRequest("请填写发票抬头和税号")
+	input, err := billing.NormalizeInvoiceInput(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -830,6 +929,13 @@ func (s *Service) AdminCloseOrder(actor identity.Actor, orderID string, input Ad
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if _, err := identity.AdministrationReason(reason); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	order := s.orders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("订单不存在")
@@ -865,6 +971,16 @@ func (s *Service) AdminReconcileOrder(actor identity.Actor, orderID string, inpu
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if _, err := identity.AdministrationReason(reason); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if len([]rune(channelTradeNo)) > 120 {
+		return nil, apperr.BadRequest("渠道交易号最多 120 个字符")
+	}
 	order := s.orders[orderID]
 	if order == nil {
 		return nil, apperr.NotFound("订单不存在")
@@ -886,10 +1002,12 @@ func (s *Service) AdminReconcileOrder(actor identity.Actor, orderID string, inpu
 	}
 	beforeStatus := order.Status
 	now := time.Now().UTC()
-	if err := s.markOrderPaidLocked(order, now, channelTradeNo); err != nil {
-		order.Status = beforeStatus
+	settlement := *order
+	settlement.Status = billing.OrderPending
+	if err := s.markOrderPaidLocked(&settlement, now, channelTradeNo); err != nil {
 		return nil, err
 	}
+	*order = settlement
 	s.auditChangeLocked(actor, "admin.order.reconcile", "order", order.ID, "补单："+reason,
 		map[string]any{"status": beforeStatus},
 		map[string]any{"status": order.Status, "channelTradeNo": channelTradeNo, "reason": reason})
@@ -904,12 +1022,22 @@ func (s *Service) AdminVoidInvoice(actor identity.Actor, invoiceID, reason strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	if _, err := identity.AdministrationReason(reason); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	invoice := s.invoices[invoiceID]
 	if invoice == nil {
 		return nil, apperr.NotFound("发票不存在")
 	}
 	if invoice.Status == "void" {
 		return nil, apperr.Conflict("发票已作废")
+	}
+	if s.invoiceDelivering[invoiceID] {
+		return nil, apperr.Conflict("发票正在交付，请先核对交付结果")
 	}
 	now := time.Now().UTC()
 	before := map[string]any{"status": invoice.Status}
@@ -936,6 +1064,15 @@ func (s *Service) AdminDeliverInvoice(actor identity.Actor, invoiceID string, in
 		return nil, apperr.BadRequest("快递寄送需填写运单号")
 	}
 	s.mu.Lock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
+	if permissionErr != nil {
+		s.mu.Unlock()
+		return nil, permissionErr
+	}
+	if len([]rune(strings.TrimSpace(input.TrackingNo))) > 120 {
+		s.mu.Unlock()
+		return nil, apperr.BadRequest("运单号最多 120 个字符")
+	}
 	invoice := s.invoices[invoiceID]
 	if invoice == nil {
 		s.mu.Unlock()
@@ -949,6 +1086,23 @@ func (s *Service) AdminDeliverInvoice(actor identity.Actor, invoiceID string, in
 		s.mu.Unlock()
 		return nil, apperr.BadRequest("发票未填写收件邮箱")
 	}
+	if invoice.DeliveredAt != nil {
+		result := copyValue(*invoice)
+		s.mu.Unlock()
+		if result.DeliveryType != deliveryType || result.TrackingNo != strings.TrimSpace(input.TrackingNo) {
+			return nil, apperr.Conflict("发票已登记交付，请先核对原记录")
+		}
+		return &result, nil
+	}
+	if s.invoiceDelivering[invoiceID] {
+		s.mu.Unlock()
+		return nil, apperr.Conflict("发票交付正在进行中")
+	}
+	if s.invoiceDelivering == nil {
+		s.invoiceDelivering = map[string]bool{}
+	}
+	s.invoiceDelivering[invoiceID] = true
+	defer func() { s.mu.Lock(); delete(s.invoiceDelivering, invoiceID); s.mu.Unlock() }()
 	snapshot := copyValue(*invoice)
 	s.mu.Unlock()
 	if deliveryType == "email" && strings.TrimSpace(s.cfg.SMTPAddr) != "" {
@@ -988,43 +1142,49 @@ func (s *Service) AdminDeliverInvoice(actor identity.Actor, invoiceID string, in
 func (s *Service) InviteSummary(userID string) map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	user := s.users[userID]
-	if user == nil {
+	result, err := s.inviteSummaryLocked(userID)
+	if err != nil {
 		return map[string]any{}
 	}
+	return map[string]any{"code": result.Code, "link": result.Link, "invitees": result.Invitees, "total": result.Total, "earned": result.Earned, "rewardRule": result.RewardRule}
+}
+
+func (s *Service) inviteSummaryLocked(userID string) (*billing.InviteSummary, error) {
+	user, err := s.currentUserLocked(userID)
+	if err != nil {
+		return nil, err
+	}
 	invitees := make([]billing.Invite, 0)
-	var earned int64
 	for _, invite := range s.invites {
 		if invite.InviterID == userID {
 			invitees = append(invitees, copyValue(*invite))
-			earned += invite.Reward
 		}
 	}
-	sort.SliceStable(invitees, func(i, j int) bool { return invitees[i].CreatedAt.After(invitees[j].CreatedAt) })
-	return map[string]any{
-		"code":       user.InviteCode,
-		"link":       s.absoluteURL("/register?invite=" + user.InviteCode),
-		"invitees":   invitees,
-		"total":      len(invitees),
-		"earned":     earned,
-		"rewardRule": "好友注册成功，双方各得 50 积分",
+	billing.SortInvites(invitees)
+	earned, rewardErr := billing.InviteRewards(invitees)
+	if rewardErr != nil {
+		return nil, rewardErr
 	}
+	return &billing.InviteSummary{Code: user.InviteCode, Link: s.absoluteURL("/register?invite=" + url.QueryEscape(user.InviteCode)), Invitees: invitees, Total: len(invitees), Earned: earned, RewardRule: "好友注册成功，双方各得 50 积分"}, nil
 }
 
 func pointsProduct(productID string) (points int64, amountCents int64, name string, ok bool) {
-	switch productID {
-	case "points_300":
-		return 300, 1900, "轻量积分包 · 300 积分", true
-	case "points_800":
-		return 800, 4500, "创作积分包 · 800 积分", true
-	case "points_2000":
-		return 2000, 9900, "畅享积分包 · 2000 积分", true
-	default:
-		return 0, 0, "", false
+	for _, item := range billing.PointPackages() {
+		if item.ID == productID {
+			return item.Points, item.PriceCents, item.Name, true
+		}
 	}
+	return 0, 0, "", false
 }
 
-func (s *Service) AdjustPoints(adminActor any, userID string, amount int64, reason string) (*billing.Account, error) {
+func (s *Service) AdjustPoints(actor identity.Actor, userID string, amount int64, reason string) (*billing.Account, error) {
+	if actor.AdminID == "" || !identity.HasAdminPermission(actor.Role, "users.write") {
+		return nil, apperr.Forbidden("当前管理员无积分调整权限")
+	}
+	reason, reasonErr := identity.AdministrationReason(reason)
+	if reasonErr != nil {
+		return nil, apperr.BadRequest(reasonErr.Error())
+	}
 	if amount == 0 {
 		return nil, apperr.BadRequest("调整积分不能为 0")
 	}
@@ -1034,10 +1194,19 @@ func (s *Service) AdjustPoints(adminActor any, userID string, amount int64, reas
 	if appErr != nil {
 		return nil, appErr
 	}
-	account := s.accountLocked(userID)
-	if amount < 0 && account.Balance+amount < 0 {
+	current := s.accounts[userID]
+	balance, earned := int64(0), int64(0)
+	if current != nil {
+		balance, earned = current.Balance, current.LifetimeEarned
+	}
+	if amount == -1<<63 || amount < 0 && balance < -amount {
 		return nil, apperr.BadRequest("调整后余额不能为负数")
 	}
+	if amount > 0 && (balance > (1<<63-1)-amount || earned > (1<<63-1)-amount) {
+		return nil, apperr.BadRequest("积分调整超出可用数值范围")
+	}
+	account := s.accountLocked(userID)
+	before := map[string]any{"balance": account.Balance, "held": account.Held}
 	if amount < 0 {
 		s.consumePointLotsLocked(account, -amount)
 	}
@@ -1055,6 +1224,7 @@ func (s *Service) AdjustPoints(adminActor any, userID string, amount int64, reas
 		Scene:        "管理员调整",
 		Note:         fmt.Sprintf("%s（用户：%s）", reason, user.Nickname),
 	})
+	s.auditChangeLocked(actor, "admin.user.points.adjust", "user", userID, "调整积分："+reason, before, map[string]any{"balance": account.Balance, "held": account.Held, "amount": amount, "reason": reason})
 	result := copyValue(*account)
 	return &result, nil
 }

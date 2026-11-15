@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/media"
 	"github.com/hhhh-wang/starpage/internal/notary"
+	"github.com/hhhh-wang/starpage/internal/orgadmin"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/config"
 	"github.com/hhhh-wang/starpage/internal/platform/database"
 	"github.com/hhhh-wang/starpage/internal/print"
@@ -31,39 +35,59 @@ import (
 
 const applicationStateVersion = 1
 
+type snapshotStore interface {
+	Save(context.Context, int, []byte) error
+	Close()
+}
+
 type persistedAsset struct {
 	Asset      media.Asset `json:"asset"`
 	StorageKey string      `json:"storageKey"`
 }
 
 type persistedArtwork struct {
-	ID        string    `json:"id"`
-	MimeType  string    `json:"mimeType"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID             string    `json:"id"`
+	OwnerID        string    `json:"ownerId,omitempty"`
+	OrganizationID string    `json:"organizationId,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	Hash           string    `json:"hash,omitempty"`
+	Size           int64     `json:"size,omitempty"`
+	MimeType       string    `json:"mimeType"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+type persistedUserSecurity struct {
+	PasswordChangeRequired bool       `json:"passwordChangeRequired"`
+	FailedLoginAttempts    int        `json:"failedLoginAttempts"`
+	LockedUntil            *time.Time `json:"lockedUntil,omitempty"`
+	DeletedAt              *time.Time `json:"deletedAt,omitempty"`
 }
 
 type persistedState struct {
 	SchemaVersion int       `json:"schemaVersion"`
 	SavedAt       time.Time `json:"savedAt"`
 
-	Users                 map[string]*identity.User              `json:"users"`
-	UserCredentials       map[string]credential                  `json:"userCredentials"`
-	Notifications         map[string]*identity.Notification      `json:"notifications"`
-	Broadcasts            []*NotificationBroadcast               `json:"broadcasts"`
-	NotificationTemplates map[string]*NotificationTemplate       `json:"notificationTemplates"`
-	PaymentEvents         map[string]bool                        `json:"paymentEvents"`
-	Settings              *SiteSettings                          `json:"settings"`
-	RevokedTokens         map[string]time.Time                   `json:"revokedTokens"`
-	SessionsByID          map[string]*identity.SessionRecord     `json:"sessionsById"`
-	Admins                map[string]*identity.Admin             `json:"admins"`
-	AdminCredentials      map[string]credential                  `json:"adminCredentials"`
-	LoginFailures         map[string]loginFailure                `json:"loginFailures"`
-	Organizations         map[string]*identity.Organization      `json:"organizations"`
-	OrgAdmins             map[string]*identity.OrgAdmin          `json:"orgAdmins"`
-	OrgCredentials        map[string]credential                  `json:"orgCredentials"`
-	OrgMembers            map[string]*identity.OrgMember         `json:"orgMembers"`
-	DeletionRequests      map[string]*identity.DeletionRequest   `json:"deletionRequests"`
-	GuardianConsents      map[string][]*identity.GuardianConsent `json:"guardianConsents"`
+	Users                 map[string]*identity.User                `json:"users"`
+	UserSecurity          map[string]persistedUserSecurity         `json:"userSecurity,omitempty"`
+	UserCredentials       map[string]credential                    `json:"userCredentials"`
+	Notifications         map[string]*identity.Notification        `json:"notifications"`
+	Broadcasts            []*NotificationBroadcast                 `json:"broadcasts"`
+	NotificationTemplates map[string]*NotificationTemplate         `json:"notificationTemplates"`
+	PaymentEvents         map[string]bool                          `json:"paymentEvents"`
+	Settings              *SiteSettings                            `json:"settings"`
+	RevokedTokens         map[string]time.Time                     `json:"revokedTokens"`
+	SessionsByID          map[string]*identity.SessionRecord       `json:"sessionsById"`
+	Admins                map[string]*identity.Admin               `json:"admins"`
+	AdminCredentials      map[string]credential                    `json:"adminCredentials"`
+	LoginFailures         map[string]loginFailure                  `json:"loginFailures"`
+	Organizations         map[string]*identity.Organization        `json:"organizations"`
+	OrgAdmins             map[string]*identity.OrgAdmin            `json:"orgAdmins"`
+	OrgCredentials        map[string]credential                    `json:"orgCredentials"`
+	OrgMembers            map[string]*identity.OrgMember           `json:"orgMembers"`
+	DeletionRequests      map[string]*identity.DeletionRequest     `json:"deletionRequests"`
+	GuardianConsents      map[string][]*identity.GuardianConsent   `json:"guardianConsents"`
+	OutboundNotifications map[string]cms.OutboundNotification      `json:"outboundNotifications,omitempty"`
+	OutboundDeliveryState map[string]cms.NotificationDeliveryState `json:"outboundDeliveryState,omitempty"`
 
 	Works             map[string]*content.Work               `json:"works"`
 	Books             map[string]*content.Book               `json:"books"`
@@ -71,6 +95,7 @@ type persistedState struct {
 	CharacterVersions map[string][]*content.CharacterVersion `json:"characterVersions"`
 	Series            map[string]*content.Series             `json:"series"`
 	Documents         map[string]*editor.Document            `json:"documents"`
+	ExportSources     map[string]editor.ExportSource         `json:"exportSources,omitempty"`
 	Revisions         map[string][]*editor.Revision          `json:"revisions"`
 	Publications      map[string]*editor.Publication         `json:"publications"`
 	Videos            map[string]*video.Project              `json:"videos"`
@@ -88,12 +113,13 @@ type persistedState struct {
 	Addresses         map[string]*print.Address              `json:"addresses"`
 	PrintOrders       map[string]*print.Order                `json:"printOrders"`
 
-	JobsByID    map[string]*ai.Job           `json:"jobsById"`
-	Providers   map[string]*ai.Provider      `json:"providers"`
-	Models      map[string]*ai.ModelInfo     `json:"models"`
-	Tools       map[string]ai.ToolDefinition `json:"tools"`
-	Presets     map[string]*ai.Preset        `json:"presets"`
-	JobCanceled map[string]bool              `json:"jobCanceled"`
+	JobsByID      map[string]*ai.Job           `json:"jobsById"`
+	JobExecutions map[string]ai.Execution      `json:"jobExecutions,omitempty"`
+	Providers     map[string]*ai.Provider      `json:"providers"`
+	Models        map[string]*ai.ModelInfo     `json:"models"`
+	Tools         map[string]ai.ToolDefinition `json:"tools"`
+	Presets       map[string]*ai.Preset        `json:"presets"`
+	JobCanceled   map[string]bool              `json:"jobCanceled"`
 
 	Accounts          map[string]*billing.Account      `json:"accounts"`
 	Ledger            []*billing.LedgerEntry           `json:"ledger"`
@@ -125,9 +151,10 @@ type persistedState struct {
 	Notices             map[string]*cms.Notice             `json:"notices"`
 	Feedbacks           map[string]*cms.Feedback           `json:"feedbacks"`
 
-	Assets    map[string]persistedAsset   `json:"assets"`
-	Artifacts map[string]media.Artifact   `json:"artifacts"`
-	Artworks  map[string]persistedArtwork `json:"artworks"`
+	Assets         map[string]persistedAsset   `json:"assets"`
+	Artifacts      map[string]media.Artifact   `json:"artifacts"`
+	ArtifactHashes map[string]string           `json:"artifactHashes,omitempty"`
+	Artworks       map[string]persistedArtwork `json:"artworks"`
 
 	Reviews      map[string]*admin.ReviewItem     `json:"reviews"`
 	Moderation   map[string]*admin.ModerationItem `json:"moderation"`
@@ -144,6 +171,7 @@ type persistedState struct {
 	AssignmentSubmissions map[string]*education.AssignmentSubmission `json:"assignmentSubmissions"`
 	OrgFeaturedWorks      map[string]*education.OrgFeaturedWork      `json:"orgFeaturedWorks"`
 	OrgExhibitions        map[string]*education.OrgExhibition        `json:"orgExhibitions"`
+	OrgOperations         map[string]*orgadmin.StoredOperation       `json:"orgOperations"`
 	Consultations         map[string]*education.Consultation         `json:"consultations"`
 	CourseLessonProgress  map[string]map[string]map[string]time.Time `json:"courseLessonProgress"`
 }
@@ -183,6 +211,35 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 		return s.bootstrapFallback(strict, fmt.Errorf("open database: %w", err))
 	}
 	s.stateStore = store
+	store.EnableWorkerQueue(true)
+	s.workerStore = store
+	s.documentStore = store
+	s.contentStore = store
+	s.adminContentStore = store
+	s.adminDirectoryStore = store
+	s.videoStore = store
+	s.cardStore = store
+	s.mediaStore = store
+	s.mediaAccessStore = store
+	s.notaryStore = store
+	s.printStore = store
+	s.artifactStore = store
+	s.generationStore = store
+	s.adminGenerationStore = store
+	s.aiConfigurationStore = store
+	s.billingStore = store
+	s.identityStore = store
+	s.commerceStore = store
+	s.cmsStore = store
+	s.communityStore = store
+	s.educationStore = store
+	s.outboxStore = store
+	s.operationsStore = store
+	s.statisticsStore = store
+	s.orgStatisticsStore = store
+	s.orgLibraryStore = store
+	s.notificationStore = store
+	s.orgOperationStore = store
 
 	version, payload, err := store.Load(ctx)
 	if err != nil {
@@ -191,6 +248,26 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 	if len(payload) == 0 {
 		s.seed()
 		if err := s.persist(ctx, true); err != nil {
+			if errors.Is(err, database.ErrStateConflict) {
+				loadedVersion, loadedPayload, loadErr := store.Load(ctx)
+				if loadErr != nil || loadedVersion > applicationStateVersion || len(loadedPayload) == 0 {
+					return s.bootstrapFallbackAfterSeed(strict, err)
+				}
+				var loadedState persistedState
+				if err := json.Unmarshal(loadedPayload, &loadedState); err != nil {
+					return s.bootstrapFallbackAfterSeed(strict, err)
+				}
+				if err := s.applyPersistedState(loadedState); err != nil {
+					return s.bootstrapFallbackAfterSeed(strict, err)
+				}
+				s.stateConflict = false
+				s.stateCommitUnconfirmed = false
+				if err := store.InitializeEditorProjection(ctx, loadedVersion, loadedPayload); err != nil {
+					return s.bootstrapFallbackAfterSeed(strict, err)
+				}
+				s.startRuntime()
+				return nil
+			}
 			return s.bootstrapFallbackAfterSeed(strict, err)
 		}
 		s.startRuntime()
@@ -207,7 +284,17 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 	if err := s.applyPersistedState(state); err != nil {
 		return s.bootstrapFallback(strict, err)
 	}
+	if err := store.InitializeEditorProjection(ctx, version, payload); err != nil {
+		return s.bootstrapFallback(strict, fmt.Errorf("initialize editor repository: %w", err))
+	}
 	if len(state.CardThemes) == 0 || len(state.PrintProducts) == 0 {
+		s.MarkDirty()
+	}
+	missing, err := store.MissingWorkerTasks(ctx, payload)
+	if err != nil {
+		return s.bootstrapFallback(strict, err)
+	}
+	if missing {
 		s.MarkDirty()
 	}
 	s.startRuntime()
@@ -219,6 +306,34 @@ func (s *Service) bootstrapFallback(strict bool, cause error) error {
 	if s.stateStore != nil {
 		s.stateStore.Close()
 		s.stateStore = nil
+		s.documentStore = nil
+		s.contentStore = nil
+		s.adminContentStore = nil
+		s.adminDirectoryStore = nil
+		s.videoStore = nil
+		s.cardStore = nil
+		s.mediaStore = nil
+		s.mediaAccessStore = nil
+		s.notaryStore = nil
+		s.printStore = nil
+		s.artifactStore = nil
+		s.generationStore = nil
+		s.adminGenerationStore = nil
+		s.aiConfigurationStore = nil
+		s.billingStore = nil
+		s.identityStore = nil
+		s.commerceStore = nil
+		s.cmsStore = nil
+		s.communityStore = nil
+		s.educationStore = nil
+		s.outboxStore = nil
+		s.operationsStore = nil
+		s.statisticsStore = nil
+		s.orgStatisticsStore = nil
+		s.orgLibraryStore = nil
+		s.notificationStore = nil
+		s.orgOperationStore = nil
+		s.workerStore = nil
 	}
 	if strict {
 		return cause
@@ -233,11 +348,41 @@ func (s *Service) bootstrapFallbackAfterSeed(strict bool, cause error) error {
 	if s.stateStore != nil {
 		s.stateStore.Close()
 		s.stateStore = nil
+		s.documentStore = nil
+		s.contentStore = nil
+		s.adminContentStore = nil
+		s.adminDirectoryStore = nil
+		s.videoStore = nil
+		s.cardStore = nil
+		s.mediaStore = nil
+		s.mediaAccessStore = nil
+		s.notaryStore = nil
+		s.printStore = nil
+		s.artifactStore = nil
+		s.generationStore = nil
+		s.adminGenerationStore = nil
+		s.aiConfigurationStore = nil
+		s.billingStore = nil
+		s.identityStore = nil
+		s.commerceStore = nil
+		s.cmsStore = nil
+		s.communityStore = nil
+		s.educationStore = nil
+		s.outboxStore = nil
+		s.operationsStore = nil
+		s.statisticsStore = nil
+		s.orgStatisticsStore = nil
+		s.orgLibraryStore = nil
+		s.notificationStore = nil
+		s.orgOperationStore = nil
+		s.workerStore = nil
 	}
 	if strict {
 		return cause
 	}
 	s.logger.Warn("initial application state save failed; using in-memory state", "error", cause)
+	s.stateConflict = false
+	s.stateCommitUnconfirmed = false
 	s.startRuntime()
 	return nil
 }
@@ -252,9 +397,16 @@ func (s *Service) startRuntime() {
 	s.mu.Unlock()
 
 	if !s.cfg.ExternalWorker {
-		for i := 0; i < 3; i++ {
-			s.background.Add(1)
-			go s.worker()
+		if queue := s.workerStore; queue != nil {
+			for i := 0; i < 3; i++ {
+				s.background.Add(1)
+				go s.persistentWorker(queue)
+			}
+		} else {
+			for i := 0; i < 3; i++ {
+				s.background.Add(1)
+				go s.worker()
+			}
 		}
 	}
 	s.background.Add(1)
@@ -267,10 +419,17 @@ func (s *Service) startRuntime() {
 		s.background.Add(1)
 		go s.persistenceLoop()
 	}
+	if s.mediaStore != nil {
+		s.background.Add(1)
+		go s.assetCleanupLoop()
+	}
+	if _, ok := s.stateStore.(media.GeneratedFileRepository); ok {
+		s.background.Add(1)
+		go s.generatedFileCleanupLoop()
+	}
 }
 
-// schedulerLoop publishes due CMS articles every 30 seconds, independent of the
-// persistence tick so a slow database cannot delay scheduled releases.
+// schedulerLoop commits due CMS, notification and point expiry changes every 30 seconds.
 func (s *Service) schedulerLoop() {
 	defer s.background.Done()
 	ticker := time.NewTicker(30 * time.Second)
@@ -280,13 +439,23 @@ func (s *Service) schedulerLoop() {
 		case <-s.ctx.Done():
 			return
 		case now := <-ticker.C:
-			if published := s.publishScheduledArticles(now.UTC()); published > 0 {
+			var published, delivered int
+			var expired int64
+			if err := s.runBackgroundStateStep("scheduler", func() error {
+				published = s.publishScheduledArticles(now.UTC())
+				delivered = s.runScheduledBroadcasts(now.UTC())
+				expired = s.expirePointLots(now.UTC())
+				return nil
+			}); err != nil {
+				continue
+			}
+			if published > 0 {
 				s.logger.Info("scheduled articles published", "count", published)
 			}
-			if delivered := s.runScheduledBroadcasts(now.UTC()); delivered > 0 {
+			if delivered > 0 {
 				s.logger.Info("scheduled notifications delivered", "count", delivered)
 			}
-			if expired := s.expirePointLots(now.UTC()); expired > 0 {
+			if expired > 0 {
 				s.logger.Info("expired point lots reclaimed", "points", expired)
 			}
 		}
@@ -302,11 +471,7 @@ func (s *Service) persistenceLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if err := s.persist(ctx, false); err != nil {
-				s.logger.Error("periodic application state save failed", "error", err)
-			}
-			cancel()
+			_ = s.runBackgroundStateStep("periodic persistence", func() error { return nil })
 		}
 	}
 }
@@ -337,6 +502,10 @@ func (s *Service) persist(ctx context.Context, force bool) error {
 	defer s.persistMu.Unlock()
 
 	s.mu.RLock()
+	if s.stateConflict || s.stateCommitUnconfirmed || s.pendingKnownRollback {
+		s.mu.RUnlock()
+		return apperr.CommitUnconfirmed()
+	}
 	if !force && !s.dirty {
 		s.mu.RUnlock()
 		return nil
@@ -347,12 +516,25 @@ func (s *Service) persist(ctx context.Context, force bool) error {
 	s.mu.RUnlock()
 
 	if err != nil {
+		s.markKnownStateRollback()
 		return fmt.Errorf("encode application state: %w", err)
 	}
-	if err := s.writeStateBodies(artworkBodies, artifactBodies); err != nil {
+	if err := s.writeStateBodies(ctx, artworkBodies, artifactBodies, state); err != nil {
+		s.markKnownStateRollback()
 		return err
 	}
 	if err := s.stateStore.Save(ctx, applicationStateVersion, payload); err != nil {
+		var unknown *database.StateCommitUnconfirmedError
+		if errors.Is(err, database.ErrStateConflict) || errors.As(err, &unknown) {
+			s.mu.Lock()
+			s.stateConflict = errors.Is(err, database.ErrStateConflict)
+			s.stateCommitUnconfirmed = unknown != nil
+			s.pendingState = append([]byte(nil), payload...)
+			s.pendingKnownRollback = s.stateConflict
+			s.mu.Unlock()
+		} else {
+			s.markKnownStateRollback()
+		}
 		return err
 	}
 
@@ -365,30 +547,55 @@ func (s *Service) persist(ctx context.Context, force bool) error {
 }
 
 func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[string][]byte) {
+	security := make(map[string]persistedUserSecurity, len(s.users))
+	for id, user := range s.users {
+		if user != nil {
+			security[id] = persistedUserSecurity{PasswordChangeRequired: user.PasswordChangeRequired, FailedLoginAttempts: user.FailedLoginAttempts, LockedUntil: user.LockedUntil, DeletedAt: user.DeletedAt}
+		}
+	}
 	assets := make(map[string]persistedAsset, len(s.assets))
 	for id, asset := range s.assets {
 		assets[id] = persistedAsset{Asset: copyValue(*asset), StorageKey: asset.StorageKey}
 	}
 	artifacts := make(map[string]media.Artifact, len(s.artifacts))
+	artifactHashes := make(map[string]string, len(s.artifacts))
 	artifactBodies := make(map[string][]byte, len(s.artifacts))
 	for id, artifact := range s.artifacts {
 		artifacts[id] = copyValue(artifact.Artifact)
-		artifactBodies[id] = append([]byte(nil), artifact.Body...)
+		artifactHashes[id] = artifact.Hash
+		if len(artifact.Body) > 0 {
+			digest := sha256.Sum256(artifact.Body)
+			artifactHashes[id] = hex.EncodeToString(digest[:])
+			artifactBodies[id] = append([]byte(nil), artifact.Body...)
+		}
 	}
 	artworks := make(map[string]persistedArtwork, len(s.artworks))
 	artworkBodies := make(map[string][]byte, len(s.artworks))
 	for id, artwork := range s.artworks {
-		artworks[id] = persistedArtwork{
-			ID:        artwork.ID,
-			MimeType:  artwork.MimeType,
-			CreatedAt: artwork.CreatedAt,
+		hash, size := artwork.Hash, artwork.Size
+		if len(artwork.Body) > 0 && hash == "" {
+			digest := sha256.Sum256(artwork.Body)
+			hash, size = hex.EncodeToString(digest[:]), int64(len(artwork.Body))
 		}
-		artworkBodies[id] = append([]byte(nil), artwork.Body...)
+		artworks[id] = persistedArtwork{
+			ID:             artwork.ID,
+			OwnerID:        artwork.OwnerID,
+			OrganizationID: artwork.OrganizationID,
+			URL:            s.generatedURL(id),
+			Hash:           hash,
+			Size:           size,
+			MimeType:       artwork.MimeType,
+			CreatedAt:      artwork.CreatedAt,
+		}
+		if len(artwork.Body) > 0 {
+			artworkBodies[id] = append([]byte(nil), artwork.Body...)
+		}
 	}
 	return persistedState{
 		SchemaVersion:         applicationStateVersion,
 		SavedAt:               time.Now().UTC(),
 		Users:                 s.users,
+		UserSecurity:          security,
 		UserCredentials:       s.userCredentials,
 		Notifications:         s.notifications,
 		Broadcasts:            s.broadcasts,
@@ -406,12 +613,15 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		OrgMembers:            s.orgMembers,
 		DeletionRequests:      s.deletionRequests,
 		GuardianConsents:      s.guardianConsents,
+		OutboundNotifications: s.outboundNotifications,
+		OutboundDeliveryState: s.outboundDeliveryState,
 		Works:                 s.works,
 		Books:                 s.books,
 		Characters:            s.characters,
 		CharacterVersions:     s.characterVersions,
 		Series:                s.series,
 		Documents:             s.documents,
+		ExportSources:         s.exportSources,
 		Revisions:             s.revisions,
 		Publications:          s.publications,
 		Videos:                s.videos,
@@ -429,6 +639,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		Addresses:             s.addresses,
 		PrintOrders:           s.printOrders,
 		JobsByID:              s.jobsByID,
+		JobExecutions:         s.jobExecutions,
 		Providers:             s.providers,
 		Models:                s.models,
 		Tools:                 s.tools,
@@ -463,6 +674,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		Feedbacks:             s.feedbacks,
 		Assets:                assets,
 		Artifacts:             artifacts,
+		ArtifactHashes:        artifactHashes,
 		Artworks:              artworks,
 		Reviews:               s.reviews,
 		Moderation:            s.moderation,
@@ -478,12 +690,17 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		AssignmentSubmissions: s.assignmentSubmissions,
 		OrgFeaturedWorks:      s.orgFeaturedWorks,
 		OrgExhibitions:        s.orgExhibitions,
+		OrgOperations:         s.orgOperations,
 		Consultations:         s.consultations,
 		CourseLessonProgress:  s.courseLessonProgress,
 	}, artworkBodies, artifactBodies
 }
 
 func (s *Service) applyPersistedState(state persistedState) error {
+	return s.applyPersistedStateMode(state, true)
+}
+
+func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) error {
 	if state.SchemaVersion <= 0 {
 		return errors.New("application state schema version is missing")
 	}
@@ -492,6 +709,12 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	}
 
 	s.users = ensureMap(state.Users)
+	for id, security := range state.UserSecurity {
+		if user := s.users[id]; user != nil {
+			user.PasswordChangeRequired, user.FailedLoginAttempts = security.PasswordChangeRequired, security.FailedLoginAttempts
+			user.LockedUntil, user.DeletedAt = security.LockedUntil, security.DeletedAt
+		}
+	}
 	s.userCredentials = ensureMap(state.UserCredentials)
 	s.notifications = ensureMap(state.Notifications)
 	s.broadcasts = state.Broadcasts
@@ -511,12 +734,15 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	s.orgMembers = ensureMap(state.OrgMembers)
 	s.deletionRequests = ensureMap(state.DeletionRequests)
 	s.guardianConsents = ensureMap(state.GuardianConsents)
+	s.outboundNotifications = ensureMap(state.OutboundNotifications)
+	s.outboundDeliveryState = ensureMap(state.OutboundDeliveryState)
 	s.works = ensureMap(state.Works)
 	s.books = ensureMap(state.Books)
 	s.characters = ensureMap(state.Characters)
 	s.characterVersions = ensureMap(state.CharacterVersions)
 	s.series = ensureMap(state.Series)
 	s.documents = ensureMap(state.Documents)
+	s.exportSources = ensureMap(state.ExportSources)
 	s.revisions = ensureMap(state.Revisions)
 	for workID, revisions := range s.revisions {
 		if revisions == nil {
@@ -529,6 +755,9 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	s.cardThemes = ensureMap(state.CardThemes)
 	s.cardThemeVersions = ensureMap(state.CardThemeVersions)
 	for id, theme := range s.cardThemes {
+		if !bootstrap {
+			continue
+		}
 		if theme.Version <= 0 {
 			theme.Version = 1
 			theme.Enabled = true
@@ -551,16 +780,17 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	s.printProducts = ensureMap(state.PrintProducts)
 	s.addresses = ensureMap(state.Addresses)
 	s.printOrders = ensureMap(state.PrintOrders)
-	if len(s.printProducts) == 0 {
+	if bootstrap && len(s.printProducts) == 0 {
 		s.seedPrintProducts()
 	}
-	if len(s.cardThemes) == 0 {
+	if bootstrap && len(s.cardThemes) == 0 {
 		s.seedCardThemes()
 	}
-	if len(s.voices) == 0 || len(s.music) == 0 || len(s.styles) == 0 {
+	if bootstrap && (len(s.voices) == 0 || len(s.music) == 0 || len(s.styles) == 0) {
 		s.seedCreativeCatalog()
 	}
 	s.jobsByID = ensureMap(state.JobsByID)
+	s.jobExecutions = ensureMap(state.JobExecutions)
 	s.providers = ensureMap(state.Providers)
 	s.models = ensureMap(state.Models)
 	s.tools = ensureMap(state.Tools)
@@ -606,29 +836,34 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	}
 	s.artifacts = make(map[string]*artifactRecord, len(state.Artifacts))
 	for id, artifact := range state.Artifacts {
-		if artifact.ExpiresAt.Before(time.Now().UTC()) {
-			continue
-		}
 		body, err := os.ReadFile(s.stateBodyPath("artifacts", id, ".bin"))
 		if err != nil {
-			s.logger.Warn("artifact body missing during state restore", "artifactId", id, "error", err)
-			continue
+			if bootstrap {
+				s.logger.Warn("artifact body missing during state restore", "artifactId", id, "error", err)
+			}
+			body = nil
 		}
 		value := copyValue(artifact)
-		s.artifacts[id] = &artifactRecord{Artifact: value, Body: body}
+		s.artifacts[id] = &artifactRecord{Artifact: value, Body: body, Hash: state.ArtifactHashes[id]}
 	}
 	s.artworks = make(map[string]*generatedArtwork, len(state.Artworks))
 	for id, artwork := range state.Artworks {
 		body, err := os.ReadFile(s.stateBodyPath("artworks", id, ".svg"))
 		if err != nil {
-			s.logger.Warn("artwork body missing during state restore", "artworkId", id, "error", err)
-			continue
+			if bootstrap {
+				s.logger.Warn("artwork body missing during state restore", "artworkId", id, "error", err)
+			}
+			body = nil
 		}
 		s.artworks[id] = &generatedArtwork{
-			ID:        artwork.ID,
-			MimeType:  artwork.MimeType,
-			Body:      body,
-			CreatedAt: artwork.CreatedAt,
+			ID:             artwork.ID,
+			OwnerID:        artwork.OwnerID,
+			OrganizationID: artwork.OrganizationID,
+			Hash:           artwork.Hash,
+			Size:           artwork.Size,
+			MimeType:       artwork.MimeType,
+			Body:           body,
+			CreatedAt:      artwork.CreatedAt,
 		}
 	}
 	s.reviews = ensureMap(state.Reviews)
@@ -645,26 +880,26 @@ func (s *Service) applyPersistedState(state persistedState) error {
 	s.assignmentSubmissions = ensureMap(state.AssignmentSubmissions)
 	s.orgFeaturedWorks = ensureMap(state.OrgFeaturedWorks)
 	s.orgExhibitions = ensureMap(state.OrgExhibitions)
+	s.orgOperations = ensureMap(state.OrgOperations)
 	s.consultations = ensureMap(state.Consultations)
 	s.courseLessonProgress = ensureMap(state.CourseLessonProgress)
 	s.dirty = false
 	s.stateRev = 0
+	s.search.mu.Lock()
+	s.search.works, s.search.publications = nil, nil
+	s.search.mu.Unlock()
 	return nil
 }
 
-func (s *Service) writeStateBodies(artworks, artifacts map[string][]byte) error {
-	dir := filepath.Join(s.cfg.UploadDir, "state")
-	if err := os.MkdirAll(filepath.Join(dir, "artworks"), 0o750); err != nil {
-		return fmt.Errorf("create artwork state directory: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "artifacts"), 0o750); err != nil {
-		return fmt.Errorf("create artifact state directory: %w", err)
-	}
+func (s *Service) writeStateBodies(ctx context.Context, artworks, artifacts map[string][]byte, state persistedState) error {
 	for id, body := range artworks {
 		if !safeStateFileID(id) {
 			return fmt.Errorf("unsafe artwork id %q", id)
 		}
-		if err := writeFileAtomic(s.stateBodyPath("artworks", id, ".svg"), body); err != nil {
+		digest := sha256.Sum256(body)
+		key := filepath.ToSlash(filepath.Join("state", "artworks", id+".svg"))
+		record := media.GeneratedFile{StorageKey: key, Kind: "artwork", ResourceID: id, URL: s.generatedURL(id), Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
+		if err := s.writeGeneratedFile(ctx, record, s.stateBodyPath("artworks", id, ".svg"), body); err != nil {
 			return fmt.Errorf("save artwork %s: %w", id, err)
 		}
 	}
@@ -672,7 +907,10 @@ func (s *Service) writeStateBodies(artworks, artifacts map[string][]byte) error 
 		if !safeStateFileID(id) {
 			return fmt.Errorf("unsafe artifact id %q", id)
 		}
-		if err := writeFileAtomic(s.stateBodyPath("artifacts", id, ".bin"), body); err != nil {
+		digest := sha256.Sum256(body)
+		key := filepath.ToSlash(filepath.Join("state", "artifacts", id+".bin"))
+		record := media.GeneratedFile{StorageKey: key, Kind: "artifact", ResourceID: id, OwnerID: state.Artifacts[id].OwnerID, URL: state.Artifacts[id].URL, Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
+		if err := s.writeGeneratedFile(ctx, record, s.stateBodyPath("artifacts", id, ".bin"), body); err != nil {
 			return fmt.Errorf("save artifact %s: %w", id, err)
 		}
 	}
@@ -681,37 +919,6 @@ func (s *Service) writeStateBodies(artworks, artifacts map[string][]byte) error 
 
 func (s *Service) stateBodyPath(kind, id, extension string) string {
 	return filepath.Join(s.cfg.UploadDir, "state", kind, id+extension)
-}
-
-func writeFileAtomic(path string, body []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(dir, ".starpage-state-*")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer func() {
-		_ = os.Remove(tempName)
-	}()
-	if err := temp.Chmod(0o640); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if _, err := temp.Write(body); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempName, path)
 }
 
 func safeStateFileID(id string) bool {

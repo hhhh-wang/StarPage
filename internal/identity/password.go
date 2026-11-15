@@ -47,11 +47,11 @@ func VerifyPassword(encoded string, password string) bool {
 		return false
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[2])
-	if err != nil {
+	if err != nil || len(salt) != passwordSaltLength {
 		return false
 	}
 	expected, err := base64.RawStdEncoding.DecodeString(parts[3])
-	if err != nil {
+	if err != nil || len(expected) != passwordKeyLength {
 		return false
 	}
 	actual := pbkdf2SHA256([]byte(password), salt, iterations, len(expected))

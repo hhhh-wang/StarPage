@@ -1,6 +1,10 @@
 package httpserver
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/hhhh-wang/starpage/internal/media"
+)
 
 func (s *server) createNotary(w http.ResponseWriter, r *http.Request) {
 	workID, err := requirePathParam(r, "workID")
@@ -22,7 +26,7 @@ func (s *server) getNotary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	record, err := s.service.GetNotary(userID(r), workID)
+	record, err := s.service.GetNotaryContext(r.Context(), userID(r), workID)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -36,7 +40,12 @@ func (s *server) downloadNotaryCertificate(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, err)
 		return
 	}
-	artifact, err := s.service.DownloadNotaryCertificate(userID(r), workID)
+	var artifact *media.Artifact
+	if r.Method == http.MethodGet {
+		artifact, err = s.service.DownloadNotaryCertificateContext(r.Context(), userID(r), workID)
+	} else {
+		artifact, err = s.service.DownloadNotaryCertificate(userID(r), workID)
+	}
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -50,7 +59,7 @@ func (s *server) verifyNotary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	verification, err := s.service.VerifyNotary(certificateNo)
+	verification, err := s.service.VerifyNotaryContext(r.Context(), certificateNo)
 	if err != nil {
 		writeError(w, r, err)
 		return

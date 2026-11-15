@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -63,15 +64,7 @@ type Profile struct {
 	Stats        map[string]int64       `json:"stats"`
 }
 
-type PatchMeInput struct {
-	Nickname        *string `json:"nickname"`
-	AvatarURL       *string `json:"avatarUrl"`
-	Bio             *string `json:"bio"`
-	Email           *string `json:"email"`
-	KidMode         *bool   `json:"kidMode"`
-	PreferredLang   *string `json:"preferredContentLanguage"`
-	ExportWatermark *string `json:"exportWatermark"`
-}
+type PatchMeInput = identity.ProfilePatch
 
 type CheckinResult struct {
 	Rewarded bool            `json:"rewarded"`
@@ -90,6 +83,12 @@ func (s *Service) SendSMSCode(phone, purpose string) (map[string]any, error) {
 	if purpose == "" {
 		purpose = "login"
 	}
+	if purpose != "login" && purpose != "reset" && purpose != "guardian_consent" {
+		return nil, apperr.BadRequest("验证码用途无效")
+	}
+	if s.cfg.Environment != "development" && s.cfg.Environment != "test" {
+		return nil, apperr.New(503, 1505, "短信通道尚未接入，请使用密码登录")
+	}
 	key := phone + ":" + purpose
 	now := time.Now().UTC()
 
@@ -98,10 +97,7 @@ func (s *Service) SendSMSCode(phone, purpose string) (map[string]any, error) {
 	if existing, ok := s.smsCodes[key]; ok && existing.ExpiresAt.Add(-4*time.Minute).After(now) {
 		return nil, apperr.TooManyRequests("验证码发送过于频繁，请稍后再试")
 	}
-	code := fmt.Sprintf("%06d", 100000+int(now.UnixNano()%900000))
-	if s.cfg.Environment == "development" || s.cfg.Environment == "test" {
-		code = "123456"
-	}
+	code := "123456"
 	s.smsCodes[key] = verificationCode{
 		Code:      code,
 		Purpose:   purpose,
@@ -124,6 +120,9 @@ func (s *Service) Register(input RegisterInput) (*AuthSession, error) {
 	}
 	if strings.TrimSpace(input.Nickname) == "" {
 		input.Nickname = "小星星"
+	}
+	if len([]rune(strings.TrimSpace(input.Nickname))) > 24 {
+		return nil, apperr.BadRequest("昵称不能超过 24 个字符")
 	}
 	if !input.AgreeTerms || !input.AgreePrivacy {
 		return nil, apperr.BadRequest("请先阅读并同意用户协议与隐私政策")
@@ -166,7 +165,6 @@ func (s *Service) Register(input RegisterInput) (*AuthSession, error) {
 		Nickname:                 strings.TrimSpace(input.Nickname),
 		Role:                     identity.RoleUser,
 		Status:                   identity.StatusActive,
-		InviteCode:               strings.ToUpper(strings.TrimSpace(input.InviteCode)),
 		ChannelID:                channelIDValue,
 		AgreementVersion:         identity.AgreementVersion,
 		AgreementAcceptedAt:      &now,
@@ -174,8 +172,9 @@ func (s *Service) Register(input RegisterInput) (*AuthSession, error) {
 		UpdatedAt:                now,
 		PreferredContentLanguage: "zh-CN",
 	}
+	user.InviteCode = s.newUserInviteCodeLocked(user.ID)
 	if user.InviteCode == "" {
-		user.InviteCode = "STAR" + strings.ToUpper(user.ID[len(user.ID)-6:])
+		return nil, apperr.Conflict("邀请码暂时无法分配，请重试")
 	}
 	s.users[user.ID] = user
 	if channel != nil {
@@ -211,11 +210,32 @@ func (s *Service) Register(input RegisterInput) (*AuthSession, error) {
 }
 
 func (s *Service) Login(input LoginInput) (*AuthSession, error) {
+	return s.LoginContext(context.Background(), input)
+}
+
+func (s *Service) LoginContext(ctx context.Context, input LoginInput) (*AuthSession, error) {
 	loginType := input.Type
 	if loginType == "" {
 		loginType = "password"
 	}
 	account := strings.TrimSpace(firstNonEmpty(input.Account, input.Phone))
+	var principal *identity.LoginPrincipal
+	if repository := s.identityRepository(); repository != nil {
+		var err error
+		principal, err = repository.FindLogin(ctx, identity.PrincipalUser, account, "")
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if principal == nil || principal.User == nil {
+			return nil, s.rejectUserLogin(account)
+		}
+		if principal.User.Status != identity.StatusActive || principal.User.DeletedAt != nil {
+			return nil, apperr.Forbidden("账号已被停用，请联系客服")
+		}
+		if principal.User.LockedUntil != nil && principal.User.LockedUntil.After(time.Now().UTC()) {
+			return nil, apperr.TooManyRequests("账号暂时锁定，请稍后再试")
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,6 +245,9 @@ func (s *Service) Login(input LoginInput) (*AuthSession, error) {
 	}
 	var user *identity.User
 	for _, candidate := range s.users {
+		if principal != nil && candidate.ID != principal.User.ID {
+			continue
+		}
 		if candidate.Phone == account || candidate.Email == account {
 			user = candidate
 			break
@@ -236,6 +259,9 @@ func (s *Service) Login(input LoginInput) (*AuthSession, error) {
 	}
 	if user.Status != identity.StatusActive {
 		return nil, apperr.Forbidden("账号已被停用，请联系客服")
+	}
+	if principal != nil && (s.userCredentials[user.ID].Hash != principal.PasswordHash || user.Role != principal.User.Role || user.OrganizationID != principal.User.OrganizationID) {
+		return nil, apperr.New(503, 1506, "账号状态已改变，请重新读取后登录")
 	}
 
 	switch loginType {
@@ -276,17 +302,30 @@ func (s *Service) recordUserFailureLocked(key string) {
 		failure.Count = 0
 	}
 	s.loginFailures[key] = failure
+	s.markDirtyLocked()
 }
 
 func (s *Service) Refresh(refreshToken string) (*AuthSession, error) {
+	return s.RefreshContext(context.Background(), refreshToken)
+}
+
+func (s *Service) RefreshContext(ctx context.Context, refreshToken string) (*AuthSession, error) {
 	claims, err := s.userTokens.Parse(refreshToken)
 	if err != nil || claims.Type != "refresh" {
 		return nil, apperr.Unauthorized("刷新令牌无效")
+	}
+	if repository := s.identityRepository(); repository != nil {
+		if _, err := repository.Authorize(ctx, claims); err != nil {
+			return nil, identityRepositoryError(err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, revoked := s.revokedTokens[claims.JTI]; revoked {
 		return nil, apperr.Unauthorized("刷新令牌已失效")
+	}
+	if !s.recordedSessionValidLocked(claims) {
+		return nil, apperr.Unauthorized("刷新会话已失效")
 	}
 	user := s.users[claims.Subject]
 	if user == nil || user.Status != identity.StatusActive {
@@ -294,12 +333,8 @@ func (s *Service) Refresh(refreshToken string) (*AuthSession, error) {
 	}
 	s.revokedTokens[claims.JTI] = time.Unix(claims.ExpiresAt, 0).UTC()
 	meta := sessionMeta{}
-	for _, record := range s.sessionsByID {
-		if record.UserID == user.ID && record.RefreshJTI == claims.JTI && record.RevokedAt == nil {
-			meta = sessionMeta{Device: record.Device, IP: record.IP, UserAgent: record.UserAgent}
-			record.RevokedAt = timePtr(time.Now().UTC())
-			break
-		}
+	if record := s.revokeRecordedSessionLocked(claims.JTI); record != nil {
+		meta = sessionMeta{Device: record.Device, IP: record.IP, UserAgent: record.UserAgent}
 	}
 	return s.issueUserSessionLocked(user, meta), nil
 }
@@ -310,7 +345,7 @@ func (s *Service) ResetPassword(input ResetPasswordInput) error {
 		return apperr.BadRequest("请输入有效的手机号")
 	}
 	code := strings.TrimSpace(input.Code)
-	if len(code) != 6 {
+	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
 		return apperr.BadRequest("请输入 6 位验证码")
 	}
 	passwordHash, err := identity.HashPassword(input.NewPassword)
@@ -320,7 +355,16 @@ func (s *Service) ResetPassword(input ResetPasswordInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.smsCodes[phone+":reset"]
-	if !ok || record.Code != code || record.ExpiresAt.Before(time.Now().UTC()) {
+	if !ok || !record.ExpiresAt.After(time.Now().UTC()) {
+		return apperr.Unauthorized("验证码无效或已过期")
+	}
+	if record.Code != code {
+		record.Attempts++
+		if record.Attempts >= 5 {
+			delete(s.smsCodes, phone+":reset")
+			return apperr.TooManyRequests("验证码错误次数过多，请重新获取")
+		}
+		s.smsCodes[phone+":reset"] = record
 		return apperr.Unauthorized("验证码无效或已过期")
 	}
 	var user *identity.User
@@ -333,9 +377,23 @@ func (s *Service) ResetPassword(input ResetPasswordInput) error {
 	if user == nil {
 		return apperr.NotFound("账号不存在")
 	}
+	if user.Status != identity.StatusActive {
+		return apperr.Forbidden("账号状态无效")
+	}
 	s.userCredentials[user.ID] = credential{Hash: passwordHash}
 	delete(s.smsCodes, phone+":reset")
-	user.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	user.UpdatedAt = now
+	user.PasswordChangeRequired = false
+	user.FailedLoginAttempts = 0
+	user.LockedUntil = nil
+	for _, session := range s.sessionsByID {
+		if session.UserID == user.ID && session.RevokedAt == nil {
+			session.RevokedAt = &now
+			s.revokedTokens[session.AccessJTI] = session.ExpiresAt
+			s.revokedTokens[session.RefreshJTI] = session.ExpiresAt
+		}
+	}
 	s.addNotificationLocked(user.ID, "system", "密码已更新", "如果你的密码并非本人修改，请立即联系星页客服。", "/profile")
 	return nil
 }
@@ -347,7 +405,8 @@ type sessionMeta struct {
 }
 
 func (s *Service) issueUserSessionLocked(user *identity.User, meta sessionMeta) *AuthSession {
-	tokens, _, err := s.userTokens.IssuePair(user.ID, "access", user.Role, user.OrganizationID)
+	sessionID := idgen.New("ses")
+	tokens, _, err := s.userTokens.IssueSessionPair(user.ID, "access", user.Role, user.OrganizationID, sessionID, 0)
 	if err != nil {
 		return &AuthSession{User: copyValue(*user)}
 	}
@@ -361,24 +420,26 @@ func (s *Service) issueUserSessionLocked(user *identity.User, meta sessionMeta) 
 	}
 	now := time.Now().UTC()
 	s.pruneSessionsLocked(now)
-	sessionID := idgen.New("ses")
 	device := strings.TrimSpace(meta.Device)
 	if device == "" {
 		device = deviceLabel(meta.UserAgent)
 	}
 	record := &identity.SessionRecord{
-		ID:         sessionID,
-		UserID:     user.ID,
-		AccessJTI:  accessClaims.JTI,
-		RefreshJTI: refreshClaims.JTI,
-		Device:     device,
-		IP:         strings.TrimSpace(meta.IP),
-		UserAgent:  truncateRunes(strings.TrimSpace(meta.UserAgent), 240),
-		CreatedAt:  now,
-		LastActive: now,
-		ExpiresAt:  time.Unix(refreshClaims.ExpiresAt, 0).UTC(),
+		ID:             sessionID,
+		Kind:           identity.PrincipalUser,
+		UserID:         user.ID,
+		OrganizationID: user.OrganizationID,
+		AccessJTI:      accessClaims.JTI,
+		RefreshJTI:     refreshClaims.JTI,
+		Device:         device,
+		IP:             strings.TrimSpace(meta.IP),
+		UserAgent:      truncateRunes(strings.TrimSpace(meta.UserAgent), 240),
+		CreatedAt:      now,
+		LastActive:     now,
+		ExpiresAt:      time.Unix(refreshClaims.ExpiresAt, 0).UTC(),
 	}
 	s.sessionsByID[record.ID] = record
+	s.markDirtyLocked()
 	account := copyValue(*s.accountLocked(user.ID))
 	subscription, plan := s.activeSubscriptionLocked(user.ID)
 	var organization *identity.Organization
@@ -401,8 +462,9 @@ func (s *Service) issueUserSessionLocked(user *identity.User, meta sessionMeta) 
 }
 
 func (s *Service) Profile(userID string) (*Profile, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// Account views compact point lots and recompute the expiring balance.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	user, appErr := s.currentUserLocked(userID)
 	if appErr != nil {
 		return nil, appErr
@@ -443,39 +505,11 @@ func (s *Service) UpdateProfile(userID string, input PatchMeInput) (*identity.Us
 	if appErr != nil {
 		return nil, appErr
 	}
-	if input.Nickname != nil {
-		nickname := strings.TrimSpace(*input.Nickname)
-		if nickname == "" || len([]rune(nickname)) > 24 {
-			return nil, apperr.BadRequest("昵称长度需在 1-24 个字符之间")
-		}
-		user.Nickname = nickname
+	next, err := identity.PrepareProfile(*user, input, time.Now().UTC())
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if input.AvatarURL != nil {
-		user.AvatarURL = strings.TrimSpace(*input.AvatarURL)
-	}
-	if input.Bio != nil {
-		if len([]rune(*input.Bio)) > 160 {
-			return nil, apperr.BadRequest("个人简介不能超过 160 个字符")
-		}
-		user.Bio = strings.TrimSpace(*input.Bio)
-	}
-	if input.Email != nil {
-		user.Email = strings.TrimSpace(*input.Email)
-	}
-	if input.KidMode != nil {
-		user.KidMode = *input.KidMode
-	}
-	if input.PreferredLang != nil && strings.TrimSpace(*input.PreferredLang) != "" {
-		user.PreferredContentLanguage = strings.TrimSpace(*input.PreferredLang)
-	}
-	if input.ExportWatermark != nil {
-		watermark := strings.Join(strings.Fields(*input.ExportWatermark), " ")
-		if len([]rune(watermark)) > 30 {
-			return nil, apperr.BadRequest("自定义水印不能超过 30 个字符")
-		}
-		user.ExportWatermark = watermark
-	}
-	user.UpdatedAt = time.Now().UTC()
+	*user = next
 	result := copyValue(*user)
 	return &result, nil
 }
@@ -554,7 +588,10 @@ func (s *Service) MarkNotificationRead(userID, notificationID string) error {
 	if notification == nil || notification.UserID != userID {
 		return apperr.NotFound("通知不存在")
 	}
-	notification.Read = true
+	if !notification.Read {
+		notification.Read = true
+		s.markDirtyLocked()
+	}
 	return nil
 }
 
@@ -568,6 +605,9 @@ func (s *Service) MarkAllNotificationsRead(userID string) int {
 			notification.Read = true
 			updated++
 		}
+	}
+	if updated > 0 {
+		s.markDirtyLocked()
 	}
 	return updated
 }
@@ -630,7 +670,7 @@ func (s *Service) Sessions(userID string) []identity.SessionInfo {
 	now := time.Now().UTC()
 	result := make([]identity.SessionInfo, 0)
 	for _, record := range s.sessionsByID {
-		if record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
+		if record.PrincipalKind() != identity.PrincipalUser || record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
 			continue
 		}
 		result = append(result, identity.SessionInfo{
@@ -653,7 +693,7 @@ func (s *Service) SessionsForCurrent(userID, tokenID string) []identity.SessionI
 	now := time.Now().UTC()
 	result := make([]identity.SessionInfo, 0)
 	for _, record := range s.sessionsByID {
-		if record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
+		if record.PrincipalKind() != identity.PrincipalUser || record.UserID != userID || record.RevokedAt != nil || record.ExpiresAt.Before(now) {
 			continue
 		}
 		result = append(result, identity.SessionInfo{
@@ -680,13 +720,14 @@ func (s *Service) RevokeSession(userID, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record := s.sessionsByID[sessionID]
-	if record == nil || record.UserID != userID || record.RevokedAt != nil {
+	if record == nil || record.PrincipalKind() != identity.PrincipalUser || record.UserID != userID || record.RevokedAt != nil {
 		return apperr.NotFound("会话不存在")
 	}
 	now := time.Now().UTC()
 	record.RevokedAt = &now
 	s.revokedTokens[record.AccessJTI] = record.ExpiresAt
 	s.revokedTokens[record.RefreshJTI] = record.ExpiresAt
+	s.markDirtyLocked()
 	return nil
 }
 
@@ -696,13 +737,16 @@ func (s *Service) RevokeOtherSessions(userID, currentTokenID string) int {
 	now := time.Now().UTC()
 	count := 0
 	for _, record := range s.sessionsByID {
-		if record.UserID != userID || record.RevokedAt != nil || record.AccessJTI == currentTokenID {
+		if record.PrincipalKind() != identity.PrincipalUser || record.UserID != userID || record.RevokedAt != nil || record.AccessJTI == currentTokenID {
 			continue
 		}
 		record.RevokedAt = &now
 		s.revokedTokens[record.AccessJTI] = record.ExpiresAt
 		s.revokedTokens[record.RefreshJTI] = record.ExpiresAt
 		count++
+	}
+	if count > 0 {
+		s.markDirtyLocked()
 	}
 	return count
 }
@@ -735,10 +779,30 @@ func (s *Service) pruneSessionsLocked(now time.Time) {
 	}
 }
 
+func (s *Service) newUserInviteCodeLocked(userID string) string {
+	for attempt := 0; attempt < 8; attempt++ {
+		if attempt > 0 {
+			userID = idgen.New("invite")
+		}
+		code := "STAR" + strings.ToUpper(userID[max(0, len(userID)-12):])
+		unique := true
+		for _, existing := range s.users {
+			if strings.EqualFold(existing.InviteCode, code) {
+				unique = false
+				break
+			}
+		}
+		if unique {
+			return code
+		}
+	}
+	return ""
+}
+
 func (s *Service) applyInviteLocked(user *identity.User, code string, meta sessionMeta) {
 	inviterID := ""
 	for _, candidate := range s.users {
-		if strings.EqualFold(candidate.InviteCode, code) && candidate.ID != user.ID {
+		if strings.EqualFold(candidate.InviteCode, code) && candidate.ID != user.ID && candidate.Status == identity.StatusActive && candidate.DeletedAt == nil {
 			inviterID = candidate.ID
 			break
 		}
@@ -746,6 +810,7 @@ func (s *Service) applyInviteLocked(user *identity.User, code string, meta sessi
 	if inviterID == "" {
 		return
 	}
+	user.InvitedBy = inviterID
 	now := time.Now().UTC()
 	reward := int64(50)
 	invite := &billing.Invite{

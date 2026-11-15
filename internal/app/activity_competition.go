@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,28 +11,23 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type ActivitySubmissionInput struct {
-	WorkID        string `json:"workId"`
-	PublicationID string `json:"publicationId"`
-	Note          string `json:"note"`
-}
+type ActivitySubmissionInput = cms.SubmissionInput
 
-type ActivityCompetitionView struct {
-	Activity    cms.Activity                   `json:"activity"`
-	Submission  *cms.ActivitySubmission        `json:"submission,omitempty"`
-	Leaderboard []cms.ActivityLeaderboardEntry `json:"leaderboard"`
-}
+type ActivityCompetitionView = cms.CompetitionView
 
 type ActivitySubmissionReviewInput struct {
-	Status string `json:"status"`
-	Note   string `json:"note"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	Status            string     `json:"status"`
+	Note              string     `json:"note"`
 }
 
 type ActivityScoreInput struct {
-	Score   int    `json:"score"`
-	Comment string `json:"comment"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	Score             int        `json:"score"`
+	Comment           string     `json:"comment"`
 }
 
 func (s *Service) SubmitActivityWork(userID, activityID string, input ActivitySubmissionInput) (*cms.ActivitySubmission, error) {
@@ -49,26 +45,22 @@ func (s *Service) SubmitActivityWork(userID, activityID string, input ActivitySu
 		return nil, apperr.NotFound("赛事不存在或未开放作品提交")
 	}
 	now := time.Now().UTC()
-	if now.Before(activity.StartAt) || now.After(activity.EndAt) {
+	if now.Before(activity.StartAt) || !now.Before(activity.EndAt) {
 		return nil, apperr.BadRequest("当前不在赛事作品提交时间内")
 	}
 	publication := s.publications[strings.TrimSpace(input.PublicationID)]
-	if publication == nil && strings.TrimSpace(input.WorkID) != "" {
-		for _, candidate := range s.publications {
-			if candidate.WorkID != strings.TrimSpace(input.WorkID) || candidate.Status != "published" {
-				continue
-			}
-			if publication == nil || candidate.CreatedAt.After(publication.CreatedAt) {
-				publication = candidate
-			}
-		}
+	if strings.TrimSpace(input.PublicationID) == "" && strings.TrimSpace(input.WorkID) != "" {
+		publication = s.latestPublicationsLocked()[strings.TrimSpace(input.WorkID)]
 	}
-	if publication == nil || publication.Status != "published" || publication.AuthorID != userID {
+	if !s.publicationVisibleLocked(publication) || publication.AuthorID != userID {
 		return nil, apperr.BadRequest("只能提交本人已发布的原创作品")
 	}
 	work := s.works[publication.WorkID]
-	if work == nil || work.DeletedAt != nil {
+	if work == nil || work.DeletedAt != nil || work.OwnerID != userID {
 		return nil, apperr.NotFound("参赛作品不存在")
+	}
+	if strings.TrimSpace(input.WorkID) != "" && strings.TrimSpace(input.WorkID) != publication.WorkID {
+		return nil, apperr.BadRequest("作品与发布快照不一致")
 	}
 	var submission *cms.ActivitySubmission
 	for _, item := range s.activitySubmissions {
@@ -77,23 +69,26 @@ func (s *Service) SubmitActivityWork(userID, activityID string, input ActivitySu
 			break
 		}
 	}
+	next, changed, err := cms.PrepareSubmission(submission, input, publication.ID, publication.WorkID, publication.Title, publication.CoverURL, now)
+	if errors.Is(err, cms.ErrSubmissionConflict) {
+		return nil, apperr.Conflict(err.Error())
+	}
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if !changed {
+		result := copyValue(next)
+		return &result, nil
+	}
 	if submission == nil {
 		submission = &cms.ActivitySubmission{
 			ID: idgen.New("subm"), ActivityID: activityID, UserID: userID,
 			UserName: user.Nickname, CreatedAt: now,
 		}
-		s.activitySubmissions[submission.ID] = submission
 	}
-	submission.PublicationID = publication.ID
-	submission.WorkID = publication.WorkID
-	submission.Title = publication.Title
-	submission.CoverURL = publication.CoverURL
-	submission.Status = "pending"
-	submission.Note = truncateRunes(strings.TrimSpace(input.Note), 300)
-	submission.AverageScore = 0
-	submission.JudgeCount = 0
-	submission.Scores = nil
-	submission.UpdatedAt = now
+	next.ID, next.ActivityID, next.UserID, next.UserName, next.CreatedAt = submission.ID, activityID, userID, user.Nickname, submission.CreatedAt
+	*submission = next
+	s.activitySubmissions[submission.ID] = submission
 	s.addNotificationLocked(userID, "system", "参赛作品已提交", "《"+activity.Title+"》参赛作品已进入审核队列。", "/activities/"+activityID)
 	s.auditLocked(identity.Actor{UserID: userID, DisplayName: user.Nickname}, "activity.competition.submit",
 		"activity_submission", submission.ID, "提交赛事作品《"+publication.Title+"》")
@@ -124,7 +119,8 @@ func (s *Service) ActivityCompetition(activityID, viewerID string) (*ActivityCom
 	}
 	approved := make([]*cms.ActivitySubmission, 0)
 	for _, submission := range s.activitySubmissions {
-		if submission.ActivityID == activityID && submission.Status == "approved" && submission.JudgeCount > 0 {
+		publication := s.publications[submission.PublicationID]
+		if submission.ActivityID == activityID && submission.Status == "approved" && submission.JudgeCount > 0 && s.publicationVisibleLocked(publication) && publication.AuthorID == submission.UserID && publication.WorkID == submission.WorkID {
 			approved = append(approved, submission)
 		}
 	}
@@ -135,7 +131,10 @@ func (s *Service) ActivityCompetition(activityID, viewerID string) (*ActivityCom
 		if approved[i].JudgeCount != approved[j].JudgeCount {
 			return approved[i].JudgeCount > approved[j].JudgeCount
 		}
-		return approved[i].CreatedAt.Before(approved[j].CreatedAt)
+		if !approved[i].CreatedAt.Equal(approved[j].CreatedAt) {
+			return approved[i].CreatedAt.Before(approved[j].CreatedAt)
+		}
+		return approved[i].ID < approved[j].ID
 	})
 	for index, submission := range approved {
 		view.Leaderboard = append(view.Leaderboard, cms.ActivityLeaderboardEntry{
@@ -172,19 +171,34 @@ func (s *Service) ReviewActivitySubmission(actor identity.Actor, submissionID st
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "activities.review")
+	if err != nil {
+		return nil, err
+	}
+	note, err := identity.AdministrationReason(input.Note)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	submission := s.activitySubmissions[submissionID]
 	if submission == nil {
 		return nil, apperr.NotFound("参赛作品不存在")
 	}
+	if s.activities[submission.ActivityID] == nil {
+		return nil, apperr.Conflict("关联赛事不存在")
+	}
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, submission.UpdatedAt) {
+		return nil, apperr.Conflict("投稿记录已变化，请重新读取")
+	}
+	if status == "approved" && !s.activitySubmissionVisibleLocked(submission) {
+		return nil, apperr.Conflict("作品已不公开，无法通过赛事审核")
+	}
 	previous := submission.Status
 	submission.Status = status
-	if strings.TrimSpace(input.Note) != "" {
-		submission.Note = truncateRunes(strings.TrimSpace(input.Note), 300)
-	}
-	submission.UpdatedAt = time.Now().UTC()
+	submission.ReviewNote = note
+	submission.UpdatedAt = cms.NextSubmissionTime(submission.UpdatedAt, time.Now().UTC())
 	if previous != status {
 		title := "参赛作品已通过"
-		body := "《" + submission.Title + "》已进入赛事排行榜。"
+		body := "《" + submission.Title + "》已通过审核，完成评委评分后可进入公开排行榜。"
 		if status == "rejected" {
 			title = "参赛作品未通过"
 			body = "《" + submission.Title + "》未通过审核：" + firstNonEmpty(strings.TrimSpace(input.Note), "请调整后重新提交。")
@@ -195,7 +209,7 @@ func (s *Service) ReviewActivitySubmission(actor identity.Actor, submissionID st
 		s.addNotificationLocked(submission.UserID, "system", title, body, "/activities/"+submission.ActivityID)
 	}
 	s.auditChangeLocked(actor, "admin.activity.submission."+status, "activity_submission", submission.ID,
-		"审核参赛作品《"+submission.Title+"》", map[string]any{"status": previous}, map[string]any{"status": status})
+		"审核参赛作品《"+submission.Title+"》", map[string]any{"status": previous}, map[string]any{"status": status, "note": submission.ReviewNote})
 	s.markDirtyLocked()
 	result := copyValue(*submission)
 	return &result, nil
@@ -205,20 +219,31 @@ func (s *Service) ScoreActivitySubmission(actor identity.Actor, submissionID str
 	if input.Score < 0 || input.Score > 100 {
 		return nil, apperr.BadRequest("评审分数需在 0-100 之间")
 	}
-	judgeID := firstNonEmpty(actor.AdminID, actor.UserID)
-	if judgeID == "" {
-		return nil, apperr.Unauthorized("请使用管理员账号评分")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "activities.review")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	judgeID := actor.AdminID
+	if len([]rune(input.Comment)) > 500 {
+		return nil, apperr.BadRequest("评分说明最多 500 字")
+	}
 	submission := s.activitySubmissions[submissionID]
 	if submission == nil {
 		return nil, apperr.NotFound("参赛作品不存在")
 	}
-	now := time.Now().UTC()
+	if submission.Status != "approved" || s.activities[submission.ActivityID] == nil || !s.activitySubmissionVisibleLocked(submission) {
+		return nil, apperr.Conflict("仅已通过且公开的有效赛事作品可评分")
+	}
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, submission.UpdatedAt) {
+		return nil, apperr.Conflict("投稿或评分已更新，请核对后重试")
+	}
+	now := cms.NextSubmissionTime(submission.UpdatedAt, time.Now().UTC())
 	updated := false
 	for index := range submission.Scores {
 		if submission.Scores[index].JudgeID == judgeID {
+			submission.Scores[index].JudgeName = firstNonEmpty(actor.DisplayName, judgeID)
 			submission.Scores[index].Score = input.Score
 			submission.Scores[index].Comment = truncateRunes(strings.TrimSpace(input.Comment), 500)
 			submission.Scores[index].UpdatedAt = now
@@ -248,4 +273,9 @@ func (s *Service) ScoreActivitySubmission(actor identity.Actor, submissionID str
 	s.markDirtyLocked()
 	result := copyValue(*submission)
 	return &result, nil
+}
+
+func (s *Service) activitySubmissionVisibleLocked(submission *cms.ActivitySubmission) bool {
+	publication := s.publications[submission.PublicationID]
+	return s.publicationVisibleLocked(publication) && publication.AuthorID == submission.UserID && publication.WorkID == submission.WorkID
 }

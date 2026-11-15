@@ -191,8 +191,14 @@ func (s *Service) CancelAccountDeletion(userID string) (*identity.DeletionReques
 
 func (s *Service) deletionLoop() {
 	defer s.background.Done()
-	s.processDueDeletions()
-	s.processExpiredGuardianConsents()
+	run := func() {
+		_ = s.runBackgroundStateStep("account and guardian expiry", func() error {
+			s.processDueDeletions()
+			s.processExpiredGuardianConsents()
+			return nil
+		})
+	}
+	run()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -200,8 +206,7 @@ func (s *Service) deletionLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			s.processDueDeletions()
-			s.processExpiredGuardianConsents()
+			run()
 		}
 	}
 }
@@ -274,6 +279,7 @@ func (s *Service) processDueDeletions() {
 		for characterID, character := range s.characters {
 			if character.OwnerID == userID {
 				delete(s.characters, characterID)
+				delete(s.characterVersions, characterID)
 			}
 		}
 		for jobID, job := range s.jobsByID {
@@ -312,7 +318,9 @@ func (s *Service) processDueDeletions() {
 		}
 		for artifactID, artifact := range s.artifacts {
 			if artifact.OwnerID == userID {
-				_ = os.Remove(s.stateBodyPath("artifacts", artifactID, ".bin"))
+				if s.stateStore == nil {
+					_ = os.Remove(s.stateBodyPath("artifacts", artifactID, ".bin"))
+				}
 				delete(s.artifacts, artifactID)
 			}
 		}
@@ -324,7 +332,9 @@ func (s *Service) processDueDeletions() {
 		}
 		for assetID, asset := range s.assets {
 			if asset.OwnerID == userID {
-				_ = s.deleteStorageKey(asset.StorageKey)
+				if s.mediaStore == nil {
+					_ = s.deleteStorageKey(asset.StorageKey)
+				}
 				delete(s.assets, assetID)
 				delete(s.assetFavorites, assetID)
 			}

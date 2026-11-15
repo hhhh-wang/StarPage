@@ -57,6 +57,7 @@ export type BookDocument = {
 
 export type Character = {
   id: string;
+  sourceLibraryId?: string;
   name: string;
   category: string;
   role: string;
@@ -108,7 +109,7 @@ export const RATIO_SIZES: Record<PageRatio, { width: number; height: number; lab
   "1:1": { width: 1000, height: 1000, label: "方形 1:1" },
   "16:9": { width: 1280, height: 720, label: "横屏 16:9" },
   "9:16": { width: 720, height: 1280, label: "竖屏 9:16" },
-  "4:3": { width: 1200, height: 900, label: "绘本 4:3" },
+  "4:3": { width: 1200, height: 900, label: "星页 4:3" },
   "3:4": { width: 900, height: 1200, label: "竖版 3:4" },
 };
 

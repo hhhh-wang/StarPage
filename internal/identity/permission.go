@@ -16,8 +16,8 @@ var adminRolePermissions = map[string][]string{
 	"operator": {
 		"dashboard.view", "users.read", "users.write", "works.read", "works.preview", "reviews.read",
 		"works.write", "reports.read", "reports.write", "cms.read", "cms.write", "activities.read", "activities.write",
-		"activities.review", "ai.read", "ai.write", "jobs.read", "notifications.write", "audit.read",
-		"courses.read", "courses.write", "system.write",
+		"activities.review", "ai.read", "ai.write", "jobs.read", "jobs.write", "notifications.write", "audit.read",
+		"courses.read", "courses.write", "courses.export", "system.write",
 	},
 	"auditor": {
 		"dashboard.view", "users.read", "works.read", "reviews.read", "reports.read",
@@ -44,4 +44,24 @@ func HasAdminPermission(role, permission string) bool {
 
 func OrgRoleCanManage(role string) bool {
 	return role == "owner" || role == "org_admin" || role == "admin"
+}
+
+func OrgPermissions(role string) []string {
+	if !OrgRoleCanManage(role) && role != RoleTeacher {
+		return []string{}
+	}
+	permissions := []string{"dashboard.read", "members.read", "classes.read", "courses.read", "works.read", "quota.read", "quota.write", "assignments.write", "submissions.review"}
+	if OrgRoleCanManage(role) {
+		permissions = append(permissions, "members.write", "classes.write", "courses.write", "works.write", "settings.write", "audit.read", "learning.export")
+	}
+	return permissions
+}
+
+func HasOrgPermission(role, permission string) bool {
+	for _, allowed := range OrgPermissions(role) {
+		if permission == allowed {
+			return true
+		}
+	}
+	return permission == "" && len(OrgPermissions(role)) > 0
 }

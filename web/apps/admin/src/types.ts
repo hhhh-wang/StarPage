@@ -8,6 +8,8 @@ export type AdminProfile = {
   lastLoginAt?: string;
   lastLoginIp?: string;
   createdAt: string;
+  updatedAt: string;
+  sessionVersion?: number;
   permissions: string[];
   dataScope: string;
 };
@@ -28,7 +30,7 @@ export type TrendPoint = {
   date: string;
   users: number;
   works: number;
-  revenueCents: number;
+  revenueCents?: number;
   jobs: number;
 };
 
@@ -41,6 +43,8 @@ export type AnalyticsReport = {
     retainedD7: number;
     retentionD1: number;
     retentionD7: number;
+    d1Ready: boolean;
+    d7Ready: boolean;
   }>;
   funnel: {
     registered: number;
@@ -60,6 +64,7 @@ export type AnalyticsReport = {
     pointsCost: number;
     costMicros: number;
     averageMillis: number;
+    durationSamples: number;
   }>;
   totalCostMicros: number;
   revenueCents: number;
@@ -69,9 +74,14 @@ export type AnalyticsReport = {
   slowJobs: number;
   eventCount7d: number;
   activeUsers7d: number;
+  durationSamples: number;
 };
 
 export type Job = {
+  requestId?: string;
+  retryOf?: string;
+  retryRequestKey?: string;
+  costMicros?: number;
   id: string;
   ownerId: string;
   workId?: string;
@@ -93,6 +103,9 @@ export type Job = {
   startedAt?: string;
   completedAt?: string;
 };
+
+export type AdminJobList = { items: Job[]; total: number; page: number; pageSize: number };
+export type AdminJobEstimate = {cost:number;originalCost:number;balance:number;held:number;model:string;provider:string;canRun:boolean;sufficient:boolean;blockedReason?:string};
 
 export type AuditLog = {
   id: string;
@@ -117,14 +130,18 @@ export type Dashboard = {
   publishedWorks: number;
   jobs: number;
   failedJobs: number;
-  revenueCents: number;
-  orders: number;
+  succeededJobs: number;
+  queuedJobs: number;
+  runningJobs: number;
+  canceledJobs: number;
+  revenueCents?: number;
+  orders?: number;
   pendingReviews: number;
   openReports: number;
-  pointsSpent: number;
+  pointsSpent?: number;
   trend: TrendPoint[];
-  recentJobs: Job[];
-  recentAudits: AuditLog[];
+  recentJobs?: Array<Pick<Job, 'id' | 'capability' | 'status' | 'cost' | 'createdAt'>>;
+  recentAudits?: Array<Pick<AuditLog, 'id' | 'actorName' | 'actorType' | 'action' | 'resourceType' | 'summary' | 'createdAt'>>;
 };
 
 export type User = {
@@ -203,6 +220,7 @@ export type UserSession = {
 };
 
 export type Work = {
+  seriesId?: string;
   id: string;
   ownerId: string;
   ownerName: string;
@@ -224,6 +242,18 @@ export type Work = {
   updatedAt: string;
   publishedAt?: string;
   deletedAt?: string;
+};
+
+export type AdminPublication = {
+  id: string; workId: string; kind: string; title: string; summary: string; status: string;
+  authorId: string; authorName: string; coverUrl: string; revision: number;
+  createdAt: string; publishedAt?: string; pages: import('@starpage/document-schema').BookPage[];
+};
+export type AdminWorkDetail = {
+  work: Work; book?: import('@starpage/document-schema').Book; document?: import('@starpage/document-schema').BookDocument;
+  video?: { script: string; summary: string; shots: Array<{ id: string; narration: string; imageUrl: string; duration: number }> };
+  cardSet?: { cards: Array<{ id: string; name: string; imageUrl: string; backstory: string }> };
+  publication?: AdminPublication; publicPublicationId?: string; restorablePublicationId?: string;
 };
 
 export type ReviewItem = {
@@ -328,6 +358,7 @@ export type Invoice = {
 export type PrintOrder = {
   id: string;
   billingOrderId: string;
+  requestKey?: string;
   userId: string;
   workId: string;
   publicationId: string;
@@ -404,6 +435,8 @@ export type PricingRule = {
 };
 
 export type PricingVersion = {
+  modelPrices?: Record<string, { points: number; memberPoints: number }>;
+  resolutionPrices?: Record<string, { points: number; memberPoints: number }>;
   id: string;
   capability: string;
   version: number;
@@ -522,6 +555,9 @@ export type Article = {
   updatedAt: string;
 };
 
+export type ArticleInput = Pick<Article, 'title'> & Partial<Pick<Article, 'type' | 'slug' | 'summary' | 'content' | 'coverUrl' | 'tags' | 'status' | 'seoKeywords'>> & { scheduledAt?: string | null; expectedUpdatedAt?: string };
+export type ArticleReviewInput = { action: 'approve' | 'reject'; note: string; expectedUpdatedAt?: string };
+
 export type Activity = {
   id: string;
   title: string;
@@ -551,9 +587,14 @@ export type ActivitySignup = {
   phone: string;
   status: "pending" | "approved" | "rejected" | "waitlisted";
   note?: string;
+  reviewNote?: string;
   createdAt: string;
   updatedAt: string;
 };
+
+export type ActivitySignupReviewInput = { status: 'approved' | 'rejected' | 'waitlisted'; note: string; expectedUpdatedAt?: string };
+export type ActivitySubmissionReviewInput = { status: 'pending' | 'approved' | 'rejected'; note: string; expectedUpdatedAt?: string };
+export type ActivityScoreInput = { score: number; comment?: string; expectedUpdatedAt?: string };
 
 export type ActivityJudgeScore = {
   judgeId: string;
@@ -575,6 +616,7 @@ export type ActivitySubmission = {
   coverUrl: string;
   status: "pending" | "approved" | "rejected";
   note?: string;
+  reviewNote?: string;
   averageScore: number;
   judgeCount: number;
   scores?: ActivityJudgeScore[];
@@ -674,6 +716,8 @@ export type ExportJob = {
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
+  createdAdminId?: string;
+  requestKey?: string;
 };
 
 export type Organization = {
@@ -691,7 +735,12 @@ export type Organization = {
   planName?: string;
   planExpiresAt?: string;
   createdAt: string;
+  updatedAt: string;
 };
+
+export type SiteSettings = { siteName:string; supportEmail:string; supportPhone:string; icpNumber:string; agreementVersion:string; uploadMaxMb:number; pointsValidityDays:number; allowRegistration:boolean; maintenanceMode:boolean; maintenanceNotice:string; paymentMethods:string[]; paymentNotice:string; shareEnabled:boolean; shareChannels:string[]; shareMessageTemplate:string; updatedAt:string; updatedBy:string };
+export type NotificationTemplate = { id:string; name:string; title:string; body:string; link:string; kind:string; createdBy:string; createdAt:string; updatedAt:string; createdAdminId?:string; requestKey?:string };
+export type NotificationBroadcast = { id:string; title:string; body:string; link:string; audience:'all'|'active'|'members'|'selected'; userIds?:string[]; channels:string[]; status:'scheduled'|'sent'|'failed'|'canceled'; recipients:number; externalQueued:number; externalSkipped:number; delivery?:{pending:number;delivered:number;failed:number;skipped:number}; requestId?:string; createdBy:string; createdAdminId?:string; requestKey?:string; createdAt:string; updatedAt:string; scheduledAt?:string; sentAt?:string; error?:string };
 
 export type AdminCourse = {
   id: string;

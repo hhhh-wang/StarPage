@@ -1,0 +1,15 @@
+:root {
+  --font-ui: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  font-family: var(--font-ui);
+  font-variant-numeric: lining-nums tabular-nums;
+  text-rendering: auto;
+}
+
+body {
+  line-height: 1.5;
+}
+
+button, input, select, textarea, code, pre, kbd, samp {
+  font-family: inherit;
+  font-variant-numeric: inherit;
+}

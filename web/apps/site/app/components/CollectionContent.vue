@@ -1,0 +1,21 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import SiteIcon from "./SiteIcon.vue";
+import type { PublicationCard } from "~/types";
+const props = defineProps<{ title: string; description: string; coverUrl?: string; items: PublicationCard[]; tags?: string[]; kind: 'series' | 'topic'; returnTo: string }>();
+const search = ref('');
+const type = ref('all');
+const page = ref(1);
+const coverFailed = ref(false);
+const filtered = computed(() => props.items.map((work, index) => ({ work, index })).filter(({ work }) => `${work.title} ${work.summary} ${work.authorName}`.toLowerCase().includes(search.value.trim().toLowerCase()) && (type.value === 'all' || work.type === type.value)));
+const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / 12)));
+const visible = computed(() => filtered.value.slice((page.value - 1) * 12, page.value * 12));
+const first = computed(() => props.items[0]);
+const totalViews = computed(() => props.items.reduce((sum, item) => sum + item.viewCount, 0));
+function readPath(work: PublicationCard) { return { path: `/read/${encodeURIComponent(work.id)}`, query: { from: props.returnTo } }; }
+function label(kind: string) { return ({ book: '星页', card: '卡牌', video: '视频', audio: '音频', image: '图片' } as Record<string,string>)[kind] || '作品'; }
+watch([search, type], () => { page.value = 1; });
+watch(() => props.returnTo, () => { search.value = ''; type.value = 'all'; page.value = 1; coverFailed.value = false; });
+watch(pageCount, value => { page.value = Math.min(page.value, value); });
+</script>
+<template><div class="collection-refresh"><NuxtLink to="/square" class="collection-back"><SiteIcon name="arrow-left" :size="18" />返回作品广场</NuxtLink><header class="collection-hero"><div class="collection-cover"><img v-if="coverUrl && !coverFailed" v-media-src="coverUrl" alt="" @error="coverFailed = true" /><SiteIcon v-else name="book" :size="54" /></div><div><p class="public-eyebrow">{{ kind === 'series' ? 'STORY COLLECTION' : 'CURATED TOPIC' }}</p><h1>{{ title }}</h1><p class="collection-description">{{ description || '打开作品，按顺序发现更多故事。' }}</p><div class="collection-tags"><span v-for="tag in tags || []" :key="tag">{{ tag }}</span></div><p class="collection-count">{{ items.length }} 个公开作品 · {{ totalViews }} 次阅读</p><NuxtLink v-if="first" class="public-primary-cta" :to="readPath(first)">从第一篇开始 <SiteIcon name="arrow-right" :size="18" /></NuxtLink></div></header><section><div class="collection-heading"><div><h2>{{ kind === 'series' ? '按顺序阅读' : '专题作品' }}</h2><p>保留作者或编辑编排的顺序；编号表示作品在当前合集中的位置。</p></div><label>搜索合集<input v-model="search" type="search" maxlength="200" placeholder="作品标题、作者或内容" /></label><label>类型<select v-model="type"><option value="all">全部类型</option><option v-for="kind in ['book','video','image','card','audio']" :key="kind" :value="kind">{{ label(kind) }}</option></select></label></div><div v-if="visible.length" class="collection-list"><article v-for="entry in visible" :key="entry.work.id"><NuxtLink :to="readPath(entry.work)"><span class="collection-number">{{ entry.index + 1 }}</span><img v-if="entry.work.coverUrl" v-media-src="entry.work.coverUrl" alt="" loading="lazy" /><div><span class="collection-type">{{ label(entry.work.type) }}{{ entry.work.aigcLabel ? ' · AI 创作' : '' }}</span><h3>{{ entry.work.title }}</h3><p>{{ entry.work.summary }}</p><small>{{ entry.work.authorName }}{{ ['book','card'].includes(entry.work.type) ? ` · ${entry.work.pageCount} ${entry.work.type === 'card' ? '张' : '页'}` : '' }}</small></div><div class="collection-metrics"><span>{{ entry.work.likeCount }} 喜欢</span><span>{{ entry.work.viewCount }} 阅读</span></div><SiteIcon name="arrow-right" :size="20" /></NuxtLink></article></div><div v-else class="site-empty"><h3>{{ items.length ? '没有匹配的作品' : '作品正在准备中' }}</h3><p>{{ items.length ? '试试其他关键词或类型。' : '公开作品会显示在这里。' }}</p><button v-if="search || type !== 'all'" @click="search = ''; type = 'all'">清除筛选</button></div><nav v-if="pageCount > 1" class="collection-pagination" aria-label="合集分页"><button :disabled="page <= 1" @click="page--">上一页</button><span>{{ page }} / {{ pageCount }}</span><button :disabled="page >= pageCount" @click="page++">下一页</button></nav></section></div></template>

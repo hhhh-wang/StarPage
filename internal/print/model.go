@@ -65,15 +65,18 @@ type QuoteInput struct {
 }
 
 type CreateOrderInput struct {
-	WorkID    string `json:"workId"`
-	ProductID string `json:"productId"`
-	AddressID string `json:"addressId"`
-	Copies    int    `json:"copies"`
+	WorkID     string `json:"workId"`
+	ProductID  string `json:"productId"`
+	AddressID  string `json:"addressId"`
+	Copies     int    `json:"copies"`
+	RequestKey string `json:"requestKey,omitempty"`
+	RequestID  string `json:"-"`
 }
 
 type Order struct {
 	ID              string     `json:"id"`
 	BillingOrderID  string     `json:"billingOrderId"`
+	RequestKey      string     `json:"requestKey,omitempty"`
 	UserID          string     `json:"userId"`
 	WorkID          string     `json:"workId"`
 	PublicationID   string     `json:"publicationId"`

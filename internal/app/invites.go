@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -32,7 +33,18 @@ func (s *Service) ReviewInvite(actor identity.Actor, inviteID string, input Invi
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	invite := s.invites[inviteID]
+	actor, permissionErr := s.contentAdminActorLocked(actor, "users.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
+	reason, err := identity.AdministrationReason(reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	invite, err := legacyRecord(s.invites, inviteID, func(value *billing.Invite) string { return value.ID })
+	if err != nil {
+		return nil, err
+	}
 	if invite == nil {
 		return nil, apperr.NotFound("邀请记录不存在")
 	}
@@ -48,6 +60,17 @@ func (s *Service) ReviewInvite(actor identity.Actor, inviteID string, input Invi
 		reward := int64(50)
 		if invite.Reward > 0 {
 			reward = invite.Reward
+		}
+		if invite.InviteeID == invite.InviterID {
+			return nil, apperr.Conflict("邀请人与受邀人不能相同")
+		}
+		for _, id := range []string{invite.InviterID, invite.InviteeID} {
+			if _, err := s.currentUserLocked(id); err != nil {
+				return nil, err
+			}
+			if account := s.accounts[id]; account != nil && (account.Balance > math.MaxInt64-reward || account.LifetimeEarned > math.MaxInt64-reward) {
+				return nil, apperr.Conflict("奖励超出账户数值范围")
+			}
 		}
 		inviterAccount := s.accountLocked(invite.InviterID)
 		inviterAccount.Balance += reward
@@ -83,6 +106,7 @@ func (s *Service) ReviewInvite(actor identity.Actor, inviteID string, input Invi
 	invite.ReviewedBy = actor.DisplayName
 	invite.ReviewedAt = &now
 	s.auditLocked(actor, "admin.invite."+action, "invite", invite.ID, "邀请审核："+firstNonEmpty(reason, action))
+	s.markDirtyLocked()
 	result := copyValue(*invite)
 	return &result, nil
 }

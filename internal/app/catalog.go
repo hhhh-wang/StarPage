@@ -12,44 +12,9 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-type VoiceOption struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Description      string `json:"description"`
-	Gender           string `json:"gender"`
-	Age              string `json:"age"`
-	Style            string `json:"style"`
-	PreviewText      string `json:"previewText"`
-	CopyrightFileURL string `json:"copyrightFileUrl"`
-	ProviderVoiceID  string `json:"providerVoiceId"`
-	Premium          bool   `json:"premium"`
-	Enabled          bool   `json:"enabled"`
-}
-
-type MusicOption struct {
-	ID               string   `json:"id"`
-	Title            string   `json:"title"`
-	Mood             string   `json:"mood"`
-	Duration         int      `json:"durationSeconds"`
-	Tags             []string `json:"tags"`
-	Copyright        string   `json:"copyrightStatus"`
-	CopyrightFileURL string   `json:"copyrightFileUrl"`
-	ProviderTrackID  string   `json:"providerTrackId"`
-	PreviewURL       string   `json:"previewUrl,omitempty"`
-	Premium          bool     `json:"premium"`
-	Enabled          bool     `json:"enabled"`
-}
-
-type StyleOption struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Category   string   `json:"category"`
-	Prompt     string   `json:"prompt"`
-	PreviewURL string   `json:"previewUrl"`
-	Tags       []string `json:"tags"`
-	Version    int      `json:"version"`
-	Enabled    bool     `json:"enabled"`
-}
+type VoiceOption = ai.VoiceOption
+type MusicOption = ai.MusicOption
+type StyleOption = ai.StyleOption
 
 type CharacterMotionCatalog struct {
 	Actions     []string `json:"actions"`
@@ -126,20 +91,7 @@ func (s *Service) Presets(ownerID string) []ai.Preset {
 			result = append(result, copyValue(*preset))
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		leftRecent := result[i].LastUsedAt != nil
-		rightRecent := result[j].LastUsedAt != nil
-		if leftRecent != rightRecent {
-			return leftRecent
-		}
-		if leftRecent && rightRecent && !result[i].LastUsedAt.Equal(*result[j].LastUsedAt) {
-			return result[i].LastUsedAt.After(*result[j].LastUsedAt)
-		}
-		if result[i].Official != result[j].Official {
-			return result[i].Official
-		}
-		return result[i].CreatedAt.After(result[j].CreatedAt)
-	})
+	ai.SortPresets(result, true)
 	return result
 }
 
@@ -148,11 +100,15 @@ func (s *Service) CreatePreset(ownerID, name, prompt string) (*ai.Preset, error)
 }
 
 func (s *Service) CreatePresetForTool(ownerID, name, prompt, toolKey string) (*ai.Preset, error) {
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(prompt) == "" {
-		return nil, apperr.BadRequest("预设名称和提示词不能为空")
+	name, prompt = strings.TrimSpace(name), strings.TrimSpace(prompt)
+	if name == "" || len([]rune(name)) > 40 || prompt == "" || len([]rune(prompt)) > 2000 {
+		return nil, apperr.BadRequest("预设名称需为 1-40 个字符，提示词需为 1-2000 个字符")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if user := s.users[ownerID]; user == nil || user.Status != identity.StatusActive || user.DeletedAt != nil {
+		return nil, apperr.Unauthorized("用户不可用")
+	}
 	toolKey = strings.TrimSpace(toolKey)
 	if toolKey != "" {
 		tool, ok := s.tools[toolKey]
@@ -170,6 +126,7 @@ func (s *Service) CreatePresetForTool(ownerID, name, prompt, toolKey string) (*a
 		CreatedAt:   time.Now().UTC(),
 	}
 	s.presets[preset.ID] = preset
+	s.markDirtyLocked()
 	result := copyValue(*preset)
 	return &result, nil
 }
@@ -179,6 +136,9 @@ func (s *Service) CreatePresetForTool(ownerID, name, prompt, toolKey string) (*a
 func (s *Service) MarkPresetUsed(ownerID, presetID string) (*ai.Preset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if user := s.users[ownerID]; user == nil || user.Status != identity.StatusActive || user.DeletedAt != nil {
+		return nil, apperr.Unauthorized("用户不可用")
+	}
 	preset := s.presets[presetID]
 	if preset == nil {
 		return nil, apperr.NotFound("预设不存在")
@@ -188,6 +148,7 @@ func (s *Service) MarkPresetUsed(ownerID, presetID string) (*ai.Preset, error) {
 	}
 	now := time.Now().UTC()
 	preset.LastUsedAt = &now
+	s.markDirtyLocked()
 	result := copyValue(*preset)
 	return &result, nil
 }
@@ -201,7 +162,7 @@ func (s *Service) AdminOfficialPresets() []ai.Preset {
 			result = append(result, copyValue(*preset))
 		}
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
+	ai.SortPresets(result, false)
 	return result
 }
 
@@ -217,6 +178,10 @@ func (s *Service) UpsertOfficialPreset(actor identity.Actor, presetID string, in
 	toolKey := strings.TrimSpace(input.ToolKey)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
+	if permissionErr != nil {
+		return nil, permissionErr
+	}
 	if toolKey != "" {
 		if tool, ok := s.tools[toolKey]; !ok || !tool.Enabled {
 			return nil, apperr.BadRequest("关联工具不存在或已停用")
@@ -258,6 +223,10 @@ func (s *Service) UpsertOfficialPreset(actor identity.Actor, presetID string, in
 func (s *Service) DeleteOfficialPreset(actor identity.Actor, presetID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
+	if permissionErr != nil {
+		return permissionErr
+	}
 	preset := s.presets[presetID]
 	if preset == nil || !preset.Official {
 		return apperr.NotFound("官方模板不存在")
@@ -313,7 +282,7 @@ func (s *Service) Styles() []StyleOption {
 func (s *Service) seedCreativeCatalog() {
 	if len(s.voices) == 0 {
 		for _, voice := range []VoiceOption{
-			{ID: "star-gentle", Name: "星野 · 温柔女声", Description: "适合睡前故事和低龄绘本。", Gender: "女", Age: "青年", Style: "温柔、慢速", PreviewText: "月亮升起来的时候，云朵邮局才真正开始营业。"},
+			{ID: "star-gentle", Name: "星野 · 温柔女声", Description: "适合睡前故事和低龄儿童阅读。", Gender: "女", Age: "青年", Style: "温柔、慢速", PreviewText: "月亮升起来的时候，云朵邮局才真正开始营业。"},
 			{ID: "storyteller", Name: "阿川 · 故事叔叔", Description: "富有角色感，适合冒险与童话。", Gender: "男", Age: "中年", Style: "温暖、叙事感", PreviewText: "在很远很远的山里，住着一只会修云朵的小狐狸。"},
 			{ID: "childlike", Name: "小铃铛 · 童声", Description: "清亮自然，适合儿童视角。", Gender: "女", Age: "儿童", Style: "天真、轻快", PreviewText: "我把一颗星星种在花盆里，它会发芽吗？"},
 			{ID: "calm", Name: "闻溪 · 沉静女声", Description: "克制、克制，适合散文与成长故事。", Gender: "女", Age: "青年", Style: "沉静、克制", PreviewText: "有些话没有说出口，却一直在心里发光。"},
@@ -337,9 +306,9 @@ func (s *Service) seedCreativeCatalog() {
 	}
 	if len(s.styles) == 0 {
 		for _, style := range []StyleOption{
-			{Name: "柔光水彩", Category: "绘本", Prompt: "柔光水彩、纸纤维纹理、低饱和暖色、诗意的儿童绘本插画", Tags: []string{"治愈", "水彩"}},
-			{Name: "东方剪纸", Category: "绘本", Prompt: "东方剪纸、层叠纸张、留白构图、朱红与靛蓝", Tags: []string{"东方", "拼贴"}},
-			{Name: "电影感插画", Category: "专业", Prompt: "电影感构图、体积光、细腻材质、儿童绘本跨页", Tags: []string{"光影", "叙事"}},
+			{Name: "柔光水彩", Category: "星页", Prompt: "柔光水彩、纸纤维纹理、低饱和暖色、诗意的儿童故事插画", Tags: []string{"治愈", "水彩"}},
+			{Name: "东方剪纸", Category: "星页", Prompt: "东方剪纸、层叠纸张、留白构图、朱红与靛蓝", Tags: []string{"东方", "拼贴"}},
+			{Name: "电影感插画", Category: "专业", Prompt: "电影感构图、体积光、细腻材质、儿童故事跨页", Tags: []string{"光影", "叙事"}},
 			{Name: "蜡笔童话", Category: "儿童", Prompt: "蜡笔质感、柔软边缘、明亮配色、充满童趣", Tags: []string{"童趣", "蜡笔"}},
 			{Name: "数字拼贴", Category: "现代", Prompt: "现代数字拼贴、几何色块、纸张肌理、编辑设计感", Tags: []string{"现代", "拼贴"}},
 		} {
@@ -352,7 +321,7 @@ func (s *Service) seedCreativeCatalog() {
 	}
 }
 
-func (s *Service) AdminCreativeCatalog() map[string]any {
+func (s *Service) AdminCreativeCatalog() *ai.CreativeCatalog {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	voices := make([]VoiceOption, 0, len(s.voices))
@@ -367,10 +336,9 @@ func (s *Service) AdminCreativeCatalog() map[string]any {
 	for _, style := range s.styles {
 		styles = append(styles, copyValue(style))
 	}
-	sort.SliceStable(voices, func(i, j int) bool { return voices[i].ID < voices[j].ID })
-	sort.SliceStable(music, func(i, j int) bool { return music[i].ID < music[j].ID })
-	sort.SliceStable(styles, func(i, j int) bool { return styles[i].Name < styles[j].Name })
-	return map[string]any{"voices": voices, "music": music, "styles": styles}
+	result := &ai.CreativeCatalog{Voices: voices, Music: music, Styles: styles}
+	ai.SortCreativeCatalog(result)
+	return result
 }
 
 type VoiceUpdateInput struct {
@@ -386,6 +354,15 @@ type VoiceUpdateInput struct {
 func (s *Service) UpdateVoice(actor identity.Actor, voiceID string, input VoiceUpdateInput) (*VoiceOption, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "ai.write")
+	if err != nil {
+		return nil, err
+	}
+	for _, err := range []error{catalogText(input.Name, 40, true), catalogText(input.Description, 200, false), catalogText(input.Style, 40, false), catalogText(input.ProviderVoiceID, 80, false), catalogURL(input.CopyrightFileURL)} {
+		if err != nil {
+			return nil, err
+		}
+	}
 	voice, ok := s.voices[voiceID]
 	if !ok {
 		return nil, apperr.NotFound("音色不存在")
@@ -433,6 +410,15 @@ type MusicUpdateInput struct {
 func (s *Service) UpdateMusic(actor identity.Actor, musicID string, input MusicUpdateInput) (*MusicOption, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "ai.write")
+	if err != nil {
+		return nil, err
+	}
+	for _, err := range []error{catalogText(input.Title, 60, true), catalogText(input.Mood, 40, false), catalogText(input.Copyright, 80, false), catalogText(input.ProviderTrackID, 80, false), catalogURL(input.CopyrightFileURL)} {
+		if err != nil {
+			return nil, err
+		}
+	}
 	track, ok := s.music[musicID]
 	if !ok {
 		return nil, apperr.NotFound("音乐不存在")
@@ -477,6 +463,15 @@ type StyleUpdateInput struct {
 func (s *Service) UpdateStyle(actor identity.Actor, styleID string, input StyleUpdateInput) (*StyleOption, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.contentAdminActorLocked(actor, "ai.write")
+	if err != nil {
+		return nil, err
+	}
+	for _, err := range []error{catalogText(input.Name, 40, true), catalogText(input.Prompt, 500, true)} {
+		if err != nil {
+			return nil, err
+		}
+	}
 	style, ok := s.styles[styleID]
 	if !ok {
 		return nil, apperr.NotFound("风格不存在")

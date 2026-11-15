@@ -1,5 +1,6 @@
 export type PublicationCard = {
   id: string;
+  type: string;
   workId: string;
   title: string;
   summary: string;
@@ -18,6 +19,12 @@ export type PublicationCard = {
   publishedAt: string;
   liked?: boolean;
   favorited?: boolean;
+};
+
+export type PublicationList = {
+  items: PublicationCard[]; total: number; page: number; pageSize: number;
+  topics: Array<{ name: string; count: number }>;
+  series: Array<{ id: string; title: string; description: string; coverUrl: string; workCount: number }>;
 };
 
 export type CanvasObject = {
@@ -77,13 +84,17 @@ export type PublicationDetail = {
   series?: { id: string; title: string; description: string; coverUrl: string };
   liked: boolean;
   favorited: boolean;
-  comments: Array<{ id: string; userName: string; content: string; createdAt: string; userAvatar?: string }>;
+  comments: Array<{ id: string; userId?: string; userName: string; content: string; createdAt: string; userAvatar?: string; status?: string }>;
   authorWorks: number;
   authorOrganization?: { name: string; brandColor: string };
 };
 
 export type NotaryVerification = {
   valid: boolean;
+  statusValid: boolean;
+  snapshotAvailable: boolean;
+  metadataMatches: boolean;
+  publicationReadable: boolean;
   contentHashMatches: boolean;
   signatureValid: boolean;
   message: string;
@@ -114,6 +125,7 @@ export type Article = {
   coverUrl: string;
   tags: string[];
   publishedAt: string;
+  authorName?: string;
 };
 
 export type Notice = {
@@ -153,6 +165,7 @@ export type ActivitySignup = {
   phone: string;
   status: "pending" | "approved" | "rejected" | "waitlisted";
   note?: string;
+  reviewNote?: string;
   createdAt: string;
 };
 
@@ -174,6 +187,7 @@ export type ActivitySubmission = {
   coverUrl: string;
   status: "pending" | "approved" | "rejected";
   note?: string;
+  reviewNote?: string;
   averageScore: number;
   judgeCount: number;
   scores?: ActivityJudgeScore[];
@@ -210,6 +224,12 @@ export type Subscription = {
   pendingPlanId?: string;
   pendingPlanName?: string;
   pendingStartsAt?: string;
+};
+
+export type MembershipOrder = {
+  id: string; userId: string; kind: string; productId: string; productName: string;
+  amountCents: number; originalAmountCents?: number; discountCents?: number; couponCode?: string;
+  idempotencyKey?: string; status: string; paymentMethod: string; createdAt: string;
 };
 
 export type Plan = {

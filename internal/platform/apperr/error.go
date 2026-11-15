@@ -7,10 +7,19 @@ type Error struct {
 	Status  int
 	Code    int
 	Message string
+	Cause   error `json:"-"`
 }
 
 func (e *Error) Error() string {
 	return e.Message
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+func WithCause(value *Error, cause error) *Error {
+	copy := *value
+	copy.Cause = cause
+	return &copy
 }
 
 func New(status int, code int, message string) *Error {
@@ -51,6 +60,10 @@ func InsufficientPoints(message string) *Error {
 
 func ServiceUnavailable(message string) *Error {
 	return New(503, 1503, message)
+}
+
+func CommitUnconfirmed() *Error {
+	return New(http.StatusServiceUnavailable, 1504, "操作结果暂未确认，请先刷新查询当前状态，避免重复提交")
 }
 
 func Internal(message string) *Error {

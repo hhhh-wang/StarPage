@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -57,6 +58,12 @@ func (s *Service) CreateVideoProject(userID string, input video.CreateProjectInp
 }
 
 func (s *Service) GetVideoProject(userID, workID string) (*video.Project, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.GetVideoProjectContext(ctx, userID, workID)
+}
+
+func (s *Service) cachedVideoProject(userID, workID string) (*video.Project, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	project, appErr := s.videoProjectLocked(userID, workID)
@@ -78,10 +85,15 @@ func (s *Service) PatchVideoProject(userID, workID string, input video.PatchProj
 	if work == nil {
 		return nil, apperr.NotFound("视频作品不存在")
 	}
+	if err := video.ValidatePatch(input); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
+		return nil, err
+	}
+	nextProject, nextWork := copyValue(*project), copyValue(*work)
+	project, work = &nextProject, &nextWork
 	if input.Step != nil {
-		if *input.Step < video.StepStory || *input.Step > video.StepPreview {
-			return nil, apperr.BadRequest("视频创作步骤必须在 1-4 之间")
-		}
 		project.Step = *input.Step
 	}
 	if input.Theme != nil {
@@ -136,9 +148,6 @@ func (s *Service) PatchVideoProject(userID, workID string, input video.PatchProj
 		work.CoverURL = project.CoverURL
 	}
 	if input.AgreementAccepted != nil {
-		if !*input.AgreementAccepted {
-			return nil, apperr.BadRequest("视频服务协议必须同意后才能继续")
-		}
 		now := time.Now().UTC()
 		project.AgreementVersion = strings.TrimSpace(valueOr(input.AgreementVersion, identity.AgreementVersion))
 		project.AgreementAcceptedAt = &now
@@ -156,14 +165,15 @@ func (s *Service) PatchVideoProject(userID, workID string, input video.PatchProj
 	now := time.Now().UTC()
 	project.UpdatedAt = now
 	work.UpdatedAt = now
-	if len(project.Shots) > 0 {
-		work.PageCount = len(project.Shots)
-	}
+	work.PageCount = len(project.Shots)
+	s.videos[workID] = project
+	s.works[workID] = work
+	s.markDirtyLocked()
 	result := copyValue(*project)
 	return &result, nil
 }
 
-func (s *Service) GenerateVideoScript(userID, workID string) (*ai.Job, error) {
+func (s *Service) GenerateVideoScript(userID, workID string, requestIDs ...string) (*ai.Job, error) {
 	s.mu.RLock()
 	project, appErr := s.videoProjectLocked(userID, workID)
 	if appErr != nil {
@@ -183,6 +193,7 @@ func (s *Service) GenerateVideoScript(userID, workID string) (*ai.Job, error) {
 	}
 	s.mu.RUnlock()
 	return s.CreateJob(userID, ai.CreateJobInput{
+		RequestID:  firstRequestID(requestIDs),
 		WorkID:     workID,
 		Capability: ai.CapVideo,
 		Prompt:     theme,
@@ -190,7 +201,7 @@ func (s *Service) GenerateVideoScript(userID, workID string) (*ai.Job, error) {
 	})
 }
 
-func (s *Service) GenerateVideoStoryboard(userID, workID string) (*ai.Job, error) {
+func (s *Service) GenerateVideoStoryboard(userID, workID string, requestIDs ...string) (*ai.Job, error) {
 	s.mu.RLock()
 	project, appErr := s.videoProjectLocked(userID, workID)
 	if appErr != nil {
@@ -213,6 +224,7 @@ func (s *Service) GenerateVideoStoryboard(userID, workID string) (*ai.Job, error
 	}
 	s.mu.RUnlock()
 	return s.CreateJob(userID, ai.CreateJobInput{
+		RequestID:  firstRequestID(requestIDs),
 		WorkID:     workID,
 		Capability: ai.CapVideo,
 		Prompt:     prompt,
@@ -220,7 +232,7 @@ func (s *Service) GenerateVideoStoryboard(userID, workID string) (*ai.Job, error
 	})
 }
 
-func (s *Service) GenerateVideoShot(userID, workID, shotID string) (*ai.Job, error) {
+func (s *Service) GenerateVideoShot(userID, workID, shotID string, requestIDs ...string) (*ai.Job, error) {
 	s.mu.RLock()
 	project, appErr := s.videoProjectLocked(userID, workID)
 	if appErr != nil {
@@ -251,6 +263,7 @@ func (s *Service) GenerateVideoShot(userID, workID, shotID string) (*ai.Job, err
 	}
 	s.mu.RUnlock()
 	return s.CreateJob(userID, ai.CreateJobInput{
+		RequestID:  firstRequestID(requestIDs),
 		WorkID:     workID,
 		Capability: ai.CapVideo,
 		Prompt:     prompt,
@@ -258,7 +271,7 @@ func (s *Service) GenerateVideoShot(userID, workID, shotID string) (*ai.Job, err
 	})
 }
 
-func (s *Service) CreateVideoCoverJob(userID, workID, prompt string) (*ai.Job, error) {
+func (s *Service) CreateVideoCoverJob(userID, workID, prompt string, requestIDs ...string) (*ai.Job, error) {
 	s.mu.RLock()
 	project, appErr := s.videoProjectLocked(userID, workID)
 	if appErr != nil {
@@ -279,6 +292,7 @@ func (s *Service) CreateVideoCoverJob(userID, workID, prompt string) (*ai.Job, e
 	}
 	s.mu.RUnlock()
 	return s.CreateJob(userID, ai.CreateJobInput{
+		RequestID:  firstRequestID(requestIDs),
 		WorkID:     workID,
 		Capability: ai.CapVideo,
 		Prompt:     prompt,
@@ -299,7 +313,7 @@ func (s *Service) VideoExportTicket(userID, workID string) (*video.ExportTicket,
 	readyShots := make([]video.ExportShot, 0, len(project.Shots))
 	for _, shot := range project.Shots {
 		if strings.TrimSpace(shot.ImageURL) == "" {
-			continue
+			return nil, apperr.BadRequest("仍有镜头缺少画面，请补齐后再导出，避免遗漏内容")
 		}
 		readyShots = append(readyShots, video.ExportShot{
 			ID:                 shot.ID,
@@ -497,10 +511,10 @@ func valueOr(value *string, fallback string) string {
 	return *value
 }
 
-func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model string, parameters map[string]any) (map[string]any, error) {
+func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
 	work := s.works[workID]
 	if work == nil || work.Type != content.WorkTypeVideo {
-		return s.generateStandaloneVideoImages(prompt, provider, model, parameters)
+		return s.generateStandaloneVideoImages(ownerID, prompt, parameters, prepared)
 	}
 	project := s.videos[workID]
 	if project == nil {
@@ -520,7 +534,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 			Language: "zh-CN",
 		}
 		generated := storyResult{}
-		if gateway, gatewayErr := s.callAIGateway(ai.CapVideo, prompt, provider, model, workID, parameters); gatewayErr == nil {
+		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 			generated.Story = gateway.Story
 			generated.Synopsis = gateway.Synopsis
 			generated.Moral = gateway.Moral
@@ -556,7 +570,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 		}
 		gatewayShots := []content.Shot{}
 		gatewayImages := []string{}
-		if gateway, gatewayErr := s.callAIGateway(ai.CapVideo, prompt, provider, model, workID, parameters); gatewayErr == nil {
+		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 			gatewayShots = gateway.Shots
 			gatewayImages = gatewayImageURLs(gateway.Images)
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
@@ -578,7 +592,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 				imageURL = gatewayImages[index]
 			}
 			if imageURL == "" {
-				imageURL = s.createArtwork(visual, project.Style, project.Ratio)
+				imageURL = s.createArtwork(visual, project.Style, project.Ratio, ownerID)
 			}
 			title := fmt.Sprintf("镜头 %02d · %s", index+1, actTitle(index, len(paragraphs)))
 			if outline.Title != "" {
@@ -631,7 +645,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 		ratio := normalizeVideoRatio(firstNonEmpty(stringParameter(parameters, "ratio", ""), project.Ratio))
 		imagePrompt := firstNonEmpty(prompt, target.Prompt, target.Visual, target.Narration)
 		imageURL := ""
-		if gateway, gatewayErr := s.callAIGateway(ai.CapVideo, imagePrompt, provider, model, workID, parameters); gatewayErr == nil {
+		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 			if images := gatewayImageURLs(gateway.Images); len(images) > 0 {
 				imageURL = images[0]
 			} else if images := gatewayImageURLs([]string{gateway.ImageURL}); len(images) > 0 {
@@ -641,7 +655,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 			s.logger.Warn("AI gateway video shot failed; using local generator", "error", gatewayErr)
 		}
 		if imageURL == "" {
-			imageURL = s.createArtwork(imagePrompt, style, ratio)
+			imageURL = s.createArtwork(imagePrompt, style, ratio, ownerID)
 		}
 		target.ImageURL = imageURL
 		target.Status = video.ShotReady
@@ -657,7 +671,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 	case "cover":
 		coverPrompt := firstNonEmpty(prompt, project.CoverTitle, work.Title)
 		imageURL := ""
-		if gateway, gatewayErr := s.callAIGateway(ai.CapVideo, coverPrompt, provider, model, workID, parameters); gatewayErr == nil {
+		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 			if images := gatewayImageURLs(gateway.Images); len(images) > 0 {
 				imageURL = images[0]
 			} else if images := gatewayImageURLs([]string{gateway.ImageURL}); len(images) > 0 {
@@ -667,7 +681,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 			s.logger.Warn("AI gateway video cover failed; using local generator", "error", gatewayErr)
 		}
 		if imageURL == "" {
-			imageURL = s.createArtwork(coverPrompt, project.Style, project.Ratio)
+			imageURL = s.createArtwork(coverPrompt, project.Style, project.Ratio, ownerID)
 		}
 		project.CoverURL = imageURL
 		project.CoverTitle = firstNonEmpty(project.CoverTitle, work.Title)
@@ -681,17 +695,17 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt, provider, model s
 			"workType": "video",
 		}, nil
 	default:
-		return s.generateStandaloneVideoImages(prompt, provider, model, parameters)
+		return s.generateStandaloneVideoImages(ownerID, prompt, parameters, prepared)
 	}
 }
 
-func (s *Service) generateStandaloneVideoImages(prompt, provider, model string, parameters map[string]any) (map[string]any, error) {
+func (s *Service) generateStandaloneVideoImages(ownerID, prompt string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
 	count := intParameter(parameters, "count", 1)
 	count = clampInt(count, 1, 4)
 	ratio := normalizeVideoRatio(stringParameter(parameters, "ratio", content.RatioLandscape))
 	style := stringParameter(parameters, "style", "治愈手绘")
 	images := []string{}
-	if gateway, gatewayErr := s.callAIGateway(ai.CapVideo, prompt, provider, model, "", parameters); gatewayErr == nil {
+	if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
 		images = gatewayImageURLs(gateway.Images)
 		if len(images) == 0 && gateway.ImageURL != "" {
 			images = gatewayImageURLs([]string{gateway.ImageURL})
@@ -709,7 +723,7 @@ func (s *Service) generateStandaloneVideoImages(prompt, provider, model string, 
 			if index > 0 {
 				imagePrompt = fmt.Sprintf("%s，镜头方案 %d", prompt, index+1)
 			}
-			images = append(images, s.createArtwork(imagePrompt, style, ratio))
+			images = append(images, s.createArtwork(imagePrompt, style, ratio, ownerID))
 		}
 	}
 	return map[string]any{

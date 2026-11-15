@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/admin"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
+	"github.com/hhhh-wang/starpage/internal/media"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
@@ -35,6 +38,11 @@ type PublishResult struct {
 }
 
 func (s *Service) GetDocument(userID, workID string) (*editor.Document, error) {
+	if s.documentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.documentStore.LoadDocument(ctx, userID, workID)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
@@ -49,6 +57,9 @@ func (s *Service) GetDocument(userID, workID string) (*editor.Document, error) {
 }
 
 func (s *Service) SaveDocument(userID, workID string, input editor.Document) (*editor.SaveResult, error) {
+	if s.documentStore != nil {
+		return s.saveCommittedDocument(userID, workID, input)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -59,51 +70,20 @@ func (s *Service) SaveDocument(userID, workID string, input editor.Document) (*e
 	if current == nil {
 		return nil, apperr.NotFound("编辑器文档不存在")
 	}
-	if input.Revision != current.Revision {
-		return nil, apperr.Conflict(fmt.Sprintf("文档已在其他窗口更新为版本 %d，请刷新后合并", current.Revision))
-	}
-	if len(input.Pages) == 0 {
-		return nil, apperr.BadRequest("绘本至少需要一页")
-	}
-	if limit := s.pageLimitLocked(userID); len(input.Pages) > limit {
-		return nil, apperr.BadRequest(fmt.Sprintf("当前会员权益最多支持 %d 页，升级后可继续增加页面", limit))
-	}
 	now := time.Now().UTC()
-	document := copyValue(input)
-	document.SchemaVersion = editor.DocumentSchemaVersion
-	document.WorkID = workID
-	document.Revision = current.Revision + 1
-	document.UpdatedAt = now
-	if strings.TrimSpace(document.Meta.Title) == "" {
-		document.Meta.Title = work.Title
-	}
-	document.Meta.Ratio = normalizeRatio(document.Meta.Ratio)
-	for index := range document.Pages {
-		page := &document.Pages[index]
-		if page.ID == "" {
-			page.ID = idgen.New("pg")
+	document, err := editor.PrepareSave(*current, input, editor.SavePolicy{
+		PageLimit: s.pageLimitLocked(userID), FallbackTitle: work.Title, Now: now, NewID: idgen.New,
+	})
+	if err != nil {
+		var conflict *editor.RevisionConflictError
+		if errors.As(err, &conflict) {
+			return nil, apperr.Conflict(conflict.Error())
 		}
-		page.Index = index
-		page.Ratio = normalizeRatio(page.Ratio)
-		if page.Kind == "" {
-			if index == 0 {
-				page.Kind = "cover"
-			} else {
-				page.Kind = "page"
-			}
+		var validation *editor.ValidationError
+		if errors.As(err, &validation) {
+			return nil, apperr.BadRequest(validation.Error())
 		}
-		if page.BackgroundColor == "" {
-			page.BackgroundColor = "#FFF8EE"
-		}
-		for objectIndex := range page.Objects {
-			object := &page.Objects[objectIndex]
-			if object.ID == "" {
-				object.ID = idgen.New("obj")
-			}
-			if object.Props == nil {
-				object.Props = map[string]any{}
-			}
-		}
+		return nil, apperr.Internal("文档无法保存")
 	}
 	s.documents[workID] = &document
 	work.Title = document.Meta.Title
@@ -115,6 +95,22 @@ func (s *Service) SaveDocument(userID, workID string, input editor.Document) (*e
 }
 
 func (s *Service) ListVersions(userID, workID string) ([]editor.RevisionSummary, error) {
+	if s.documentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		revisions, err := s.documentStore.LoadRevisions(ctx, userID, workID)
+		if err != nil {
+			return nil, err
+		}
+		result := []editor.RevisionSummary{}
+		for _, revision := range revisions {
+			result = append(result, editor.RevisionSummary{ID: revision.ID, Revision: revision.Revision, Label: revision.Label, Automatic: revision.Automatic, CreatedAt: revision.CreatedAt})
+			if len(result) >= 40 {
+				break
+			}
+		}
+		return result, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
@@ -122,7 +118,7 @@ func (s *Service) ListVersions(userID, workID string) ([]editor.RevisionSummary,
 	}
 	revisions := s.revisions[workID]
 	result := make([]editor.RevisionSummary, 0, len(revisions))
-	for i := len(revisions) - 1; i >= 0; i-- {
+	for i := len(revisions) - 1; i >= 0 && len(result) < 40; i-- {
 		revision := revisions[i]
 		result = append(result, editor.RevisionSummary{
 			ID:        revision.ID,
@@ -155,6 +151,21 @@ func (s *Service) CreateVersion(userID, workID string, input CreateVersionInput)
 }
 
 func (s *Service) GetVersion(userID, workID, revisionID string) (*editor.Revision, error) {
+	if s.documentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		revisions, err := s.documentStore.LoadRevisions(ctx, userID, workID)
+		if err != nil {
+			return nil, err
+		}
+		for _, revision := range revisions {
+			if revision.ID == revisionID {
+				result := revision
+				return &result, nil
+			}
+		}
+		return nil, apperr.NotFound("版本不存在")
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
@@ -364,7 +375,7 @@ func (s *Service) AddPage(userID, workID string, input AddPageInput) (*editor.Pa
 		return nil, apperr.NotFound("编辑器文档不存在")
 	}
 	if len(document.Pages) >= 200 {
-		return nil, apperr.BadRequest("单个绘本最多支持 200 页")
+		return nil, apperr.BadRequest("单个星页最多支持 200 页")
 	}
 	if limit := s.pageLimitLocked(userID); len(document.Pages) >= limit {
 		return nil, apperr.BadRequest(fmt.Sprintf("当前会员权益最多支持 %d 页，升级后可继续增加页面", limit))
@@ -428,7 +439,7 @@ func (s *Service) DeletePage(userID, workID, pageID string) error {
 		return apperr.NotFound("编辑器文档不存在")
 	}
 	if len(document.Pages) <= 1 {
-		return apperr.BadRequest("绘本至少保留一页")
+		return apperr.BadRequest("星页至少保留一页")
 	}
 	index := -1
 	for i, page := range document.Pages {
@@ -601,6 +612,7 @@ func (s *Service) PublishWork(userID, workID string) (*PublishResult, error) {
 			existing.Status = "superseded"
 		}
 	}
+	s.retireReviewsLocked(workID, "superseded", "作者已提交新的发布快照", now)
 	s.publications[publication.ID] = publication
 	work.Status = content.StatusPending
 	work.UpdatedAt = now
@@ -627,6 +639,7 @@ func (s *Service) PublishWork(userID, workID string) (*PublishResult, error) {
 		Message:     "作品已提交审核，审核通过后将自动发布",
 	}
 	s.recordUserEventLocked(userID, "publish", work.Type)
+	s.markDirtyLocked()
 	return &result, nil
 }
 
@@ -649,8 +662,18 @@ func (s *Service) ensurePublicationAssetsApprovedLocked(work *content.Work, page
 		}
 	}
 	for _, asset := range s.assets {
-		if !urls[asset.URL] {
+		referenced := false
+		for value := range urls {
+			if media.ReferencesAsset(value, *asset) {
+				referenced = true
+				break
+			}
+		}
+		if !referenced {
 			continue
+		}
+		if work.OwnerID != "" && asset.OwnerID != work.OwnerID && !s.mediaPubliclyReferencedLocked(*asset, work.ID) {
+			return apperr.Forbidden("作品包含无权公开的私有素材，请重新选择素材")
 		}
 		switch asset.Status {
 		case "pending":
@@ -679,6 +702,8 @@ func (s *Service) UnpublishWork(userID, workID string) error {
 	work.Status = content.StatusDraft
 	work.PublishedAt = nil
 	work.UpdatedAt = time.Now().UTC()
+	s.retireReviewsLocked(workID, "canceled", "作者已撤回发布", work.UpdatedAt)
+	s.markDirtyLocked()
 	return nil
 }
 

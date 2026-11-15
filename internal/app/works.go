@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -43,20 +45,13 @@ type WorkDetail struct {
 	Series   *content.Series  `json:"series,omitempty"`
 }
 
-type PatchWorkInput struct {
-	Title    *string   `json:"title"`
-	Subtitle *string   `json:"subtitle"`
-	CoverURL *string   `json:"coverUrl"`
-	Tags     *[]string `json:"tags"`
-	SeriesID *string   `json:"seriesId"`
-	Style    *string   `json:"style"`
-	AgeRange *string   `json:"ageRange"`
-}
+type PatchWorkInput = content.WorkPatch
 
-type CreateSeriesInput struct {
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Tags        []string `json:"tags"`
+type CreateSeriesInput = content.SeriesInput
+
+type CreatedCharacter struct {
+	content.Character
+	BookUpdatedAt time.Time `json:"bookUpdatedAt"`
 }
 
 func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error) {
@@ -68,17 +63,32 @@ func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error)
 	}
 	query := strings.ToLower(strings.TrimSpace(filter.Query))
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var searchIndex map[string]searchTokenSet
-	if query != "" {
-		searchIndex = s.workSearchIndexLocked()
+	var owned []content.Work
+	series := make([]content.Series, 0)
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		owned, series, err = s.contentStore.LoadOwnedWorks(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		s.mu.RLock()
+		for _, work := range s.works {
+			if work.OwnerID == userID {
+				owned = append(owned, copyValue(*work))
+			}
+		}
+		for _, item := range s.series {
+			if item.OwnerID == userID {
+				series = append(series, copyValue(*item))
+			}
+		}
+		s.mu.RUnlock()
 	}
 	items := make([]content.Work, 0)
-	for _, work := range s.works {
-		if work.OwnerID != userID {
-			continue
-		}
+	for _, work := range owned {
 		// 回收站视图只显示已软删除作品，普通列表则排除它们。
 		if filter.Trashed != (work.DeletedAt != nil) {
 			continue
@@ -92,11 +102,15 @@ func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error)
 		if filter.SeriesID != "" && work.SeriesID != filter.SeriesID {
 			continue
 		}
-		if query != "" && !matchesSearchIndex(searchIndex, work.ID, query) {
-			continue
+		if query != "" {
+			index := map[string]searchTokenSet{work.ID: tokenizeSearchText(work.Title, work.Subtitle, strings.Join(work.Tags, " "), work.Style, work.AgeRange)}
+			if !matchesSearchIndex(index, work.ID, query) {
+				continue
+			}
 		}
-		items = append(items, copyValue(*work))
+		items = append(items, work)
 	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	if filter.Trashed {
 		sort.SliceStable(items, func(i, j int) bool { return items[i].DeletedAt.After(*items[j].DeletedAt) })
 	} else {
@@ -110,6 +124,13 @@ func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error)
 		}
 	}
 	total := len(items)
+	last := 1
+	if total > 0 {
+		last = (total-1)/filter.PageSize + 1
+	}
+	if filter.Page > last {
+		filter.Page = last
+	}
 	start := (filter.Page - 1) * filter.PageSize
 	if start > total {
 		start = total
@@ -118,17 +139,17 @@ func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error)
 	if end > total {
 		end = total
 	}
-	series := make([]content.Series, 0)
-	for _, item := range s.series {
-		if item.OwnerID == userID {
-			series = append(series, copyValue(*item))
-		}
-	}
+	sort.Slice(series, func(i, j int) bool { return series[i].ID < series[j].ID })
 	sort.SliceStable(series, func(i, j int) bool { return series[i].UpdatedAt.After(series[j].UpdatedAt) })
 	return &WorkList{Items: items[start:end], Total: total, Page: filter.Page, PageSize: filter.PageSize, Series: series}, nil
 }
 
 func (s *Service) CreateWork(userID string, input content.CreateWorkInput) (*WorkDetail, error) {
+	var err error
+	input, err = content.PrepareWorkInput(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	workType := strings.TrimSpace(input.Type)
 	if workType == "" {
 		workType = content.WorkTypeBook
@@ -155,8 +176,14 @@ func (s *Service) CreateWork(userID string, input content.CreateWorkInput) (*Wor
 	if appErr != nil {
 		return nil, appErr
 	}
+	if input.SeriesID != "" {
+		series := s.series[input.SeriesID]
+		if series == nil || series.OwnerID != userID {
+			return nil, apperr.BadRequest("系列不存在或不属于当前账号")
+		}
+	}
 	workID := idgen.New("wrk")
-	cover := s.createArtwork(title+" "+input.Theme, style, ratio)
+	cover := s.createArtwork(title+" "+input.Theme, style, ratio, userID)
 	work := &content.Work{
 		ID:        workID,
 		OwnerID:   userID,
@@ -203,7 +230,7 @@ func (s *Service) CreateWork(userID string, input content.CreateWorkInput) (*Wor
 		s.documents[workID] = document
 		documentCopy := copyValue(*document)
 		detail.Document = &documentCopy
-		s.addRevisionLocked(document, "创建绘本", false)
+		s.addRevisionLocked(document, "创建星页", false)
 	}
 	if workType == content.WorkTypeVideo {
 		project := &video.Project{
@@ -233,6 +260,34 @@ func (s *Service) CreateWork(userID string, input content.CreateWorkInput) (*Wor
 }
 
 func (s *Service) GetWork(userID, workID string) (*WorkDetail, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.GetWorkContext(ctx, userID, workID)
+}
+
+func (s *Service) GetWorkContext(ctx context.Context, userID, workID string) (*WorkDetail, error) {
+	if s.contentStore != nil {
+		state, err := s.contentStore.LoadWorkState(ctx, userID, workID)
+		if err != nil {
+			return nil, repositoryReadError(err)
+		}
+		return &WorkDetail{Work: state.Work, Book: state.Book, Document: state.Document, Series: state.Series, Video: state.Video, CardSet: state.CardSet}, nil
+	}
+	var committedDocument *editor.Document
+	if s.documentStore != nil {
+		s.mu.RLock()
+		expectedDocument := s.documents[workID] != nil
+		s.mu.RUnlock()
+		document, err := s.documentStore.LoadDocument(ctx, userID, workID)
+		if err != nil {
+			var appErr *apperr.Error
+			if expectedDocument || !errors.As(err, &appErr) || appErr.Status != 404 {
+				return nil, err
+			}
+		} else {
+			committedDocument = document
+		}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -256,6 +311,13 @@ func (s *Service) GetWork(userID, workID string) (*WorkDetail, error) {
 		documentCopy := copyValue(*document)
 		result.Document = &documentCopy
 	}
+	if committedDocument != nil {
+		result.Document = committedDocument
+		result.Work.Title = committedDocument.Meta.Title
+		result.Work.PageCount = len(committedDocument.Pages)
+		result.Work.Ratio = committedDocument.Meta.Ratio
+		result.Work.UpdatedAt = committedDocument.UpdatedAt
+	}
 	if series := s.series[work.SeriesID]; series != nil {
 		seriesCopy := copyValue(*series)
 		result.Series = &seriesCopy
@@ -270,51 +332,35 @@ func (s *Service) PatchWork(userID, workID string, input PatchWorkInput) (*conte
 	if appErr != nil {
 		return nil, appErr
 	}
-	if input.Title != nil {
-		title := strings.TrimSpace(*input.Title)
-		if title == "" {
-			return nil, apperr.BadRequest("作品标题不能为空")
+	if input.ExpectedUpdatedAt != nil && !contentVersionMatches(*input.ExpectedUpdatedAt, work.UpdatedAt) {
+		return nil, apperr.Conflict("作品已在其他窗口更新，请重新读取核对")
+	}
+	next, err := content.PrepareWorkPatch(*work, input, time.Now().UTC())
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if next.SeriesID != "" {
+		series := s.series[next.SeriesID]
+		if series == nil || series.OwnerID != userID {
+			return nil, apperr.BadRequest("系列不存在或不属于当前账号")
 		}
-		work.Title = title
+	}
+	oldSeries := work.SeriesID
+	if next.Title != work.Title {
 		if document := s.documents[workID]; document != nil {
-			document.Meta.Title = title
-			document.Revision++
-			document.UpdatedAt = time.Now().UTC()
+			documentCopy := copyValue(*document)
+			documentCopy.Meta.Title, documentCopy.UpdatedAt = next.Title, next.UpdatedAt
+			documentCopy.Revision++
+			s.documents[workID] = &documentCopy
+			s.addRevisionLocked(&documentCopy, "修改作品标题", false)
 		}
 	}
-	if input.Subtitle != nil {
-		work.Subtitle = strings.TrimSpace(*input.Subtitle)
+	*work = next
+	if oldSeries != next.SeriesID {
+		s.refreshSeriesCountLocked(oldSeries)
+		s.refreshSeriesCountLocked(next.SeriesID)
 	}
-	if input.CoverURL != nil {
-		work.CoverURL = strings.TrimSpace(*input.CoverURL)
-	}
-	if input.Tags != nil {
-		work.Tags = sanitizeTags(*input.Tags)
-	}
-	if input.Style != nil && strings.TrimSpace(*input.Style) != "" {
-		work.Style = strings.TrimSpace(*input.Style)
-	}
-	if input.AgeRange != nil && strings.TrimSpace(*input.AgeRange) != "" {
-		work.AgeRange = strings.TrimSpace(*input.AgeRange)
-	}
-	if input.SeriesID != nil {
-		oldSeries := work.SeriesID
-		newSeries := strings.TrimSpace(*input.SeriesID)
-		if newSeries != "" {
-			series := s.series[newSeries]
-			if series == nil || series.OwnerID != userID {
-				return nil, apperr.BadRequest("系列不存在")
-			}
-		}
-		work.SeriesID = newSeries
-		if oldSeries != "" {
-			s.refreshSeriesCountLocked(oldSeries)
-		}
-		if newSeries != "" {
-			s.refreshSeriesCountLocked(newSeries)
-		}
-	}
-	work.UpdatedAt = time.Now().UTC()
+	s.markDirtyLocked()
 	result := copyValue(*work)
 	return &result, nil
 }
@@ -330,6 +376,7 @@ func (s *Service) DeleteWork(userID, workID string) error {
 	work.DeletedAt = &now
 	work.Status = content.StatusArchived
 	work.UpdatedAt = now
+	s.retireReviewsLocked(workID, "canceled", "作品已移入回收站", now)
 	for _, publication := range s.publications {
 		if publication.WorkID == workID {
 			publication.Status = "archived"
@@ -376,32 +423,10 @@ func (s *Service) PurgeWork(userID, workID string) error {
 	if work.DeletedAt == nil {
 		return apperr.Conflict("请先将作品移入回收站")
 	}
-	seriesID := work.SeriesID
-	delete(s.works, workID)
-	delete(s.books, workID)
-	delete(s.documents, workID)
-	delete(s.revisions, workID)
-	delete(s.videos, workID)
-	delete(s.cardSets, workID)
-	delete(s.printOrders, workID)
-	for publicationID, publication := range s.publications {
-		if publication.WorkID == workID {
-			delete(s.publications, publicationID)
-		}
+	if err := s.validateWorkRemovalLocked(workID); err != nil {
+		return err
 	}
-	for cardID, card := range s.cardsByID {
-		if card.SetID == workID {
-			delete(s.cardsByID, cardID)
-		}
-	}
-	for reviewID, review := range s.reviews {
-		if review.WorkID == workID {
-			delete(s.reviews, reviewID)
-		}
-	}
-	if seriesID != "" {
-		s.refreshSeriesCountLocked(seriesID)
-	}
+	s.removeWorkLocked(workID)
 	return nil
 }
 
@@ -432,6 +457,11 @@ func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
 		bookCopy.WorkID = workCopy.ID
 		bookCopy.UpdatedAt = now
 		for i := range bookCopy.Characters {
+			if bookCopy.Characters[i].SourceLibraryID == "" {
+				if source := s.characters[bookCopy.Characters[i].ID]; source != nil && source.OwnerID == userID {
+					bookCopy.Characters[i].SourceLibraryID = source.ID
+				}
+			}
 			bookCopy.Characters[i].ID = idgen.New("chr")
 			bookCopy.Characters[i].CreatedAt = now
 		}
@@ -448,8 +478,11 @@ func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
 		documentCopy.Revision = 1
 		documentCopy.Meta.Title = workCopy.Title
 		documentCopy.UpdatedAt = now
+		pageIDs := map[string]string{}
 		for i := range documentCopy.Pages {
+			oldID := documentCopy.Pages[i].ID
 			documentCopy.Pages[i].ID = idgen.New("pg")
+			pageIDs[oldID] = documentCopy.Pages[i].ID
 			for j := range documentCopy.Pages[i].Objects {
 				documentCopy.Pages[i].Objects[j].ID = idgen.New("obj")
 			}
@@ -458,6 +491,13 @@ func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
 		documentView := copyValue(documentCopy)
 		result.Document = &documentView
 		s.addRevisionLocked(&documentCopy, "复制作品", false)
+		if bookCopy := s.books[workCopy.ID]; bookCopy != nil {
+			for i := range bookCopy.Shots {
+				bookCopy.Shots[i].PageID = pageIDs[bookCopy.Shots[i].PageID]
+			}
+			bookView := copyValue(*bookCopy)
+			result.Book = &bookView
+		}
 	}
 	if originalVideo := s.videos[workID]; originalVideo != nil {
 		videoCopy := copyValue(*originalVideo)
@@ -497,10 +537,19 @@ func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
 			result.CardSet = &project
 		}
 	}
+	if workCopy.SeriesID != "" {
+		s.refreshSeriesCountLocked(workCopy.SeriesID)
+	}
+	s.markDirtyLocked()
 	return result, nil
 }
 
 func (s *Service) GetBook(userID, workID string) (*content.Book, error) {
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.contentStore.LoadBook(ctx, userID, workID)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
@@ -508,7 +557,7 @@ func (s *Service) GetBook(userID, workID string) (*content.Book, error) {
 	}
 	book := s.books[workID]
 	if book == nil {
-		return nil, apperr.NotFound("绘本设定不存在")
+		return nil, apperr.NotFound("星页设定不存在")
 	}
 	result := copyValue(*book)
 	return &result, nil
@@ -523,90 +572,72 @@ func (s *Service) PatchBook(userID, workID string, patch content.BookPatch) (*co
 	}
 	book := s.books[workID]
 	if book == nil {
-		return nil, apperr.NotFound("绘本设定不存在")
+		return nil, apperr.NotFound("星页设定不存在")
 	}
-	storyChanged := false
-	if patch.Step != nil {
-		if *patch.Step < 1 || *patch.Step > 4 {
-			return nil, apperr.BadRequest("创作步骤必须在 1-4 之间")
+	if patch.ExpectedUpdatedAt != nil && !contentVersionMatches(*patch.ExpectedUpdatedAt, book.UpdatedAt) {
+		return nil, apperr.Conflict("创作设定已在其他窗口更新，请重新读取核对")
+	}
+	prepared, err := content.PrepareBookPatch(*book, patch, time.Now().UTC(), idgen.New)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if patch.Characters != nil {
+		for _, character := range prepared.Characters {
+			if character.SourceLibraryID != "" {
+				source := s.characters[character.SourceLibraryID]
+				if source == nil || source.OwnerID != userID {
+					return nil, apperr.BadRequest("角色来源不属于当前账号")
+				}
+			}
+			for otherID, otherBook := range s.books {
+				if otherID == workID {
+					continue
+				}
+				for _, other := range otherBook.Characters {
+					if other.ID == character.ID {
+						return nil, apperr.BadRequest("角色标识已用于另一部作品")
+					}
+				}
+			}
 		}
-		book.Step = *patch.Step
 	}
-	if patch.Theme != nil {
-		book.Theme = strings.TrimSpace(*patch.Theme)
+	if patch.Shots != nil {
+		pages := map[string]bool{}
+		if document := s.documents[workID]; document != nil {
+			for _, page := range document.Pages {
+				pages[page.ID] = true
+			}
+		}
+		for _, shot := range prepared.Shots {
+			if shot.PageID != "" && !pages[shot.PageID] {
+				return nil, apperr.BadRequest("分镜关联的页面不属于当前星页")
+			}
+			for otherID, otherBook := range s.books {
+				if otherID == workID {
+					continue
+				}
+				for _, otherShot := range otherBook.Shots {
+					if otherShot.ID == shot.ID {
+						return nil, apperr.BadRequest("分镜标识已用于另一部作品")
+					}
+				}
+			}
+		}
 	}
-	if patch.Genre != nil {
-		book.Genre = strings.TrimSpace(*patch.Genre)
-	}
+	*book = prepared
 	if patch.AgeRange != nil {
-		book.AgeRange = strings.TrimSpace(*patch.AgeRange)
 		work.AgeRange = book.AgeRange
 	}
 	if patch.Language != nil {
-		book.Language = strings.TrimSpace(*patch.Language)
 		work.Language = book.Language
 	}
-	if patch.Perspective != nil {
-		book.Perspective = strings.TrimSpace(*patch.Perspective)
-	}
-	if patch.WordTarget != nil {
-		if *patch.WordTarget < 100 || *patch.WordTarget > 10000 {
-			return nil, apperr.BadRequest("目标字数需在 100-10000 之间")
-		}
-		book.WordTarget = *patch.WordTarget
-	}
-	if patch.DeepThink != nil {
-		book.DeepThink = *patch.DeepThink
-	}
-	if patch.WebSearch != nil {
-		book.WebSearch = *patch.WebSearch
-	}
-	if patch.Personification != nil {
-		book.Personification = *patch.Personification
-	}
-	if patch.Story != nil {
-		book.Story = strings.TrimSpace(*patch.Story)
-		storyChanged = true
-	}
-	if patch.Synopsis != nil {
-		book.Synopsis = strings.TrimSpace(*patch.Synopsis)
-	}
-	if patch.Moral != nil {
-		book.Moral = strings.TrimSpace(*patch.Moral)
-	}
-	if patch.Characters != nil {
-		characters := copyValue(*patch.Characters)
-		for i := range characters {
-			if characters[i].ID == "" {
-				characters[i].ID = idgen.New("chr")
-			}
-			if characters[i].CreatedAt.IsZero() {
-				characters[i].CreatedAt = time.Now().UTC()
-			}
-		}
-		book.Characters = characters
-	}
-	if patch.Shots != nil {
-		shots := copyValue(*patch.Shots)
-		for i := range shots {
-			if shots[i].ID == "" {
-				shots[i].ID = idgen.New("sht")
-			}
-			shots[i].Index = i + 1
-		}
-		book.Shots = shots
-	}
-	if storyChanged {
-		book.StoryVersion++
-	}
-	now := time.Now().UTC()
-	book.UpdatedAt = now
-	work.UpdatedAt = now
-	result := copyValue(*book)
+	work.UpdatedAt = content.NextContentTime(work.UpdatedAt, prepared.UpdatedAt)
+	s.markDirtyLocked()
+	result := copyValue(prepared)
 	return &result, nil
 }
 
-func (s *Service) AddCharacter(userID, workID string, input content.CreateCharacterInput) (*content.Character, error) {
+func (s *Service) AddCharacter(userID, workID string, input content.CreateCharacterInput) (*CreatedCharacter, error) {
 	if strings.TrimSpace(input.Name) == "" {
 		return nil, apperr.BadRequest("角色名称不能为空")
 	}
@@ -618,7 +649,7 @@ func (s *Service) AddCharacter(userID, workID string, input content.CreateCharac
 	}
 	book := s.books[workID]
 	if book == nil {
-		return nil, apperr.NotFound("绘本设定不存在")
+		return nil, apperr.NotFound("星页设定不存在")
 	}
 	now := time.Now().UTC()
 	style := firstNonEmpty(input.Style, work.Style)
@@ -635,13 +666,13 @@ func (s *Service) AddCharacter(userID, workID string, input content.CreateCharac
 		RefImageURL: strings.TrimSpace(input.RefImageURL),
 		Actions:     normalizeMotionSelections(input.Actions, characterActionOptions, 4),
 		Expressions: normalizeMotionSelections(input.Expressions, characterExpressionOptions, 4),
-		ImageURL:    s.createArtwork("角色 "+input.Name+" "+input.Appearance, style, "1:1"),
+		ImageURL:    s.createArtwork("角色 "+input.Name+" "+input.Appearance, style, "1:1", userID),
 		Status:      "ready",
 		CreatedAt:   now,
 	}
 	book.Characters = append(book.Characters, character)
-	book.UpdatedAt = now
-	work.UpdatedAt = now
+	book.UpdatedAt = content.NextContentTime(book.UpdatedAt, now)
+	work.UpdatedAt = content.NextContentTime(work.UpdatedAt, now)
 	s.characters[character.ID] = &content.LibraryCharacter{
 		ID:          character.ID,
 		OwnerID:     userID,
@@ -659,7 +690,8 @@ func (s *Service) AddCharacter(userID, workID string, input content.CreateCharac
 		Expressions: append([]string(nil), character.Expressions...),
 		CreatedAt:   now,
 	}
-	result := copyValue(character)
+	s.markDirtyLocked()
+	result := CreatedCharacter{Character: copyValue(character), BookUpdatedAt: book.UpdatedAt}
 	return &result, nil
 }
 
@@ -672,7 +704,7 @@ func (s *Service) DeleteCharacter(userID, workID, characterID string) error {
 	}
 	book := s.books[workID]
 	if book == nil {
-		return apperr.NotFound("绘本设定不存在")
+		return apperr.NotFound("星页设定不存在")
 	}
 	for i, character := range book.Characters {
 		if character.ID == characterID {
@@ -685,13 +717,31 @@ func (s *Service) DeleteCharacter(userID, workID, characterID string) error {
 	return apperr.NotFound("角色不存在")
 }
 
-func (s *Service) CharacterLibrary(userID string) []content.LibraryCharacter {
+func (s *Service) CharacterLibrary(userID string) ([]content.LibraryCharacter, error) {
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, err := s.contentStore.LoadLibraryCharacters(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		for index := range result {
+			if result[index].Version < 1 {
+				result[index].Version = 1
+			}
+			if result[index].UpdatedAt.IsZero() {
+				result[index].UpdatedAt = result[index].CreatedAt
+			}
+		}
+		return result, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]content.LibraryCharacter, 0)
 	for _, character := range s.characters {
 		if character.OwnerID == userID {
 			item := copyValue(*character)
+			item.UseCount = s.characterUseCountLocked(character.ID)
 			if item.Version < 1 {
 				item.Version = 1
 			}
@@ -702,7 +752,7 @@ func (s *Service) CharacterLibrary(userID string) []content.LibraryCharacter {
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
-	return result
+	return result, nil
 }
 
 func (s *Service) CreateLibraryCharacter(ownerID string, input content.LibraryCharacterInput) (*content.LibraryCharacter, error) {
@@ -713,6 +763,9 @@ func (s *Service) CreateLibraryCharacter(ownerID string, input content.LibraryCh
 	defer s.mu.Unlock()
 	if _, appErr := s.currentUserLocked(ownerID); appErr != nil {
 		return nil, appErr
+	}
+	if err := s.checkUserWriteAllowedLocked(ownerID); err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	style := firstNonEmpty(input.Style, "柔光水彩")
@@ -734,7 +787,7 @@ func (s *Service) CreateLibraryCharacter(ownerID string, input content.LibraryCh
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	character.ImageURL = s.createArtwork(character.Name+" "+character.Appearance, style, "1:1")
+	character.ImageURL = s.createArtwork(character.Name+" "+character.Appearance, style, "1:1", ownerID)
 	s.characters[character.ID] = character
 	s.recordCharacterVersionLocked(character, "初始版本")
 	result := copyValue(*character)
@@ -748,30 +801,24 @@ func (s *Service) UpdateLibraryCharacter(ownerID, characterID string, input cont
 	if character == nil || character.OwnerID != ownerID {
 		return nil, apperr.NotFound("角色不存在")
 	}
-	if strings.TrimSpace(input.Name) != "" {
-		character.Name = strings.TrimSpace(input.Name)
+	if err := s.checkUserWriteAllowedLocked(ownerID); err != nil {
+		return nil, err
 	}
-	if input.Category != "" {
-		character.Category = input.Category
+	if s.characterGeneratingLocked(characterID) {
+		return nil, apperr.Conflict("角色形象正在生成，请完成后再修改设定")
 	}
-	character.Role = strings.TrimSpace(input.Role)
-	character.Age = strings.TrimSpace(input.Age)
-	character.Gender = strings.TrimSpace(input.Gender)
-	character.Appearance = strings.TrimSpace(input.Appearance)
-	if input.Style != "" {
-		character.Style = input.Style
+	input.Actions = normalizeMotionSelections(input.Actions, characterActionOptions, 4)
+	input.Expressions = normalizeMotionSelections(input.Expressions, characterExpressionOptions, 4)
+	updated, err := content.ApplyCharacterInput(*character, input, time.Now().UTC())
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	character.Prompt = strings.TrimSpace(input.Prompt)
-	character.RefImageURL = strings.TrimSpace(input.RefImageURL)
-	character.Actions = normalizeMotionSelections(input.Actions, characterActionOptions, 4)
-	character.Expressions = normalizeMotionSelections(input.Expressions, characterExpressionOptions, 4)
-	if character.Version < 1 {
-		character.Version = 1
+	if len(s.characterVersions[characterID]) == 0 {
+		s.recordCharacterVersionLocked(character, "编辑前版本")
 	}
-	character.Version++
-	character.UpdatedAt = time.Now().UTC()
-	s.recordCharacterVersionLocked(character, fmt.Sprintf("编辑版本 %d", character.Version))
-	result := copyValue(*character)
+	s.characters[characterID] = &updated
+	s.recordCharacterVersionLocked(&updated, fmt.Sprintf("编辑版本 %d", updated.Version))
+	result := copyValue(updated)
 	return &result, nil
 }
 
@@ -782,7 +829,13 @@ func (s *Service) DeleteLibraryCharacter(ownerID, characterID string) error {
 	if character == nil || character.OwnerID != ownerID {
 		return apperr.NotFound("角色不存在")
 	}
-	if character.UseCount > 0 {
+	if err := s.checkUserWriteAllowedLocked(ownerID); err != nil {
+		return err
+	}
+	if s.characterGeneratingLocked(characterID) {
+		return apperr.Conflict("角色形象正在生成，暂时不能删除")
+	}
+	if s.characterUseCountLocked(characterID) > 0 {
 		return apperr.Conflict("角色正在被作品引用，暂时不能删除")
 	}
 	delete(s.characters, characterID)
@@ -816,6 +869,11 @@ func (s *Service) recordCharacterVersionLocked(character *content.LibraryCharact
 }
 
 func (s *Service) CharacterVersions(ownerID, characterID string) ([]content.CharacterVersion, error) {
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.contentStore.LoadCharacterVersions(ctx, ownerID, characterID)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	character := s.characters[characterID]
@@ -831,21 +889,47 @@ func (s *Service) CharacterVersions(ownerID, characterID string) ([]content.Char
 }
 
 func (s *Service) RestoreCharacterVersion(ownerID, characterID, versionID string) (*content.LibraryCharacter, error) {
+	var target *content.CharacterVersion
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		versions, err := s.contentStore.LoadCharacterVersions(ctx, ownerID, characterID)
+		if err != nil {
+			return nil, err
+		}
+		for _, version := range versions {
+			if version.ID == versionID {
+				value := version
+				target = &value
+				break
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	character := s.characters[characterID]
 	if character == nil || character.OwnerID != ownerID {
 		return nil, apperr.NotFound("角色不存在")
 	}
-	var target *content.CharacterVersion
-	for _, version := range s.characterVersions[characterID] {
-		if version.ID == versionID {
-			target = version
-			break
+	if err := s.checkUserWriteAllowedLocked(ownerID); err != nil {
+		return nil, err
+	}
+	if s.characterGeneratingLocked(characterID) {
+		return nil, apperr.Conflict("角色形象正在生成，请完成后再恢复版本")
+	}
+	if s.contentStore == nil {
+		for _, version := range s.characterVersions[characterID] {
+			if version.ID == versionID {
+				target = version
+				break
+			}
 		}
 	}
 	if target == nil {
 		return nil, apperr.NotFound("角色版本不存在")
+	}
+	if target.CharacterID != characterID || target.Snapshot.ID != characterID || target.Snapshot.OwnerID != ownerID {
+		return nil, apperr.Conflict("角色历史与当前归属不一致，不能恢复")
 	}
 	restored := copyValue(target.Snapshot)
 	restored.ID = character.ID
@@ -853,9 +937,10 @@ func (s *Service) RestoreCharacterVersion(ownerID, characterID, versionID string
 	restored.UseCount = character.UseCount
 	restored.CreatedAt = character.CreatedAt
 	restored.Version = maxInt(character.Version, target.Version) + 1
-	restored.UpdatedAt = time.Now().UTC()
+	restored.UpdatedAt = content.NextContentTime(character.UpdatedAt, time.Now().UTC())
 	s.characters[characterID] = &restored
 	s.recordCharacterVersionLocked(&restored, fmt.Sprintf("恢复至版本 %d", target.Version))
+	s.markDirtyLocked()
 	result := copyValue(restored)
 	return &result, nil
 }
@@ -867,6 +952,9 @@ func (s *Service) DuplicateLibraryCharacter(ownerID, characterID string) (*conte
 	if character == nil || character.OwnerID != ownerID {
 		return nil, apperr.NotFound("角色不存在")
 	}
+	if err := s.checkUserWriteAllowedLocked(ownerID); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	duplicate := copyValue(*character)
 	duplicate.ID = idgen.New("chr")
@@ -875,7 +963,6 @@ func (s *Service) DuplicateLibraryCharacter(ownerID, characterID string) (*conte
 	duplicate.Version = 1
 	duplicate.CreatedAt = now
 	duplicate.UpdatedAt = now
-	duplicate.ImageURL = s.createArtwork(duplicate.Name+" "+duplicate.Appearance, duplicate.Style, "1:1")
 	s.characters[duplicate.ID] = &duplicate
 	s.recordCharacterVersionLocked(&duplicate, "复制自 "+character.Name)
 	result := copyValue(duplicate)
@@ -883,11 +970,16 @@ func (s *Service) DuplicateLibraryCharacter(ownerID, characterID string) (*conte
 }
 
 func (s *Service) CreateSeries(userID string, input CreateSeriesInput) (*content.Series, error) {
-	if strings.TrimSpace(input.Title) == "" {
-		return nil, apperr.BadRequest("系列名称不能为空")
+	var err error
+	input, err = content.PrepareSeriesInput(input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, appErr := s.currentUserLocked(userID); appErr != nil {
+		return nil, appErr
+	}
 	now := time.Now().UTC()
 	series := &content.Series{
 		ID:          idgen.New("ser"),
@@ -899,13 +991,19 @@ func (s *Service) CreateSeries(userID string, input CreateSeriesInput) (*content
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	series.CoverURL = s.createArtwork(series.Title+" 绘本系列", "系列封面", "16:9")
+	series.CoverURL = s.createArtwork(series.Title+" 星页系列", "系列封面", "16:9", userID)
 	s.series[series.ID] = series
+	s.markDirtyLocked()
 	result := copyValue(*series)
 	return &result, nil
 }
 
-func (s *Service) SeriesList(userID string) []content.Series {
+func (s *Service) SeriesList(userID string) ([]content.Series, error) {
+	if s.contentStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.contentStore.LoadSeries(ctx, userID)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]content.Series, 0)
@@ -915,16 +1013,10 @@ func (s *Service) SeriesList(userID string) []content.Series {
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].UpdatedAt.After(result[j].UpdatedAt) })
-	return result
+	return result, nil
 }
 
-type SeriesPatch struct {
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Tags        *[]string `json:"tags"`
-	CoverURL    *string   `json:"coverUrl"`
-	Status      *string   `json:"status"`
-}
+type SeriesPatch = content.SeriesPatch
 
 // PatchSeries lets the creator rename or publish a series. Publishing requires
 // at least one non-deleted work so an empty series never appears publicly.
@@ -938,41 +1030,32 @@ func (s *Service) PatchSeries(userID, seriesID string, input SeriesPatch) (*cont
 	if series.OwnerID != userID {
 		return nil, apperr.Forbidden("无权修改该系列")
 	}
-	if input.Title != nil {
-		title := strings.TrimSpace(*input.Title)
-		if title == "" || len([]rune(title)) > 40 {
-			return nil, apperr.BadRequest("系列名称需为 1-40 个字符")
+	if input.ExpectedUpdatedAt != nil && !contentVersionMatches(*input.ExpectedUpdatedAt, series.UpdatedAt) {
+		return nil, apperr.Conflict("系列已在其他窗口更新，请重新读取核对")
+	}
+	next, err := content.PrepareSeriesPatch(*series, input, time.Now().UTC())
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
+	if input.WorkOrder != nil {
+		next.WorkOrder, err = s.seriesOrderLocked(userID, seriesID, *input.WorkOrder)
+		if err != nil {
+			return nil, err
 		}
-		series.Title = title
 	}
-	if input.Description != nil {
-		series.Description = truncateRunes(strings.TrimSpace(*input.Description), 300)
-	}
-	if input.Tags != nil {
-		series.Tags = sanitizeTags(*input.Tags)
-	}
-	if input.CoverURL != nil {
-		series.CoverURL = strings.TrimSpace(*input.CoverURL)
-	}
-	if input.Status != nil {
-		status := strings.TrimSpace(*input.Status)
-		if status != "draft" && status != "published" {
-			return nil, apperr.BadRequest("系列状态需为 draft 或 published")
-		}
-		if status == "published" {
-			count := 0
-			for _, work := range s.works {
-				if work.SeriesID == seriesID && work.DeletedAt == nil {
-					count++
-				}
-			}
-			if count == 0 {
-				return nil, apperr.BadRequest("系列至少需要一本作品才能发布")
+	if input.Status != nil && next.Status == "published" {
+		count := 0
+		for _, work := range s.works {
+			if work.SeriesID == seriesID && work.OwnerID == userID && work.DeletedAt == nil {
+				count++
 			}
 		}
-		series.Status = status
+		if count == 0 {
+			return nil, apperr.BadRequest("系列至少需要一部作品才能发布")
+		}
 	}
-	series.UpdatedAt = time.Now().UTC()
+	*series = next
+	s.markDirtyLocked()
 	result := copyValue(*series)
 	return &result, nil
 }
@@ -983,15 +1066,10 @@ func (s *Service) ReorderSeries(userID, seriesID string, workIDs []string) (*con
 	if len(workIDs) == 0 {
 		return nil, apperr.BadRequest("请提供系列内作品顺序")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	series := s.series[seriesID]
-	if series == nil {
-		return nil, apperr.NotFound("系列不存在")
-	}
-	if series.OwnerID != userID {
-		return nil, apperr.Forbidden("无权修改该系列")
-	}
+	return s.PatchSeries(userID, seriesID, SeriesPatch{WorkOrder: &workIDs})
+}
+
+func (s *Service) seriesOrderLocked(userID, seriesID string, workIDs []string) ([]string, error) {
 	order := make([]string, 0, len(workIDs))
 	seen := map[string]bool{}
 	for _, workID := range workIDs {
@@ -1005,15 +1083,22 @@ func (s *Service) ReorderSeries(userID, seriesID string, workIDs []string) (*con
 		seen[workID] = true
 		order = append(order, workID)
 	}
+	missing := make([]*content.Work, 0)
 	for _, work := range s.works {
 		if work.SeriesID == seriesID && work.OwnerID == userID && work.DeletedAt == nil && !seen[work.ID] {
-			order = append(order, work.ID)
+			missing = append(missing, work)
 		}
 	}
-	series.WorkOrder = order
-	series.UpdatedAt = time.Now().UTC()
-	result := copyValue(*series)
-	return &result, nil
+	sort.Slice(missing, func(i, j int) bool {
+		if missing[i].CreatedAt.Equal(missing[j].CreatedAt) {
+			return missing[i].ID < missing[j].ID
+		}
+		return missing[i].CreatedAt.Before(missing[j].CreatedAt)
+	})
+	for _, work := range missing {
+		order = append(order, work.ID)
+	}
+	return order, nil
 }
 
 func (s *Service) refreshSeriesCountLocked(seriesID string) {
@@ -1023,12 +1108,12 @@ func (s *Service) refreshSeriesCountLocked(seriesID string) {
 	}
 	count := 0
 	for _, work := range s.works {
-		if work.SeriesID == seriesID && work.DeletedAt == nil {
+		if work.SeriesID == seriesID && work.OwnerID == series.OwnerID && work.DeletedAt == nil {
 			count++
 		}
 	}
 	series.WorkCount = count
-	series.UpdatedAt = time.Now().UTC()
+	series.UpdatedAt = content.NextContentTime(series.UpdatedAt, time.Now().UTC())
 }
 
 func (s *Service) newDocumentLocked(work *content.Work, user *identity.User, book *content.Book) *editor.Document {
@@ -1071,9 +1156,6 @@ func (s *Service) addRevisionLocked(document *editor.Document, label string, aut
 		CreatedAt: time.Now().UTC(),
 	}
 	s.revisions[document.WorkID] = append(s.revisions[document.WorkID], revision)
-	if len(s.revisions[document.WorkID]) > 40 {
-		s.revisions[document.WorkID] = s.revisions[document.WorkID][len(s.revisions[document.WorkID])-40:]
-	}
 	return revision
 }
 
@@ -1088,7 +1170,7 @@ func defaultWorkTitle(workType string) string {
 	case content.WorkTypeAudio:
 		return "未命名音频"
 	default:
-		return "未命名绘本"
+		return "未命名星页"
 	}
 }
 

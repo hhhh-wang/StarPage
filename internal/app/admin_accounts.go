@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -8,16 +9,8 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
-
-var adminAssignableRoles = map[string]bool{
-	"super_admin":   true,
-	"admin_manager": true,
-	"reviewer":      true,
-	"finance":       true,
-	"operator":      true,
-	"auditor":       true,
-}
 
 func (s *Service) AdminAccounts() []AdminAccountRow {
 	s.mu.RLock()
@@ -28,126 +21,126 @@ func (s *Service) AdminAccounts() []AdminAccountRow {
 		view.Permissions = identity.AdminPermissions(view.Role)
 		result = append(result, AdminAccountRow{Admin: view})
 	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].Admin.CreatedAt.Before(result[j].Admin.CreatedAt) })
+	sort.Slice(result, func(i, j int) bool {
+		if !result[i].Admin.CreatedAt.Equal(result[j].Admin.CreatedAt) {
+			return result[i].Admin.CreatedAt.Before(result[j].Admin.CreatedAt)
+		}
+		return result[i].Admin.ID < result[j].Admin.ID
+	})
 	return result
 }
 
+func (s *Service) adminAccountActorLocked(actor identity.Actor) (identity.Actor, error) {
+	current := s.admins[actor.AdminID]
+	if current == nil || current.Status != identity.StatusActive || !identity.HasAdminPermission(current.Role, "admins.write") {
+		return actor, apperr.Forbidden("当前管理员无账号管理权限")
+	}
+	actor.Role, actor.DisplayName = current.Role, current.DisplayName
+	return actor, nil
+}
+
+func adminAccountAudit(account identity.Admin) map[string]any {
+	return map[string]any{"username": account.Username, "displayName": account.DisplayName, "role": account.Role, "status": account.Status, "dataScope": account.AllowDataScope, "twoFactor": account.TwoFactor}
+}
+
 func (s *Service) CreateAdminAccount(actor identity.Actor, input AdminAccountInput) (*identity.Admin, error) {
-	username := strings.ToLower(strings.TrimSpace(input.Username))
-	displayName := strings.TrimSpace(input.DisplayName)
-	role := strings.TrimSpace(input.Role)
-	if len(username) < 3 || len(username) > 32 {
-		return nil, apperr.BadRequest("管理员账号需为 3-32 个字符")
+	s.mu.RLock()
+	actor, err := s.adminAccountActorLocked(actor)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
 	}
-	for _, r := range username {
-		if !(r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
-			return nil, apperr.BadRequest("管理员账号只能包含小写字母、数字、下划线和短横线")
-		}
-	}
-	if displayName == "" || len([]rune(displayName)) > 30 {
-		return nil, apperr.BadRequest("请填写 1-30 个字符的管理员姓名")
-	}
-	if !adminAssignableRoles[role] {
-		return nil, apperr.BadRequest("不支持的管理员角色")
-	}
-	if role == "super_admin" && actor.Role != "super_admin" {
-		return nil, apperr.Forbidden("只有超级管理员可以创建超级管理员")
-	}
-	if len([]rune(input.Password)) < 8 {
-		return nil, apperr.BadRequest("初始密码至少需要 8 个字符")
-	}
-	hash, err := identity.HashPassword(input.Password)
+	input, err = identity.NormalizeAdminAccount(input)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
 	}
+	hash, err := identity.HashPassword(input.Password)
+	if err != nil {
+		return nil, apperr.Internal("准备管理员凭据失败")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err = s.adminAccountActorLocked(actor)
+	if err != nil {
+		return nil, err
+	}
+	if input.Role == "super_admin" && actor.Role != "super_admin" {
+		return nil, apperr.Forbidden("只有超级管理员可以创建超级管理员")
+	}
 	for _, existing := range s.admins {
-		if strings.EqualFold(existing.Username, username) {
+		if strings.EqualFold(existing.Username, input.Username) {
 			return nil, apperr.Conflict("管理员账号已存在")
 		}
 	}
 	now := time.Now().UTC()
-	account := &identity.Admin{
-		ID:             idgen.New("adm"),
-		Username:       username,
-		DisplayName:    displayName,
-		Role:           role,
-		Status:         identity.StatusActive,
-		TwoFactor:      input.TwoFactor,
-		CreatedAt:      now,
-		Permissions:    identity.AdminPermissions(role),
-		AllowDataScope: firstNonEmpty(strings.TrimSpace(input.DataScope), "all"),
-	}
+	account := &identity.Admin{ID: idgen.New("adm"), Username: input.Username, DisplayName: input.DisplayName, Role: input.Role, Status: identity.StatusActive, TwoFactor: input.TwoFactor, CreatedAt: now, UpdatedAt: now, Permissions: identity.AdminPermissions(input.Role), AllowDataScope: input.DataScope}
 	s.admins[account.ID] = account
 	s.adminCredentials[account.ID] = credential{Hash: hash}
-	s.auditLocked(actor, "admin.account.create", "admin", account.ID, "创建管理员 "+account.Username+"（"+role+"）")
+	s.auditChangeLocked(actor, "admin.account.create", "admin", account.ID, "创建管理员 "+account.Username+"："+input.Reason, nil, adminAccountAudit(*account))
+	s.markDirtyLocked()
 	result := copyValue(*account)
-	result.Permissions = identity.AdminPermissions(result.Role)
 	return &result, nil
 }
 
 func (s *Service) UpdateAdminAccount(actor identity.Actor, adminID string, input AdminAccountPatch) (*identity.Admin, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	actor, err := s.adminAccountActorLocked(actor)
+	if err != nil {
+		return nil, err
+	}
 	account := s.admins[adminID]
 	if account == nil {
 		return nil, apperr.NotFound("管理员账号不存在")
 	}
-	if actor.AdminID == adminID {
-		if input.Role != nil && strings.TrimSpace(*input.Role) != account.Role {
-			return nil, apperr.Forbidden("不能修改自己的管理员角色")
-		}
-		if input.Status != nil && strings.TrimSpace(*input.Status) != account.Status {
-			return nil, apperr.Forbidden("不能停用自己的管理员账号")
-		}
+	if account.Role == "super_admin" && actor.Role != "super_admin" {
+		return nil, apperr.Forbidden("只有超级管理员可以修改超级管理员账号")
 	}
-	if input.Role != nil {
-		role := strings.TrimSpace(*input.Role)
-		if !adminAssignableRoles[role] {
-			return nil, apperr.BadRequest("不支持的管理员角色")
-		}
-		if role == "super_admin" && actor.Role != "super_admin" {
-			return nil, apperr.Forbidden("只有超级管理员可以授予超级管理员角色")
-		}
-		if account.Role == "super_admin" && role != "super_admin" && s.activeSuperAdminCountLocked() <= 1 {
-			return nil, apperr.Conflict("必须保留至少一个启用中的超级管理员")
-		}
-		account.Role = role
+	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, account.UpdatedAt) {
+		return nil, apperr.Conflict("账号已被其他管理员修改，请重新读取后核对")
 	}
-	if input.DisplayName != nil {
-		displayName := strings.TrimSpace(*input.DisplayName)
-		if displayName == "" || len([]rune(displayName)) > 30 {
-			return nil, apperr.BadRequest("管理员姓名需在 1-30 个字符之间")
-		}
-		account.DisplayName = displayName
+	reason, err := identity.AdministrationReason(input.Reason)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if input.DataScope != nil {
-		account.AllowDataScope = firstNonEmpty(strings.TrimSpace(*input.DataScope), "all")
+	next, err := identity.PrepareAdminAccount(*account, input)
+	if err != nil {
+		return nil, apperr.BadRequest(err.Error())
 	}
-	if input.Status != nil {
-		status := strings.TrimSpace(*input.Status)
-		if status != identity.StatusActive && status != identity.StatusDisabled {
-			return nil, apperr.BadRequest("管理员状态无效")
-		}
-		if status == identity.StatusDisabled && account.Role == "super_admin" && account.Status == identity.StatusActive && s.activeSuperAdminCountLocked() <= 1 {
-			return nil, apperr.Conflict("必须保留至少一个启用中的超级管理员")
-		}
-		account.Status = status
+	if next.Role == "super_admin" && actor.Role != "super_admin" {
+		return nil, apperr.Forbidden("只有超级管理员可以授予超级管理员角色")
 	}
+	if actor.AdminID == adminID && (next.Role != account.Role || next.Status != account.Status) {
+		return nil, apperr.Forbidden("不能修改自己的管理员角色或启停状态")
+	}
+	if account.Role == "super_admin" && account.Status == identity.StatusActive && (next.Role != "super_admin" || next.Status != identity.StatusActive) && s.activeSuperAdminCountLocked() <= 1 {
+		return nil, apperr.Conflict("必须保留至少一个启用中的超级管理员")
+	}
+	invalidate := input.Password != nil || next.Role != account.Role || next.Status != account.Status || next.TwoFactor != account.TwoFactor || next.AllowDataScope != account.AllowDataScope
+	if invalidate {
+		if next.SessionVersion == math.MaxInt64 {
+			return nil, apperr.Conflict("账号会话版本已达到上限")
+		}
+		next.SessionVersion++
+	}
+	var passwordHash string
 	if input.Password != nil {
-		if len([]rune(*input.Password)) < 8 {
-			return nil, apperr.BadRequest("新密码至少需要 8 个字符")
-		}
-		hash, err := identity.HashPassword(*input.Password)
+		passwordHash, err = identity.HashPassword(*input.Password)
 		if err != nil {
-			return nil, apperr.BadRequest(err.Error())
+			return nil, apperr.Internal("准备管理员凭据失败")
 		}
-		s.adminCredentials[adminID] = credential{Hash: hash}
 	}
-	s.auditLocked(actor, "admin.account.update", "admin", account.ID, "更新管理员 "+account.Username)
-	result := copyValue(*account)
-	result.Permissions = identity.AdminPermissions(result.Role)
+	next.UpdatedAt = timestamp.Next(account.UpdatedAt, time.Now().UTC())
+	before, after := adminAccountAudit(*account), adminAccountAudit(next)
+	after["passwordReset"], after["sessionsInvalidated"] = input.Password != nil, invalidate
+	s.admins[adminID] = &next
+	if input.Password != nil {
+		s.adminCredentials[adminID] = credential{Hash: passwordHash}
+		delete(s.loginFailures, "admin:"+strings.ToLower(next.Username))
+	}
+	s.auditChangeLocked(actor, "admin.account.update", "admin", adminID, "更新管理员 "+next.Username+"："+reason, before, after)
+	s.markDirtyLocked()
+	result := copyValue(next)
 	return &result, nil
 }
 

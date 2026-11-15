@@ -1,9 +1,6 @@
 package app
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -17,22 +14,14 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-type notarizedSnapshot struct {
-	SchemaVersion int           `json:"schemaVersion"`
-	WorkID        string        `json:"workId"`
-	PublicationID string        `json:"publicationId"`
-	Title         string        `json:"title"`
-	Summary       string        `json:"summary"`
-	AuthorID      string        `json:"authorId"`
-	Kind          string        `json:"kind"`
-	Revision      int64         `json:"revision"`
-	Pages         []editor.Page `json:"pages"`
-	PublishedAt   *time.Time    `json:"publishedAt,omitempty"`
-}
+type notarizedSnapshot = notary.Snapshot
 
 func (s *Service) CreateNotary(userID, workID string) (*notary.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.TrimSpace(s.cfg.NotarySigningKey) == "" {
+		return nil, apperr.Internal("存证签名服务尚未配置")
+	}
 	work, appErr := s.currentWorkLocked(userID, workID)
 	if appErr != nil {
 		return nil, appErr
@@ -52,24 +41,10 @@ func (s *Service) CreateNotary(userID, workID string) (*notary.Record, error) {
 	}
 	now := time.Now().UTC()
 	certificateNo := "SP-" + now.Format("2006") + "-" + strings.ToUpper(strings.ReplaceAll(idgen.New("cert"), "-", ""))
-	snapshot := notarizedSnapshot{
-		SchemaVersion: 1,
-		WorkID:        publication.WorkID,
-		PublicationID: publication.ID,
-		Title:         publication.Title,
-		Summary:       publication.Summary,
-		AuthorID:      publication.AuthorID,
-		Kind:          publication.Kind,
-		Revision:      publication.Revision,
-		Pages:         copyValue(publication.Pages),
-		PublishedAt:   publication.PublishedAt,
-	}
-	body, err := json.Marshal(snapshot)
+	contentHash, err := notary.HashPublication(*publication)
 	if err != nil {
 		return nil, apperr.Internal("生成存证快照失败")
 	}
-	hash := sha256.Sum256(body)
-	contentHash := hex.EncodeToString(hash[:])
 	record := &notary.Record{
 		ID:              idgen.New("ntr"),
 		CertificateNo:   certificateNo,
@@ -91,26 +66,25 @@ func (s *Service) CreateNotary(userID, workID string) (*notary.Record, error) {
 	s.notaries[certificateNo] = record
 	s.addNotificationLocked(userID, "system", "作品数字存证已生成", "《"+publication.Title+"》已生成可验证的数字存证证书。", "/works")
 	s.auditLocked(actorFromUser(userID, work.OwnerName), "notary.create", "publication", publication.ID, "生成数字存证 "+certificateNo)
+	s.markDirtyLocked()
 	result := copyValue(*record)
 	return &result, nil
 }
 
-func (s *Service) GetNotary(userID, workID string) (*notary.Record, error) {
+func (s *Service) cachedNotary(userID, workID string) (*notary.Record, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
 		return nil, appErr
 	}
-	for _, record := range s.notaries {
-		if record.WorkID == workID && record.Status == "active" {
-			result := copyValue(*record)
-			return &result, nil
-		}
+	if record := s.latestNotaryLocked(workID); record != nil {
+		result := copyValue(*record)
+		return &result, nil
 	}
 	return nil, nil
 }
 
-func (s *Service) VerifyNotary(certificateNo string) (*notary.Verification, error) {
+func (s *Service) cachedNotaryVerification(certificateNo string) (*notary.Verification, error) {
 	certificateNo = strings.TrimSpace(certificateNo)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -118,43 +92,19 @@ func (s *Service) VerifyNotary(certificateNo string) (*notary.Verification, erro
 	if record == nil {
 		return nil, apperr.NotFound("存证证书不存在")
 	}
-	signatureValid := hmac.Equal([]byte(record.Signature), []byte(s.notarySignature(*record)))
-	contentMatches := false
-	message := "签名有效，但当前无法读取发布快照"
+	snapshotHash := ""
+	available, metadataMatches, readable := false, false, false
 	if publication := s.publications[record.PublicationID]; publication != nil {
-		body, err := json.Marshal(notarizedSnapshot{
-			SchemaVersion: 1,
-			WorkID:        publication.WorkID,
-			PublicationID: publication.ID,
-			Title:         publication.Title,
-			Summary:       publication.Summary,
-			AuthorID:      publication.AuthorID,
-			Kind:          publication.Kind,
-			Revision:      publication.Revision,
-			Pages:         publication.Pages,
-			PublishedAt:   publication.PublishedAt,
-		})
+		hash, err := notary.HashPublication(*publication)
 		if err == nil {
-			hash := sha256.Sum256(body)
-			contentMatches = hex.EncodeToString(hash[:]) == record.ContentHash
+			snapshotHash = hash
+			available = true
 		}
+		metadataMatches = notary.MatchesPublication(*record, *publication)
+		readable = s.publicationVisibleLocked(publication)
 	}
-	valid := signatureValid && contentMatches
-	if valid {
-		message = "存证签名与发布快照哈希一致"
-	} else if !signatureValid {
-		message = "存证签名校验失败"
-	} else if !contentMatches {
-		message = "发布快照与存证哈希不一致"
-	}
-	recordCopy := copyValue(*record)
-	return &notary.Verification{
-		Valid:              valid,
-		ContentHashMatches: contentMatches,
-		SignatureValid:     signatureValid,
-		Message:            message,
-		Certificate:        recordCopy,
-	}, nil
+	result := notary.Verify(copyValue(*record), s.cfg.NotarySigningKey, snapshotHash, available, metadataMatches, readable)
+	return &result, nil
 }
 
 func (s *Service) DownloadNotaryCertificate(userID, workID string) (*media.Artifact, error) {
@@ -163,15 +113,16 @@ func (s *Service) DownloadNotaryCertificate(userID, workID string) (*media.Artif
 	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
 		return nil, appErr
 	}
-	var record *notary.Record
-	for _, candidate := range s.notaries {
-		if candidate.WorkID == workID && candidate.Status == "active" {
-			record = candidate
-			break
-		}
-	}
+	record := s.latestNotaryLocked(workID)
 	if record == nil {
 		return nil, apperr.NotFound("请先申请数字存证")
+	}
+	name := record.CertificateNo + "-数字存证.json"
+	for _, existing := range s.artifacts {
+		if existing.Artifact.OwnerID == userID && existing.Artifact.Name == name && existing.Artifact.Status == "ready" && existing.Artifact.ExpiresAt.After(time.Now()) {
+			result := copyValue(existing.Artifact)
+			return &result, nil
+		}
 	}
 	payload, err := json.MarshalIndent(map[string]any{
 		"schemaVersion": 1,
@@ -193,7 +144,7 @@ func (s *Service) DownloadNotaryCertificate(userID, workID string) (*media.Artif
 		Artifact: media.Artifact{
 			ID:        artifactID,
 			OwnerID:   userID,
-			Name:      record.CertificateNo + "-数字存证.json",
+			Name:      name,
 			MimeType:  "application/json; charset=utf-8",
 			Size:      int64(len(payload)),
 			URL:       s.absoluteURL("/api/v1/artifacts/" + artifactID + "/download"),
@@ -204,21 +155,26 @@ func (s *Service) DownloadNotaryCertificate(userID, workID string) (*media.Artif
 		Body: payload,
 	}
 	s.artifacts[artifactID] = artifact
+	s.markDirtyLocked()
 	result := copyValue(artifact.Artifact)
 	return &result, nil
 }
 
 func (s *Service) notarySignature(record notary.Record) string {
-	mac := hmac.New(sha256.New, []byte(s.cfg.NotarySigningKey))
-	_, _ = mac.Write([]byte(strings.Join([]string{
-		record.CertificateNo,
-		record.ContentHash,
-		record.IssuedAt.UTC().Format(time.RFC3339Nano),
-		record.Issuer,
-		record.OwnerID,
-		record.PublicationID,
-	}, "|")))
-	return hex.EncodeToString(mac.Sum(nil))
+	return notary.Signature(record, s.cfg.NotarySigningKey)
+}
+
+func (s *Service) latestNotaryLocked(workID string) *notary.Record {
+	var latest *notary.Record
+	for _, record := range s.notaries {
+		if record.WorkID != workID || record.Status != "active" {
+			continue
+		}
+		if latest == nil || record.IssuedAt.After(latest.IssuedAt) || record.IssuedAt.Equal(latest.IssuedAt) && record.CertificateNo < latest.CertificateNo {
+			latest = record
+		}
+	}
+	return latest
 }
 
 func (s *Service) latestPublishedLocked(workID string) *editor.Publication {
@@ -227,7 +183,7 @@ func (s *Service) latestPublishedLocked(workID string) *editor.Publication {
 		if publication.WorkID != workID || publication.Status != content.StatusPublished {
 			continue
 		}
-		if latest == nil || publication.Revision > latest.Revision {
+		if latest == nil || editor.NewerPublication(*publication, *latest) {
 			latest = publication
 		}
 	}

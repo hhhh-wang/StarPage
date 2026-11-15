@@ -28,7 +28,12 @@ func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listJobs(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.ListJobs(userID(r), jobFilter(r)))
+	jobs, err := s.service.ListJobs(userID(r), jobFilter(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, jobs)
 }
 
 func (s *server) cancelJob(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +56,7 @@ func (s *server) retryJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.RetryJob(userID(r), jobID)
+	job, err := s.service.RetryJob(userID(r), jobID, requestID(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -81,7 +86,7 @@ func (s *server) jobEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apperr.Unauthorized("请先登录"))
 		return
 	}
-	actor, err := s.service.VerifyUserToken(token)
+	actor, err := s.service.VerifyUserTokenContext(r.Context(), token)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -182,6 +187,7 @@ func (s *server) runTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
+		RequestKey string         `json:"requestKey"`
 		WorkID     string         `json:"workId"`
 		Prompt     string         `json:"prompt"`
 		Provider   string         `json:"provider"`
@@ -193,6 +199,8 @@ func (s *server) runTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
+		RequestKey: input.RequestKey,
 		WorkID:     input.WorkID,
 		Capability: tool.Capability,
 		Tool:       tool.Key,
@@ -209,7 +217,13 @@ func (s *server) runTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) presets(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Presets(userID(r)))
+	rows, err := s.service.PresetsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) createPreset(w http.ResponseWriter, r *http.Request) {
@@ -245,7 +259,13 @@ func (s *server) markPresetUsed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminOfficialPresets(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminOfficialPresets())
+	rows, err := s.service.AdminOfficialPresetsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminUpsertOfficialPreset(w http.ResponseWriter, r *http.Request) {
@@ -277,15 +297,33 @@ func (s *server) adminDeleteOfficialPreset(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) voices(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Voices())
+	catalog, err := s.service.CreativeCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog.Voices)
 }
 
 func (s *server) music(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.MusicLibrary())
+	catalog, err := s.service.CreativeCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog.Music)
 }
 
 func (s *server) styles(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Styles())
+	catalog, err := s.service.CreativeCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog.Styles)
 }
 
 func (s *server) characterMotionCatalog(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +331,12 @@ func (s *server) characterMotionCatalog(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) cardThemes(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.CardThemes())
+	values, err := s.service.CardThemesContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +347,7 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		Watermark    bool   `json:"watermark"`
 		Bleed        bool   `json:"bleed"`
 		IncludeAudio bool   `json:"includeAudio"`
+		RequestKey   string `json:"requestKey"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
@@ -321,6 +365,8 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
+		RequestID:  requestID(r),
+		RequestKey: input.RequestKey,
 		WorkID:     input.WorkID,
 		Capability: ai.CapExport,
 		Prompt:     "导出 " + format,
@@ -341,7 +387,12 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listExports(w http.ResponseWriter, r *http.Request) {
 	filter := app.JobFilter{Capability: ai.CapExport, Page: queryInt(r, "page", 1), PageSize: queryInt(r, "pageSize", 20)}
-	writeSuccess(w, r, http.StatusOK, s.service.ListJobs(userID(r), filter))
+	jobs, err := s.service.ListJobs(userID(r), filter)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, jobs)
 }
 
 func firstNonEmptyString(values ...string) string {

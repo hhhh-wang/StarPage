@@ -50,14 +50,14 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 	router.Use(middleware.RealIP)
 	router.Use(middleware.Recoverer)
 	router.Use(s.globalAPIRateLimit)
-	router.Use(s.maintenanceGate)
 	router.Use(s.requestLogger)
 	router.Use(securityHeaders)
 	router.Use(middleware.Timeout(60 * time.Second))
 	router.Use(s.persistMutations)
+	router.Use(s.maintenanceGate)
 	router.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.AllowedOrigins,
-		AllowedMethods:   []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+		AllowedMethods:   []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID", "X-Admin-Token", "X-Org-Token"},
 		ExposedHeaders:   []string{"X-Request-ID", "X-Trace-ID", "Content-Disposition"},
 		AllowCredentials: true,
@@ -71,6 +71,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 	router.Post("/webhooks/payment", s.paymentWebhook)
 	router.Post("/webhooks/wechat-pay", s.wechatPayWebhook)
 	router.Post("/internal/jobs/{jobID}/process", s.processWorkerJob)
+	router.Post("/internal/jobs/{jobID}/fail", s.failWorkerJob)
 
 	router.Route("/api/v1", func(r chi.Router) {
 		r.Get("/healthz", healthHandler(cfg, "user-api"))
@@ -87,6 +88,12 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireUser)
+			r.Get("/media/assets/{assetID}/content", s.assetContent)
+			r.Head("/media/assets/{assetID}/content", s.assetContent)
+			r.Get("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Head("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Get("/media/artworks/{filename}", s.artwork)
+			r.Head("/media/artworks/{filename}", s.artwork)
 
 			r.Post("/auth/logout", s.logout)
 			r.Get("/me", s.me)
@@ -152,8 +159,10 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/works/{workID}/notary", s.getNotary)
 			r.Post("/works/{workID}/notary", s.createNotary)
 			r.Get("/works/{workID}/notary/certificate", s.downloadNotaryCertificate)
+			r.Post("/works/{workID}/notary/certificate", s.downloadNotaryCertificate)
 
 			r.Get("/series", s.listSeries)
+			r.Get("/series/{seriesID}", s.getSeries)
 			r.Post("/series", s.createSeries)
 			r.Patch("/series/{seriesID}", s.patchSeries)
 			r.Post("/series/{seriesID}/reorder", s.reorderSeries)
@@ -171,6 +180,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/characters/{characterID}/versions", s.libraryCharacterVersions)
 			r.Post("/characters/{characterID}/versions/{versionID}/restore", s.restoreLibraryCharacterVersion)
 			r.Post("/characters/{characterID}/duplicate", s.duplicateLibraryCharacter)
+			r.Post("/characters/{characterID}/use", s.useLibraryCharacter)
 			r.Patch("/characters/{characterID}", s.updateLibraryCharacter)
 			r.Delete("/characters/{characterID}", s.deleteLibraryCharacter)
 			r.With(s.rateLimitedActor(30, time.Minute, "generation")).Post("/characters/{characterID}/generate", s.generateLibraryCharacter)
@@ -200,6 +210,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/billing/free-quota/claim", s.claimDailyPoints)
 			r.Get("/billing/ledger", s.billingLedger)
 			r.Get("/billing/plans", s.billingPlans)
+			r.Get("/billing/point-packages", s.billingPointPackages)
 			r.Get("/billing/pricing", s.billingPricing)
 			r.Get("/billing/subscription", s.billingSubscription)
 			r.Get("/billing/orders", s.billingOrders)
@@ -229,10 +240,13 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/community/publications/{publicationID}/favorite", s.toggleFavorite)
 			r.Post("/community/publications/{publicationID}/comments", s.addComment)
 			r.Post("/community/reports", s.submitReport)
+			r.Get("/community/reports", s.myReports)
 			r.Get("/me/activity-signups", s.myActivitySignups)
 			r.Get("/me/assignments", s.myAssignments)
 			r.Post("/me/assignments/{assignmentID}/submissions", s.submitAssignment)
 			r.Get("/me/course-progress/{courseID}", s.courseLearningProgress)
+			r.Get("/me/courses", s.studentCourses)
+			r.Get("/me/courses/{courseID}", s.learningCourse)
 			r.Post("/me/course-progress/{courseID}/lessons/{lessonID}/complete", s.completeCourseLesson)
 			r.Delete("/me/course-progress/{courseID}/lessons/{lessonID}/complete", s.uncompleteCourseLesson)
 
@@ -277,8 +291,11 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/kids/home", s.kidsHome)
 			r.Get("/notary/{certificateNo}", s.verifyNotary)
 			r.Get("/artworks/{filename}", s.artwork)
+			r.Head("/artworks/{filename}", s.artwork)
 			r.Get("/assets/{assetID}/content", s.assetContent)
+			r.Head("/assets/{assetID}/content", s.assetContent)
 			r.Get("/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Head("/assets/{assetID}/thumb", s.assetThumbnail)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(s.rateLimited(30, time.Minute, "public-write"))
@@ -305,6 +322,12 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		r.With(s.rateLimited(30, time.Minute, "admin-refresh")).Post("/auth/refresh", s.adminRefresh)
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin(""))
+			r.Get("/media/assets/{assetID}/content", s.assetContent)
+			r.Head("/media/assets/{assetID}/content", s.assetContent)
+			r.Get("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Head("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Get("/media/artworks/{filename}", s.artwork)
+			r.Head("/media/artworks/{filename}", s.artwork)
 			r.Get("/auth/me", s.adminMe)
 			r.Post("/auth/logout", s.logout)
 		})
@@ -331,12 +354,16 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/courses", s.adminCourses)
 			r.Get("/course-schools", s.adminCourseSchools)
 			r.Get("/learning-analytics", s.adminLearningAnalytics)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin("courses.export"))
 			r.Get("/learning-analytics/export", s.adminLearningExport)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("courses.write"))
 			r.Post("/courses", s.adminUpsertCourse)
 			r.Patch("/courses/{courseID}", s.adminUpsertCourse)
+			r.Patch("/courses/{courseID}/status", s.adminCourseStatus)
 			r.Delete("/courses/{courseID}", s.adminDeleteCourse)
 		})
 
@@ -363,6 +390,10 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		})
 
 		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin("works.preview"))
+			r.Get("/publications/{publicationID}", s.adminPublication)
+		})
+		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("works.read"))
 			r.Get("/works", s.adminWorks)
 			r.Get("/works/{workID}", s.adminWork)
@@ -388,6 +419,9 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Use(s.requireAdmin("reviews.read"))
 			r.Get("/reviews", s.adminReviews)
 			r.Get("/moderation", s.adminModeration)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin("reports.read"))
 			r.Get("/reports", s.adminReports)
 		})
 		r.Group(func(r chi.Router) {
@@ -396,6 +430,9 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/reviews/{reviewID}/reject", s.adminRejectReview)
 			r.Post("/moderation/{moderationID}/approve", s.adminApproveModeration)
 			r.Post("/moderation/{moderationID}/reject", s.adminRejectModeration)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin("reports.write"))
 			r.Post("/reports/{reportID}/resolve", s.adminResolveReport)
 			r.Post("/reports/batch", s.adminBatchResolveReports)
 		})
@@ -411,6 +448,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/coupons", s.adminCoupons)
 			r.Get("/channels", s.adminChannels)
 			r.Get("/points/reconciliation", s.adminPointsReconciliation)
+			r.Get("/points/users/{userID}/ledger", s.adminUserLedger)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("billing.write"))
@@ -444,6 +482,11 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("jobs.read"))
 			r.Get("/jobs", s.adminJobs)
+			r.Get("/jobs/{jobID}", s.adminJob)
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAdmin("jobs.write"))
+			r.Get("/jobs/{jobID}/retry-estimate", s.adminRetryEstimate)
 			r.Post("/jobs/{jobID}/retry", s.adminRetryJob)
 			r.Post("/jobs/{jobID}/cancel", s.adminCancelJob)
 		})
@@ -550,40 +593,48 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		r.With(s.rateLimited(30, time.Minute, "org-refresh")).Post("/auth/refresh", s.orgRefresh)
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireOrg)
+			r.Get("/media/assets/{assetID}/content", s.assetContent)
+			r.Head("/media/assets/{assetID}/content", s.assetContent)
+			r.Get("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Head("/media/assets/{assetID}/thumb", s.assetThumbnail)
+			r.Get("/media/artworks/{filename}", s.artwork)
+			r.Head("/media/artworks/{filename}", s.artwork)
 			r.Get("/auth/me", s.orgMe)
 			r.Post("/auth/logout", s.logoutOrg)
 			r.Get("/dashboard", s.orgDashboard)
-			r.Get("/members", s.orgMembers)
+			r.With(s.requireOrgPermission("members.read")).Get("/members", s.orgMembers)
 			r.Post("/members", s.orgCreateMember)
 			r.Post("/members/import", s.orgImportMembers)
 			r.Patch("/members/{memberID}/status", s.orgUpdateMemberStatus)
 			r.Patch("/members/{memberID}/guardian", s.orgUpdateMemberGuardian)
-			r.Get("/classes", s.orgClasses)
+			r.With(s.requireOrgPermission("classes.read")).Get("/classes", s.orgClasses)
 			r.Post("/classes", s.orgCreateClass)
-			r.Get("/courses", s.orgCourses)
+			r.With(s.requireOrgPermission("courses.read")).Get("/courses", s.orgCourses)
 			r.Post("/courses", s.orgUpsertCourse)
 			r.Patch("/courses/{courseID}", s.orgUpsertCourse)
-			r.Get("/templates", s.orgTemplates)
+			r.With(s.requireOrgPermission("courses.read")).Get("/templates", s.orgTemplates)
 			r.Post("/templates", s.orgUpsertTemplate)
 			r.Patch("/templates/{templateID}", s.orgUpsertTemplate)
 			r.Post("/templates/{templateID}/use", s.orgUseTemplate)
-			r.Get("/assignments", s.orgAssignments)
+			r.With(s.requireOrgPermission("classes.read")).Get("/assignments", s.orgAssignments)
 			r.Post("/assignments", s.orgCreateAssignment)
 			r.Get("/assignments/{assignmentID}/submissions", s.orgAssignmentSubmissions)
 			r.Post("/submissions/{submissionID}/review", s.orgReviewAssignmentSubmission)
-			r.Get("/works", s.orgWorks)
-			r.Get("/exhibitions", s.orgExhibitions)
+			r.With(s.requireOrgPermission("works.read")).Get("/works", s.orgWorks)
+			r.Get("/works/{workID}/preview", s.orgWorkPreview)
+			r.With(s.requireOrgPermission("works.read")).Get("/exhibitions", s.orgExhibitions)
 			r.Post("/exhibitions", s.orgUpsertExhibition)
 			r.Patch("/exhibitions/{exhibitionID}", s.orgUpsertExhibition)
 			r.Delete("/exhibitions/{exhibitionID}", s.orgDeleteExhibition)
-			r.Get("/assets", s.orgAssets)
-			r.Get("/works/featured", s.orgFeaturedWorks)
+			r.With(s.requireOrgPermission("works.read")).Get("/assets", s.orgAssets)
+			r.With(s.requireOrgPermission("works.read")).Get("/works/featured", s.orgFeaturedWorks)
 			r.Post("/works/{workID}/feature", s.orgFeatureWork)
 			r.Delete("/works/{workID}/feature", s.orgUnfeatureWork)
-			r.Get("/quota", s.orgQuota)
+			r.With(s.requireOrgPermission("quota.read")).Get("/quota", s.orgQuota)
 			r.Post("/quota/allocate", s.orgAllocatePoints)
 			r.Patch("/settings", s.orgUpdateSettings)
-			r.Get("/audit", s.orgAudit)
+			r.With(s.requireOrgPermission("audit.read")).Get("/audit", s.orgAudit)
+			r.Get("/operations/{requestKey}", s.orgOperation)
 			r.Get("/learning/export", s.orgLearningExport)
 		})
 	})
@@ -608,6 +659,11 @@ func (s *server) root(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) publicConfig(w http.ResponseWriter, r *http.Request) {
+	siteSettings, err := s.service.PublicSettingsContext(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	writeSuccess(w, r, http.StatusOK, map[string]any{
 		"environment": s.cfg.Environment,
 		"features": map[string]bool{
@@ -617,7 +673,7 @@ func (s *server) publicConfig(w http.ResponseWriter, r *http.Request) {
 			"wechatPay":     s.service.WeChatPayAvailable(),
 		},
 		"agreementVersion": "2026-01",
-		"site":             s.service.PublicSettings(),
+		"site":             siteSettings,
 	})
 }
 

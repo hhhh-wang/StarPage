@@ -16,7 +16,12 @@ func (s *server) exportPersonalData(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) accountDeletionStatus(w http.ResponseWriter, r *http.Request) {
-	request := s.service.AccountDeletion(userID(r))
+	request, err := s.service.AccountDeletionContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, request)
 }
 

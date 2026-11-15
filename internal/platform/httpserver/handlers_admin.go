@@ -4,23 +4,41 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hhhh-wang/starpage/internal/app"
 	"github.com/hhhh-wang/starpage/internal/billing"
 	"github.com/hhhh-wang/starpage/internal/cms"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) adminDashboard(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminDashboard())
+	value, err := s.service.AdminDashboardContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, value)
 }
 
 func (s *server) adminAnalytics(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminAnalytics())
+	value, err := s.service.AdminAnalyticsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, value)
 }
 
 func (s *server) adminUsers(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminUsers(queryString(r, "q", ""), queryString(r, "status", "")))
+	rows, err := s.service.AdminUsersContext(r.Context(), actorFrom(r), queryString(r, "q", ""), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminUser(w http.ResponseWriter, r *http.Request) {
@@ -29,11 +47,12 @@ func (s *server) adminUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	user, appErr := s.service.AdminUser(userIDValue)
+	user, appErr := s.service.AdminUserContext(r.Context(), actorFrom(r), userIDValue)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, user)
 }
 
@@ -43,11 +62,12 @@ func (s *server) adminUserSessions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	sessions, err := s.service.AdminUserSessions(userID)
+	sessions, err := s.service.AdminUserSessionsContext(r.Context(), actorFrom(r), userID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, sessions)
 }
 
@@ -57,7 +77,14 @@ func (s *server) adminRevokeUserSessions(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	count, err := s.service.AdminRevokeUserSessions(actorFrom(r), userID)
+	input, err := decodeJSON[struct {
+		Reason string `json:"reason"`
+	}](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	count, err := s.service.AdminRevokeUserSessions(actorFrom(r), userID, input.Reason)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -124,7 +151,13 @@ func (s *server) adminAdjustPoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminWorks(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminWorks(queryString(r, "q", ""), queryString(r, "status", ""), queryString(r, "type", "")))
+	rows, err := s.service.AdminWorksContext(r.Context(), actorFrom(r), queryString(r, "q", ""), queryString(r, "status", ""), queryString(r, "type", ""), false)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminWork(w http.ResponseWriter, r *http.Request) {
@@ -133,12 +166,27 @@ func (s *server) adminWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.AdminWork(workID)
+	work, appErr := s.service.AdminWorkContext(r.Context(), actorFrom(r), workID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, work)
+}
+
+func (s *server) adminPublication(w http.ResponseWriter, r *http.Request) {
+	id, err := requirePathParam(r, "publicationID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	publication, err := s.service.AdminPublicationContext(r.Context(), actorFrom(r), id)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, publication)
 }
 
 func (s *server) adminTakeDownWork(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +260,13 @@ func (s *server) adminBatchRestoreWorks(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) adminDeletedWorks(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminDeletedWorks(queryString(r, "q", "")))
+	rows, err := s.service.AdminWorksContext(r.Context(), actorFrom(r), queryString(r, "q", ""), "", "", true)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminRestoreDeletedWork(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +316,13 @@ func (s *server) adminPatchWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminSeries(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminSeries())
+	rows, err := s.service.AdminSeriesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminPatchSeries(w http.ResponseWriter, r *http.Request) {
@@ -285,11 +345,22 @@ func (s *server) adminPatchSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminReviews(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminReviews(queryString(r, "status", "")))
+	result, err := s.service.AdminReviewsContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) adminModeration(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.ModerationItems(queryString(r, "status", "")))
+	rows, err := s.service.ModerationItemsContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminApproveModeration(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +402,12 @@ func (s *server) adminRejectModeration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminReports(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminReports(queryString(r, "status", "")))
+	result, err := s.service.AdminReportsContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) adminApproveReview(w http.ResponseWriter, r *http.Request) {
@@ -392,15 +468,40 @@ func (s *server) adminResolveReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminOrders(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminOrders(queryString(r, "status", "")))
+	items, err := s.service.AdminOrdersContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
+}
+
+func (s *server) adminUserLedger(w http.ResponseWriter, r *http.Request) {
+	value, err := s.service.AdminLedgerContext(r.Context(), actorFrom(r), pathParam(r, "userID"), queryInt(r, "page", 1))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, value)
 }
 
 func (s *server) adminInvoices(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminInvoices())
+	items, err := s.service.AdminInvoicesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminPlans(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminPlans())
+	items, err := s.service.AdminPlansContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminRefundOrder(w http.ResponseWriter, r *http.Request) {
@@ -588,7 +689,13 @@ func (s *server) adminClearUserRateLimit(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) adminCreativeCatalog(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminCreativeCatalog())
+	catalog, err := s.service.AdminCreativeCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog)
 }
 
 func (s *server) adminUpdateVoice(w http.ResponseWriter, r *http.Request) {
@@ -689,17 +796,33 @@ func (s *server) adminUpdatePricing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminPricingVersions(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.PricingVersions(queryString(r, "capability", "")))
+	rows, err := s.service.PricingVersionsContext(r.Context(), actorFrom(r), queryString(r, "capability", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminProviders(w http.ResponseWriter, r *http.Request) {
-	providers, models := s.service.AdminProviders()
-	writeSuccess(w, r, http.StatusOK, map[string]any{"providers": providers, "models": models})
+	catalog, err := s.service.AdminProviderCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog)
 }
 
 func (s *server) adminModels(w http.ResponseWriter, r *http.Request) {
-	_, models := s.service.AdminProviders()
-	writeSuccess(w, r, http.StatusOK, models)
+	catalog, err := s.service.AdminProviderCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, catalog.Models)
 }
 
 func (s *server) adminUpdateProvider(w http.ResponseWriter, r *http.Request) {
@@ -741,7 +864,41 @@ func (s *server) adminUpdateModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminJobs(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminJobs(queryString(r, "status", ""), queryString(r, "capability", "")))
+	if r.URL.Query().Has("page") {
+		page, err := s.service.AdminJobPageContext(r.Context(), actorFrom(r), app.AdminJobFilter{Status: queryString(r, "status", ""), Capability: queryString(r, "capability", ""), Query: queryString(r, "q", ""), RequestKey: queryString(r, "requestKey", ""), Page: queryInt(r, "page", 1), PageSize: queryInt(r, "pageSize", 20)})
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeSuccess(w, r, http.StatusOK, page)
+		return
+	}
+	rows, err := s.service.AdminJobsContext(r.Context(), actorFrom(r), queryString(r, "status", ""), queryString(r, "capability", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
+}
+
+func (s *server) adminJob(w http.ResponseWriter, r *http.Request) {
+	job, err := s.service.AdminJobContext(r.Context(), actorFrom(r), pathParam(r, "jobID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, job)
+}
+func (s *server) adminRetryEstimate(w http.ResponseWriter, r *http.Request) {
+	estimate, err := s.service.AdminRetryEstimate(actorFrom(r), pathParam(r, "jobID"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, estimate)
 }
 
 func (s *server) adminRetryJob(w http.ResponseWriter, r *http.Request) {
@@ -750,7 +907,12 @@ func (s *server) adminRetryJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, appErr := s.service.AdminRetryJob(actorFrom(r), jobID)
+	input, err := decodeJSON[app.AdminRetryInput](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	job, appErr := s.service.RetryAdminJob(actorFrom(r), jobID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -764,7 +926,14 @@ func (s *server) adminCancelJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, appErr := s.service.AdminCancelJob(actorFrom(r), jobID)
+	input, err := decodeJSON[struct {
+		Reason string `json:"reason"`
+	}](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	job, appErr := s.service.AdminCancelJob(actorFrom(r), jobID, input.Reason)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -773,11 +942,16 @@ func (s *server) adminCancelJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminArticles(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminArticles(actorFrom(r)))
+	catalog, err := s.service.AdminCMSCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, catalog.Articles)
 }
 
 func (s *server) adminUpsertArticle(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[cms.Article](w, r)
+	input, err := decodeJSON[cms.ArticleInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -785,7 +959,7 @@ func (s *server) adminUpsertArticle(w http.ResponseWriter, r *http.Request) {
 	if articleID := pathParam(r, "articleID"); articleID != "" {
 		input.ID = articleID
 	}
-	article, appErr := s.service.UpsertArticle(actorFrom(r), input)
+	article, appErr := s.service.SaveArticle(actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -813,11 +987,21 @@ func (s *server) adminReviewArticle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminActivities(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminActivities(actorFrom(r)))
+	items, err := s.service.AdminActivitiesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminBanners(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminBanners(actorFrom(r)))
+	catalog, err := s.service.AdminCMSCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, catalog.Banners)
 }
 
 func (s *server) adminUpsertBanner(w http.ResponseWriter, r *http.Request) {
@@ -838,7 +1022,12 @@ func (s *server) adminUpsertBanner(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminNotices(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminNotices(actorFrom(r)))
+	catalog, err := s.service.AdminCMSCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, catalog.Notices)
 }
 
 func (s *server) adminUpsertNotice(w http.ResponseWriter, r *http.Request) {
@@ -859,7 +1048,12 @@ func (s *server) adminUpsertNotice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminFAQs(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminFAQs(actorFrom(r)))
+	catalog, err := s.service.AdminCMSCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, catalog.FAQs)
 }
 
 func (s *server) adminUpsertFAQ(w http.ResponseWriter, r *http.Request) {
@@ -880,7 +1074,12 @@ func (s *server) adminUpsertFAQ(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminActivitySignups(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminActivitySignups(queryString(r, "activityId", ""), queryString(r, "status", "")))
+	items, err := s.service.AdminActivitySignupsContext(r.Context(), actorFrom(r), queryString(r, "activityId", ""), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminExportActivitySignups(w http.ResponseWriter, r *http.Request) {
@@ -889,13 +1088,14 @@ func (s *server) adminExportActivitySignups(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, err)
 		return
 	}
-	content, filename, err := s.service.ActivitySignupCSV(activityID)
+	content, filename, err := s.service.ActivitySignupCSV(actorFrom(r), activityID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(content)
 }
@@ -951,7 +1151,12 @@ func (s *server) adminBroadcastNotifications(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *server) adminBroadcasts(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminBroadcasts())
+	values, err := s.service.AdminBroadcastsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminCancelBroadcast(w http.ResponseWriter, r *http.Request) {
@@ -961,13 +1166,14 @@ func (s *server) adminCancelBroadcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		Reason string `json:"reason"`
+		Reason            string     `json:"reason"`
+		ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	broadcast, appErr := s.service.CancelBroadcast(actorFrom(r), broadcastID, input.Reason)
+	broadcast, appErr := s.service.CancelBroadcastVersion(actorFrom(r), broadcastID, input.Reason, input.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -976,11 +1182,21 @@ func (s *server) adminCancelBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminNotificationTemplates(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminNotificationTemplates())
+	values, err := s.service.AdminNotificationTemplatesContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminTopics(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminTopics(actorFrom(r)))
+	catalog, err := s.service.AdminCMSCatalogContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, catalog.Topics)
 }
 
 func (s *server) adminUpsertTopic(w http.ResponseWriter, r *http.Request) {
@@ -1032,7 +1248,16 @@ func (s *server) adminDeleteNotificationTemplate(w http.ResponseWriter, r *http.
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.DeleteNotificationTemplate(actorFrom(r), templateID); appErr != nil {
+	var expectedUpdatedAt *time.Time
+	if value := queryString(r, "expectedUpdatedAt", ""); value != "" {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, value)
+		if parseErr != nil {
+			writeError(w, r, apperr.BadRequest("通知模板版本格式无效"))
+			return
+		}
+		expectedUpdatedAt = &parsed
+	}
+	if appErr := s.service.DeleteNotificationTemplateVersion(actorFrom(r), templateID, expectedUpdatedAt); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
@@ -1040,7 +1265,12 @@ func (s *server) adminDeleteNotificationTemplate(w http.ResponseWriter, r *http.
 }
 
 func (s *server) adminFeedbacks(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminFeedbacks(queryString(r, "status", "")))
+	items, err := s.service.AdminFeedbacksContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminFeedbackArchive(w http.ResponseWriter, r *http.Request) {
@@ -1057,7 +1287,13 @@ func (s *server) adminFeedbackArchive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminInvites(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminInvites(queryString(r, "status", "")))
+	rows, err := s.service.AdminInvitesContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminReviewInvite(w http.ResponseWriter, r *http.Request) {
@@ -1120,11 +1356,21 @@ func (s *server) adminUpdateFeedbackStatus(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) adminAudits(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Audits(queryString(r, "prefix", "")))
+	values, err := s.service.AuditsContext(r.Context(), actorFrom(r), queryString(r, "prefix", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminFeatureFlags(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.FeatureFlags())
+	values, err := s.service.FeatureFlagsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, values)
 }
 
 func (s *server) adminUpdateFeatureFlag(w http.ResponseWriter, r *http.Request) {
@@ -1147,16 +1393,21 @@ func (s *server) adminUpdateFeatureFlag(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) adminSettings(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.Settings())
-}
-
-func (s *server) adminUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[app.SiteSettings](w, r)
+	settings, err := s.service.SettingsContext(r.Context())
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	settings, appErr := s.service.UpdateSettings(actorFrom(r), input)
+	writeSuccess(w, r, http.StatusOK, settings)
+}
+
+func (s *server) adminUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	input, err := decodeJSON[app.SiteSettingsInput](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	settings, appErr := s.service.SaveSettings(actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -1165,7 +1416,13 @@ func (s *server) adminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminExport(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminDataExport(actorFrom(r)))
+	data, err := s.service.AdminDataExport(actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, data)
 }
 
 func (s *server) adminExportCSV(w http.ResponseWriter, r *http.Request) {
@@ -1176,12 +1433,19 @@ func (s *server) adminExportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+filename+"\"")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }
 
 func (s *server) adminOrganizations(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminOrganizations())
+	rows, err := s.service.AdminOrganizationsContext(r.Context(), actorFrom(r), "users.read")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminCreateOrganization(w http.ResponseWriter, r *http.Request) {
@@ -1202,6 +1466,10 @@ func (s *server) adminBulkCreateOrganizations(w http.ResponseWriter, r *http.Req
 	input, err := decodeJSON[[]app.AdminOrganizationInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
+		return
+	}
+	if len(input) == 0 || len(input) > 100 {
+		writeError(w, r, apperr.BadRequest("每批需包含 1–100 个机构"))
 		return
 	}
 	created, failures := s.service.BulkCreateAdminOrganizations(actorFrom(r), input)
@@ -1228,9 +1496,12 @@ func (s *server) adminUpdateOrganization(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) adminActivitySubmissions(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminActivitySubmissions(
-		queryString(r, "activityId", ""), queryString(r, "status", ""),
-	))
+	items, err := s.service.AdminActivitySubmissionsContext(r.Context(), actorFrom(r), queryString(r, "activityId", ""), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminReviewActivitySubmission(w http.ResponseWriter, r *http.Request) {
@@ -1258,12 +1529,21 @@ func (s *server) adminScoreActivitySubmission(w http.ResponseWriter, r *http.Req
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.ActivityScoreInput](w, r)
+	input, err := decodeJSON[struct {
+		app.ActivityScoreInput
+		Score *int `json:"score"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	submission, appErr := s.service.ScoreActivitySubmission(actorFrom(r), submissionID, input)
+	if input.Score == nil {
+		writeError(w, r, apperr.BadRequest("评分不能为空"))
+		return
+	}
+	value := input.ActivityScoreInput
+	value.Score = *input.Score
+	submission, appErr := s.service.ScoreActivitySubmission(actorFrom(r), submissionID, value)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -1272,21 +1552,55 @@ func (s *server) adminScoreActivitySubmission(w http.ResponseWriter, r *http.Req
 }
 
 func (s *server) adminConsultations(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminConsultations())
+	items, err := s.service.AdminConsultationsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminCourses(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminCourses(
-		queryString(r, "q", ""), queryString(r, "status", ""), queryString(r, "schoolId", ""),
-	))
+	items, err := s.service.AdminCoursesContext(r.Context(), actorFrom(r), queryString(r, "q", ""), queryString(r, "status", ""), queryString(r, "schoolId", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, items)
 }
 
 func (s *server) adminCourseSchools(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminCourseSchools())
+	rows, err := s.service.AdminCourseSchoolsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
+}
+
+func (s *server) adminCourseStatus(w http.ResponseWriter, r *http.Request) {
+	input, err := decodeJSON[app.AdminCourseStatusInput](w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	course, err := s.service.SetAdminCourseStatus(actorFrom(r), pathParam(r, "courseID"), input)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, course)
 }
 
 func (s *server) adminTags(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminTags())
+	rows, err := s.service.AdminTagsContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminUpsertTag(w http.ResponseWriter, r *http.Request) {
@@ -1329,20 +1643,26 @@ func (s *server) adminTagSuggestedWorks(w http.ResponseWriter, r *http.Request) 
 			limit = parsed
 		}
 	}
-	works, appErr := s.service.AdminTagSuggestedWorks(tagID, limit)
+	works, appErr := s.service.AdminTagSuggestedWorksContext(r.Context(), actorFrom(r), tagID, limit)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, works)
 }
 
 func (s *server) adminLearningAnalytics(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminLearningAnalytics())
+	value, err := s.service.AdminLearningAnalyticsContext(r.Context(), actorFrom(r), "courses.read")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, value)
 }
 
 func (s *server) adminLearningExport(w http.ResponseWriter, r *http.Request) {
-	body, filename, appErr := s.service.AdminLearningExport(actorFrom(r))
+	body, filename, appErr := s.service.AdminLearningExportContext(r.Context(), actorFrom(r))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -1354,18 +1674,24 @@ func (s *server) adminLearningExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminExportJobs(w http.ResponseWriter, r *http.Request) {
-	writeSuccess(w, r, http.StatusOK, s.service.AdminExportJobs(queryString(r, "status", "")))
+	jobs, err := s.service.AdminExportJobsContext(r.Context(), actorFrom(r), queryString(r, "status", ""))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, jobs)
 }
 
 func (s *server) adminCreateExportJob(w http.ResponseWriter, r *http.Request) {
 	input, err := decodeJSON[struct {
-		Table string `json:"table"`
+		Table      string `json:"table"`
+		RequestKey string `json:"requestKey"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	job, appErr := s.service.StartAdminExportJob(actorFrom(r), input.Table)
+	job, appErr := s.service.CreateAdminExportJob(actorFrom(r), input.Table, input.RequestKey)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -1379,7 +1705,7 @@ func (s *server) adminExportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, appErr := s.service.AdminExportJob(jobID)
+	job, appErr := s.service.AdminExportJobContext(r.Context(), actorFrom(r), jobID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -1393,7 +1719,7 @@ func (s *server) adminDownloadExportJob(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	artifact, body, appErr := s.service.AdminExportJobArtifact(jobID)
+	artifact, body, appErr := s.service.AdminExportJobArtifactContext(r.Context(), actorFrom(r), jobID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

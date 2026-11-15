@@ -7,7 +7,12 @@ import (
 )
 
 func (s *server) guardianConsent(w http.ResponseWriter, r *http.Request) {
-	consent := s.service.GuardianConsent(userID(r))
+	consent, err := s.service.GuardianConsentContext(r.Context(), actorFrom(r))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, consent)
 }
 

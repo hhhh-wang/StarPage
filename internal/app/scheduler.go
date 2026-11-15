@@ -3,8 +3,7 @@ package app
 import "time"
 
 // publishScheduledArticles promotes due CMS articles from "scheduled" to
-// "published". It runs inside the persistence loop so a restart still picks up
-// overdue schedules on the first tick.
+// "published". The scheduler applies it inside the shared state commit boundary.
 func (s *Service) publishScheduledArticles(now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -30,7 +29,7 @@ func (s *Service) publishScheduledArticles(now time.Time) int {
 
 // runScheduledBroadcasts is the notification side of the same scheduler tick.
 // Keeping delivery in the scheduler means a restart still sends overdue
-// messages, and status transitions are persisted by the normal dirty loop.
+// messages, and commits status transitions before the next scheduler tick.
 func (s *Service) runScheduledBroadcasts(now time.Time) int {
 	return s.deliverScheduledBroadcasts(now)
 }
