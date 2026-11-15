@@ -11,6 +11,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/admin"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
+	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/media"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
@@ -57,6 +58,11 @@ func (s *Service) GetDocument(userID, workID string) (*editor.Document, error) {
 }
 
 func (s *Service) SaveDocument(userID, workID string, input editor.Document) (*editor.SaveResult, error) {
+	if _, direct := s.documentStore.(editor.DocumentCommandRepository); direct {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return s.SaveDocumentContext(ctx, identity.Actor{UserID: userID}, workID, input)
+	}
 	if s.documentStore != nil {
 		return s.saveCommittedDocument(userID, workID, input)
 	}

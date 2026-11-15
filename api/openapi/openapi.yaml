@@ -361,9 +361,15 @@ paths:
         revision 与当前文档不一致时返回 409；Schema、页面/对象标识重复、比例、类型、
         非有限几何值、非正宽高、负层级或页数超出权益时返回 400，失败不修改文档、作品元信息或版本记录。
         缺省页面/对象 ID 由服务端生成，页序号按数组顺序规范化；空比例默认 4:3。
+        当前用户、登记会话、作品归属、文档版本和有效会员页数在同一数据库事务核对；
+        未授权的私有媒体返回 403，已删除素材或正在清理的文件返回 409。已有作者正文及字体保留。
+        相同用户、作品与原输入返回原保存版本和原 updatedAt，即使之后已保存新版本也不重复追加历史。
+        保存只更新目标文档、作品元信息、不可变历史、原输入回执及媒体引用，并在同事务补丁兼容状态；
+        不接受进程缓存的整站候选快照。普通保存故障为 503/code1507，提交结果无法确认为 503/code1504，
+        必须先查询核对，不自动重放输入。
       security: [{ BearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/BookDocument" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/EditorSaveResult" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/versions:
     parameters: [{ $ref: "#/components/parameters/WorkID" }]
     get: { tags: [Editor], operationId: listVersions, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
@@ -2539,6 +2545,9 @@ components:
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
   responses:
+    EditorSaveResult:
+      description: 原输入对应的已提交文档版本与精确保存时间
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/EditorSaveResult" } } }] } } }
     CreatedCharacter:
       description: 已创建角色及其所属创作设定的最新时间版本
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatedCharacter" } } }] } } }
@@ -2801,6 +2810,13 @@ components:
         musicId: { type: string }
         musicTitle: { type: string }
         updatedAt: { type: string, format: date-time }
+    EditorSaveResult:
+      type: object
+      additionalProperties: false
+      required: [revision, updatedAt]
+      properties:
+        revision: { type: integer, minimum: 1, description: 原输入已提交的文档版本；重放原输入保留此值 }
+        updatedAt: { type: string, format: date-time, description: 原输入的精确保存时间；重放不生成新时间 }
     EditorMeta:
       type: object
       properties:

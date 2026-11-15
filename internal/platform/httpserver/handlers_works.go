@@ -420,7 +420,7 @@ func (s *server) saveDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, err := s.service.SaveDocument(userID(r), workID, input)
+	result, err := s.service.SaveDocumentContext(r.Context(), actorFrom(r), workID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return

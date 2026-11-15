@@ -304,6 +304,9 @@ func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload
 		if err := setOwnerContext(ctx, tx, work.OwnerID, ""); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.editor_purge_work',$1,true)`, id); err != nil {
+			return err
+		}
 		for _, table := range []string{"editor_save_receipts", "editor_revisions", "editor_documents"} {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+table+" WHERE work_id=$1", id); err != nil {
 				return err

@@ -2,6 +2,19 @@ package billing
 
 import "time"
 
+func EditorPageLimit(level int) int {
+	switch level {
+	case 1:
+		return 30
+	case 2:
+		return 80
+	case 3, 4:
+		return 200
+	default:
+		return 12
+	}
+}
+
 type FreeQuota struct {
 	DailyPoints     int64      `json:"dailyPoints"`
 	GrantedToday    int64      `json:"grantedToday"`

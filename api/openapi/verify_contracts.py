@@ -189,4 +189,11 @@ assert {"401", "404", "503"} <= set(paths["/api/admin/v1/points/users/{userID}/l
 assert "invitedBy" in schemas["User"]["properties"]
 assert "独立" in schemas["RegisterInput"]["properties"]["inviteCode"]["description"]
 assert {"200", "401", "404", "503"} <= set(paths["/api/public/v1/cms/activities/{activityID}/competition"]["get"]["responses"])
-print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True}))
+editor_save = paths["/api/v1/works/{workID}/editor"]["put"]
+assert editor_save["security"] == [{"BearerAuth": []}]
+assert {"200", "400", "401", "403", "404", "409", "503"} <= set(editor_save["responses"])
+assert editor_save["responses"]["200"]["$ref"].endswith("/EditorSaveResult")
+assert {"revision", "updatedAt"} == set(schemas["EditorSaveResult"]["required"])
+assert schemas["EditorSaveResult"]["additionalProperties"] is False
+assert "原输入" in editor_save["description"] and "1504" in editor_save["description"] and "1507" in editor_save["description"]
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True}))

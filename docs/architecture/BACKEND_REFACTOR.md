@@ -23,6 +23,18 @@
 
 第一至四阶段已经接入文档、创作、素材、生成任务及积分关系仓储。第五阶段补齐身份和登记会话；第六阶段接入订单、CMS、教育、运营读取与通知 Outbox，后续补齐正式导出、文件清理和发布/社区读取。兼容快照仍协调业务写入，全后端重构未完成。早期进展段落保留当时的边界，当前仓储状态以最新领域段落和验证记录为准。
 
+## 文档保存直接领域命令进展
+
+- `editor.DocumentCommandRepository` 的直接保存由 `database/editor_document_command.go` 实现。当前用户/登记会话、作品归属、SQL结构化文档及有效会员页数在同一事务核对，用户、会话、作品、文档和当前套餐行锁定。原输入回执先于新版本校验，同一作者/作品/输入在后续保存后仍返回原版本和原时间；新输入保留真实乐观冲突。页数规则由 `billing.EditorPageLimit` 共用，作者字体/正文不改写。
+- `database/domain_command.go` 在关系表写入、目标文档/作品/历史的兼容JSONB补丁及内部提交回执之间保持原子性，不接受进程缓存的整站候选。Read Committed配合全局提交锁及行锁，在等待结束后读取当前SQL；不同作品保存不依赖旧整站缓存版本。命令确认后仍要求进程刷新，不能把未读取的补丁当成本地快照；COMMIT发送失败或响应丢失继续核对精确原事务证据，未知时禁止自动重放。
+- `editor_document_media.go` 以真实结构化媒体字段检查原授权，在新引用写入前拒绝他人私有媒体；广义正文/标识引用只保护删除，不生成使用授权。原作者可保存待审素材，已删除素材及正在清理/已清理文件不能重新引用。仅替换当前文档引用，新历史引用追加，其他来源与原历史访问保留；新保存不公开私有资源。
+- `app.SaveDocumentContext` 与请求共用可取消写入口；HTTP `BeginStateMutationContext` 传递已持有的上下文，防止重入等待。`PersistStateMutation` 在没有额外脏数据时跳过直接命令，不因成功/失败/未知结果再提交整站快照。提交后的刷新失败保留恢复状态，后续查询先加载实际提交而不重放命令。自定义旧仓储继续使用过渡保存路径。
+- `000066` 增加窄作品查找与素材/引用策略，禁止修改/删除编辑器历史及原输入回执；合法作品彻底删除通过明确作品上下文清理。无业务列或用户正文回填。真实非超级用户连接验证直接保存及越权拒绝，策略升降级保留原历史与回执。
+
+文件：`editor/repository.go`、`billing/free_quota.go`、`app/{editor,editor_command,state_mutation,service}.go`、`database/{domain_command,editor_document_command,editor_document_media,editor}.go`、HTTP保存处理器/中间件、迁移`000066`及同步OpenAPI/校验、代码地图、功能清单与数据库文档。专项测试在 `database/editor_document_command_test.go`、`app/editor_command_test.go`、`httpserver/editor_command_postgres_test.go`；阶段完整验证登记在 `UI_OPTIMIZATION.md` 第四十组。
+
+后续仍须迁移其他直接写命令、正式视频音轨/产物、发票/归档外部副作用和真实供应商成本/尝试历史；直接文档保存完成不表示兼容写协调已全部退出。
+
 ## 配置、账本、邀请与审核目录进展
 
 - `ai.ConfigurationRepository` 读取当前供应商/模型、音色/音乐/画风和官方/个人预设。原业务类型移入 `ai/catalog.go`，应用保留兼容别名和现有 JSON 字段；后台读取包括停用配置，用户只读取启用目录及本人/官方预设。供应商查询仅选择业务字段，不序列化私有配置；预设和供应商运行时间保留可追溯原精度。

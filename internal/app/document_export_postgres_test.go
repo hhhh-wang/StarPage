@@ -56,7 +56,7 @@ func isolatedExportBook(t *testing.T, s *Service) string {
 		document.Pages[index].Background = ""
 		document.Pages[index].Objects = []editor.CanvasObject{{ID: document.Pages[index].ID + "-export-text", Type: "text", X: 20, Y: 30, Width: 500, Height: 100, Visible: true, Props: map[string]any{"text": "冻结前正文", "fontFamily": "Microsoft YaHei", "fontSize": 40}}}
 	}
-	if err := s.runStateStep(context.Background(), func() error { _, err := s.SaveDocument(s.works[workID].OwnerID, workID, *document); return err }); err != nil {
+	if _, err := s.SaveDocument(s.works[workID].OwnerID, workID, *document); err != nil {
 		t.Fatal(err)
 	}
 	return workID

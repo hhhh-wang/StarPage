@@ -633,18 +633,9 @@ func (s *Service) accountViewLocked(userID string) billing.Account {
 func (s *Service) pageLimitLocked(userID string) int {
 	_, plan := s.activeSubscriptionLocked(userID)
 	if plan == nil {
-		return 12
+		return billing.EditorPageLimit(0)
 	}
-	switch plan.Level {
-	case 1:
-		return 30
-	case 2:
-		return 80
-	case 3, 4:
-		return 200
-	default:
-		return 12
-	}
+	return billing.EditorPageLimit(plan.Level)
 }
 
 func (s *Service) appendLedgerLocked(entry billing.LedgerEntry) {

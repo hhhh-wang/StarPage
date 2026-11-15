@@ -1,6 +1,14 @@
 package editor
 
-import "context"
+import (
+	"context"
+
+	"github.com/hhhh-wang/starpage/internal/identity"
+)
+
+type DocumentCommandRepository interface {
+	SaveDocumentCommand(context.Context, identity.Actor, string, Document) (*SaveResult, error)
+}
 
 type SaveReceipt struct {
 	WorkID     string

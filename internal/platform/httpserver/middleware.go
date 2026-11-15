@@ -297,8 +297,7 @@ func mutationOriginGuard(allowedOrigins []string) func(http.Handler) http.Handle
 
 func (s *server) persistMutations(next http.Handler) http.Handler {
 	buffered := persistBeforeResponse(next, func(ctx context.Context) error {
-		s.service.MarkDirty()
-		return s.service.Persist(ctx)
+		return s.service.PersistStateMutation(ctx)
 	}, s.logger)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -307,12 +306,13 @@ func (s *server) persistMutations(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			release, err := s.service.BeginStateMutation(r.Context())
+			mutationContext, release, err := s.service.BeginStateMutationContext(r.Context())
 			if err != nil {
 				writeError(w, r, err)
 				return
 			}
 			defer release()
+			r = r.WithContext(mutationContext)
 		case http.MethodGet:
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				if err := s.service.RefreshCommittedState(r.Context()); err != nil {

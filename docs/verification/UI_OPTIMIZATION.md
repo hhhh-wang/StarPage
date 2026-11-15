@@ -10,6 +10,22 @@
 - 现有功能清单要求保持可用，页面数据来自真实 API。
 - 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
 
+## 第四十组：编辑器文档直接事务保存
+
+- `editor.DocumentCommandRepository` 在事务内核对当前用户/登记会话、作品归属、SQL文档及有效会员页数；直接更新目标文档、作品元信息、不可变历史、原输入回执和媒体引用，同事务补丁兼容JSONB状态，不接收整站候选快照。当前权益由共用规则计算，作者正文及字体保留。
+- 不同作品按各自当前文档并发保存，不被旧进程整站缓存覆盖；同文档旧输入保持409。原输入在后续保存后仍返回原版本/时间，回执查询不产生新提交。COMMIT发送失败或成功响应丢失通过精确原事务证据核对，新实例后续修改不影响原提交确认；未确认时禁止自动重放。
+- 实际媒体字段先检查旧授权再写新引用，私有素材不能通过新文档为自己授权；普通正文/标识引用只保护删除。原作者可保存待审素材，已删除素材与正在清理/已清理文件拒绝引用。仅替换当前文档引用，新历史引用追加，其他来源及原历史权限保留。
+- 请求把已持有的可取消入口传给直接命令，独立调用等待进行中的写入；命令后HTTP中间件在无额外待提交内容时跳过持久化，不在成功/失败/未知结果后重放整站快照。提交后刷新失败保留恢复状态，后续读取实际提交而不再次执行命令。
+- `000066` 增加窄作品查找与素材/引用RLS，禁止修改/删除原历史和保存回执；合法作品彻底删除通过明确作品上下文清理。真实非超级用户连接与策略升降级覆盖保存和越权拒绝，没有新业务列或正文回填。
+
+文件：`editor/repository.go`、`billing/free_quota.go`、`app/{editor,editor_command,state_mutation,service}.go`、`database/{domain_command,editor_document_command,editor_document_media,editor}.go`；HTTP保存处理器/中间件，三个专用测试文件、导出相邻回归、迁移`000066`，同步OpenAPI/校验、数据库、功能清单、重构文档和代码地图。
+
+验证通过：独立PostgreSQL16的 `go test ./... -p=2 -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestEditorCommand|^TestEditorDocumentCommand|^TestPostgresHTTPEditorCommand|^TestPostgresHTTPDocumentSave' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64），当前构建浏览器78项，0失败/0取消/0跳过；`python api/openapi/verify_contracts.py` 唯一键/1582个本地引用及文档命令契约、`docker compose config --quiet`、gofmt与 `git diff --check` 通过。
+
+专项覆盖SQL当前文档/元信息与旧聚合独立、跨作品并发/同文档冲突、当前会话/会员变化、私有媒体拒绝及待审媒体保存、原历史引用、删除文件、普通文字不授予媒体权、各写入步骤注入失败全部回滚、历史不可变/合法彻底删除、非超级用户RLS及真实COMMIT发送/回复故障。HTTP验证仅推进一次兼容版本、原回执重放零写入、引用失败503无部分状态与显式恢复。会话停用/撤销测试遵循真实授权版本失效，不通过重新启用复活旧会话。
+
+截图核对 `studio-editor-work-1-desktop.png` 与 `studio-editor-work-1-mobile.png`，实际路由的保存/预览/导出、微软雅黑、数字、窄屏控件及原作者画布字体沿用当前构建证据。浏览器采用隔离API，保存事务由真实PostgreSQL/HTTP证明。其他直接写命令、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史仍继续迁移；本组不代表全目标已完成，不包含真实模型/资金/短信/税务/生产升级联调。测试没有启动开发服务器、改动既有业务schema或发送真实消息。
+
 ## 第三十九组：账户状态、对账与活动参与关系读取
 
 - 免费配额、当前注销请求、有效监护授权及平台积分对账进入领域仓储，当前主体/角色和登记会话在同一只读重复读事务核对。查询不创建账户、不发积分、不改变生命周期状态；读取失败维持1507并禁止缓存。
