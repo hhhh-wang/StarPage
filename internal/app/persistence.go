@@ -97,6 +97,7 @@ type persistedState struct {
 	Documents         map[string]*editor.Document            `json:"documents"`
 	ExportSources     map[string]editor.ExportSource         `json:"exportSources,omitempty"`
 	Revisions         map[string][]*editor.Revision          `json:"revisions"`
+	EditorCommands    map[string]editor.StoredCommand        `json:"editorCommands,omitempty"`
 	Publications      map[string]*editor.Publication         `json:"publications"`
 	Videos            map[string]*video.Project              `json:"videos"`
 	VideoExports      map[string][]time.Time                 `json:"videoExports"`
@@ -623,6 +624,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		Documents:             s.documents,
 		ExportSources:         s.exportSources,
 		Revisions:             s.revisions,
+		EditorCommands:        s.editorCommands,
 		Publications:          s.publications,
 		Videos:                s.videos,
 		VideoExports:          s.videoExports,
@@ -744,6 +746,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.documents = ensureMap(state.Documents)
 	s.exportSources = ensureMap(state.ExportSources)
 	s.revisions = ensureMap(state.Revisions)
+	s.editorCommands = ensureMap(state.EditorCommands)
 	for workID, revisions := range s.revisions {
 		if revisions == nil {
 			s.revisions[workID] = []*editor.Revision{}

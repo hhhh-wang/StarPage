@@ -35,6 +35,19 @@
 
 后续仍须迁移其他直接写命令、正式视频音轨/产物、发票/归档外部副作用和真实供应商成本/尝试历史；直接文档保存完成不表示兼容写协调已全部退出。
 
+## 编辑器历史与页操作直接命令进展
+
+- 手动版本、历史恢复、服务端增页/复制页与删页接入 `editor.MutationRepository`；`editor/commands.go` 校验当前版本、标识、插入位置、比例、页数和复制对象独立性。手动历史保留当前文档版本/时间；恢复在当前版本后创建新文档，原历史不改写；会员降级仍允许减少已有页数，最后一页不得删除。
+- `database/editor_mutations.go` 在当前用户/会话/作品上下文读取锁定的SQL文档和不可变SQL历史。`editor_command_write.go` 共用于自动保存和相邻命令，原作者字体/正文、当前与历史素材引用、作品元信息和兼容字段一起提交。历史恢复重新核对私有素材权限及删除状态，不能通过原历史为自己授予访问权。
+- `000067` 的 `editor_command_receipts` 按作者/原请求唯一记录输入摘要、操作、结果和时间。回执优先于当前版本检查，后续编辑后仍返回原手动历史/页面/恢复文档；跨操作、作品或参数复用拒绝。原结果查询只读并核对当前会话，不返回私有摘要。原回执与兼容 `editorCommands` 严格核对，普通快照不能移除或改写它，只有合法作品彻底删除会一起清理；初次差异和有损降级拒绝。
+- Studio历史恢复先保存当前修改，再带原版本和请求标识调用。提交未知或提交成功后的读取失败保留原请求并阻断新恢复/保存/离开；刷新只查询原结果。查询不到时可由用户显式使用同一请求重试，不自动执行；版本冲突可读取已保存当前草稿后重新选择。账号和作品切换隔离迟到响应，sessionStorage仅保存标识及原版本。浏览器本地增删页和撤销仍通过真实文档保存提交。
+
+文件：`editor/{commands,repository,save}.go`，`app/{editor,editor_mutations,editor_mutations_memory,editor_command,persistence,service,work_removal}.go`，`database/{editor_mutations,editor_command_write,editor_command_projection,editor_document_command,editor_document_media,domain_command,editor,projection_versions,state}.go`，HTTP处理器/路由、迁移`000067`和素材引用；Studio编辑器/私有样式与恢复测试。数据库、HTTP和浏览器证据见 `UI_OPTIMIZATION.md` 第四十一组。
+
+其他业务直接命令、发布/审核事务、正式视频音轨、发票/归档外部副作用和真实供应商成本/尝试历史继续迁移，编辑器相邻命令完成不等同全部后端完成。
+
+历史对比同步接入 `editor.VersionDiffRepository` 和同事务SQL读取，指定历史不再依赖进程兼容列表。对比规则进入 `editor/version_diff.go`，三类页面摘要共享60项预算，保留原中文字段截断提示。当前会话、跨作者和SQL未入缓存历史的回归在 `editor_version_diff_test.go`，领域总量测试在 `version_diff_test.go`。
+
 ## 配置、账本、邀请与审核目录进展
 
 - `ai.ConfigurationRepository` 读取当前供应商/模型、音色/音乐/画风和官方/个人预设。原业务类型移入 `ai/catalog.go`，应用保留兼容别名和现有 JSON 字段；后台读取包括停用配置，用户只读取启用目录及本人/官方预设。供应商查询仅选择业务字段，不序列化私有配置；预设和供应商运行时间保留可追溯原精度。

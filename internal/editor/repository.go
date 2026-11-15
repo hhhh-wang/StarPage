@@ -10,6 +10,18 @@ type DocumentCommandRepository interface {
 	SaveDocumentCommand(context.Context, identity.Actor, string, Document) (*SaveResult, error)
 }
 
+type MutationRepository interface {
+	CreateVersionCommand(context.Context, identity.Actor, string, CreateVersionInput) (*CommandResult, error)
+	RestoreVersionCommand(context.Context, identity.Actor, string, string, CommandOptions) (*CommandResult, error)
+	AddPageCommand(context.Context, identity.Actor, string, AddPageInput) (*CommandResult, error)
+	DeletePageCommand(context.Context, identity.Actor, string, string, CommandOptions) (*CommandResult, error)
+	LoadEditorCommand(context.Context, identity.Actor, string, string) (*CommandResult, error)
+}
+
+type VersionDiffRepository interface {
+	LoadVersionDiff(context.Context, identity.Actor, string, string) (*VersionDiff, error)
+}
+
 type SaveReceipt struct {
 	WorkID     string
 	OwnerID    string

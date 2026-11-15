@@ -94,16 +94,21 @@ func prepareDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.
 	return result, nil
 }
 
-func syncDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User, workID string, references []documentMediaReference, revisionID string) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM asset_references WHERE resource_type IN ('documents','editor_documents') AND resource_id=$1`, workID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM media_access_references WHERE source_type='documents' AND source_id=$1`, workID); err != nil {
-		return err
+func syncDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User, workID string, references []documentMediaReference, revisionID string, replaceCurrent bool) error {
+	if replaceCurrent {
+		if _, err := tx.Exec(ctx, `DELETE FROM asset_references WHERE resource_type IN ('documents','editor_documents') AND resource_id=$1`, workID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM media_access_references WHERE source_type='documents' AND source_id=$1`, workID); err != nil {
+			return err
+		}
 	}
 	for _, reference := range references {
 		if reference.Kind == media.ResourceAsset && reference.Protective {
 			for _, source := range []struct{ kind, id string }{{"documents", workID}, {"editor_documents", workID}, {"revisions", workID}, {"editor_revisions", revisionID}} {
+				if !replaceCurrent && (source.kind == "documents" || source.kind == "editor_documents") {
+					continue
+				}
 				if _, err := tx.Exec(ctx, `INSERT INTO asset_references(asset_id,resource_type,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, reference.Asset.ID, source.kind, source.id); err != nil {
 					return err
 				}
@@ -113,6 +118,9 @@ func syncDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.Use
 			continue
 		}
 		for _, source := range []struct{ kind, id string }{{"documents", workID}, {"revisions", revisionID}, {"editor_history", revisionID}} {
+			if !replaceCurrent && source.kind == "documents" {
+				continue
+			}
 			for _, scope := range []string{media.AccessUser, media.AccessAdmin, media.AccessOrg} {
 				if scope == media.AccessOrg && (user.OrganizationID == "" || source.kind == "editor_history") {
 					continue

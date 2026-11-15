@@ -179,9 +179,15 @@ Studio 首批页面优化集中在 `src/App.vue`、`src/views/HomeView.vue`、`W
 
 编辑器优化由 `views/EditorView.vue` 与页面私有 `views/editor/editor.css` 承担：页面/属性面板开关、按视口宽高适配、键盘图层操作、串行保存、保存失败阻断副作用、预览、发布和导出状态。`AppModal.vue` 的全屏模式用于作品预览。相应交互回归继续位于 `tests/pages.test.cjs`。
 
+历史恢复由 `EditorView.vue` 保存当前编辑后带 `expectedRevision` 和原 `requestKey` 调用；结果未确认时保留画布并锁定新恢复、保存及路由离开。恢复记录仅将作者/作品隔离的原请求、历史ID和原版本放入sessionStorage，刷新不自动写入；查询原结果或同请求显式重试后读取实际当前文档。恢复成功后的读取故障仍保留原请求，版本冲突可刷新已保存草稿后重新操作，账号/作品变化隔离迟到响应。浏览器本地增删页及撤销继续通过文档保存提交。证据在 `studio/tests/editor-restore-tests.cjs` 和 `studio.browser.cjs` 的历史恢复场景。
+
 后端保存路径为 `httpserver.saveDocument → app.Service.SaveDocumentContext → editor.DocumentCommandRepository → database/editor_document_command.go → editor.PrepareSave`。`internal/editor/save.go` 负责 Schema/结构/ID/几何与版本校验、默认值和独立文档快照；直接命令锁定当前用户/登记会话、作品与文档，查询当前有效会员页数，`editor_document_media.go` 核对实际媒体权限并维护当前/历史引用。`database/domain_command.go` 同事务提交目标文档、作品元信息、不可变历史和原输入回执，通过 JSONB 补丁更新兼容状态并登记内部提交证据，不接收整站候选快照。确认前不推进自动保存缓存，确认后刷新；原输入重放不产生新提交。旧 `editor.Repository.SaveEditorState` 保留给自定义适配器及过渡路径。专用证据在 `database/editor_document_command_test.go`、`app/editor_command_test.go`、`httpserver/editor_command_postgres_test.go` 及相邻 PostgreSQL 回归；其他领域快照仍保留，后续仓储见 `docs/architecture/BACKEND_REFACTOR.md`。
 
 `app/state_mutation.go` 协调请求、后台步骤和刷新，`BeginStateMutation` / `RefreshCommittedState` 等待可取消；`BeginStateMutationContext` 将当前请求持有的入口传给直接命令，已释放的上下文不能再次借用。`PersistStateMutation` 跳过没有额外待提交内容的直接命令，成功、失败或未知结果均不回退重放整站快照。普通 HTTP 写入仍在成功响应前提交，内部生成 Worker 按步骤自行提交。`000040` 及 `StateStore` 的条件版本拒绝过渡快照跨实例覆盖；`000041` 定义作者 RLS、同文档版本的多份历史与回填标记；`000042` 的 `application_state_commits` 保存提交 ID/版本/摘要，等待原事务结束后可核对未知 COMMIT；`000066` 增加直接保存所需的窄权限及历史/回执不可变保护，合法作品彻底删除使用明确作品上下文。迁移、初次回填、响应丢失及事务失败证据在 `database/*_test.go`、`app/editor_postgres_test.go`、`state_mutation_test.go` 与 HTTP `state_postgres_test.go`。
+
+`editor.MutationRepository` 提供手动版本、历史恢复、服务端增删页和原请求查询；领域准备规则位于 `editor/commands.go`，应用 `editor_mutations.go` 复用可取消的直接提交协调，内存过渡路径也保存作者隔离的原请求结果。`database/editor_mutations.go` 读取当前文档和不可变SQL历史，`editor_command_write.go` 共用文档/历史/作品/引用写入，`editor_command_projection.go` 严格核对原回执与兼容来源；`000067` 新增强制RLS的 `editor_command_receipts`、不可变保护及回填标记。原请求优先返回原结果，跨操作/作品/参数复用拒绝；兼容状态中的 `editorCommands` 随普通写入保留，合法作品彻底删除才清理。HTTP查询路由为 `/api/v1/works/{workID}/editor/commands/{requestKey}`。证据在 `editor/commands_test.go`、`database/editor_mutations_test.go`、HTTP `editor_mutations_postgres_test.go` 及Studio恢复回归。
+
+`editor.VersionDiffRepository → database/editor_version_diff.go` 在同一当前用户/会话只读事务读取SQL草稿与原历史，`editor/version_diff.go` 共用于SQL和过渡内存对比。元信息中文摘要继续截断并提示，页面新增/删除/修改使用一个60项预算，避免旧实现三类各60项的超量。`editor/version_diff_test.go` 和 `database/editor_version_diff_test.go` 验证总量、未入缓存的SQL历史、当前SQL版本和退出拒绝；HTTP对比处理器传递完整请求主体。
 
 作者作品、系列和创作设定读取由 `content.Repository → database/content.go` 提供，事务中的文档/设定/角色/分镜/系列详情保持同一快照。写入由 `content/work.go` / `book.go` 准备独立副本，经兼容提交的 `database/content_projection.go` 同步规范表，`000043` 补系列顺序、动作/表情及独立角色/历史的字段和作者 RLS。`app/series.go` 的 `GetSeries` 对应完整作者系列 GET，Studio 系列资料和排序一次 PATCH，向导用原更新时间和新增角色的 `bookUpdatedAt` 衔接。
 

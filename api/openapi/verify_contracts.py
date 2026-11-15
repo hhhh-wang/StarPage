@@ -196,4 +196,22 @@ assert editor_save["responses"]["200"]["$ref"].endswith("/EditorSaveResult")
 assert {"revision", "updatedAt"} == set(schemas["EditorSaveResult"]["required"])
 assert schemas["EditorSaveResult"]["additionalProperties"] is False
 assert "原输入" in editor_save["description"] and "1504" in editor_save["description"] and "1507" in editor_save["description"]
-print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True}))
+for path, method in [
+    ("/api/v1/works/{workID}/versions", "post"),
+    ("/api/v1/works/{workID}/versions/{versionID}/restore", "post"),
+    ("/api/v1/works/{workID}/pages", "post"),
+    ("/api/v1/works/{workID}/pages/{pageID}", "delete"),
+    ("/api/v1/works/{workID}/editor/commands/{requestKey}", "get"),
+]:
+    operation = paths[path][method]
+    assert operation["security"] == [{"BearerAuth": []}]
+    assert {"400", "401", "403", "404", "409", "503"} <= set(operation["responses"]), path
+assert {"expectedRevision", "requestKey"} <= set(schemas["EditorMutationOptions"]["properties"])
+assert {"expectedRevision", "requestKey"} <= set(schemas["AddPageInput"]["properties"])
+assert schemas["EditorCommandResult"]["additionalProperties"] is False
+assert not {"digest", "inputHash", "ownerId"} & set(schemas["EditorCommandResult"]["properties"])
+assert schemas["EditorCommandResult"]["properties"]["operation"]["enum"] == ["create_version", "restore_version", "add_page", "delete_page"]
+assert paths["/api/v1/works/{workID}/versions/{versionID}/restore"]["post"]["requestBody"]["required"] is False
+assert {"401", "403", "404", "503"} <= set(paths["/api/v1/works/{workID}/versions/{versionID}/diff"]["get"]["responses"])
+assert "合计最多60项" in paths["/api/v1/works/{workID}/versions/{versionID}/diff"]["get"]["description"]
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True}))

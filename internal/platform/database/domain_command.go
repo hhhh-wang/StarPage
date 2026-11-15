@@ -14,9 +14,10 @@ import (
 )
 
 type compatibilityPatch struct {
-	Path   []string
-	Value  any
-	Append bool
+	Path         []string
+	Value        any
+	Append       bool
+	CreateParent bool
 }
 
 // 命令更新关系表并在同一事务补丁兼容状态，不接收或重放进程缓存的整站候选快照。
@@ -80,6 +81,14 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 		}
 		args = append(args, patch.Path, string(body))
 		pathArg, valueArg := fmt.Sprintf("$%d::text[]", len(args)-1), fmt.Sprintf("$%d::jsonb", len(args))
+		if patch.CreateParent {
+			if len(patch.Path) != 2 {
+				return errors.New("domain patch parent is invalid")
+			}
+			args = append(args, patch.Path[:1])
+			parentArg := fmt.Sprintf("$%d::text[]", len(args))
+			expression = `jsonb_set(` + expression + `,` + parentArg + `,COALESCE(NULLIF(payload #> ` + parentArg + `,'null'::jsonb),'{}'::jsonb),true)`
+		}
 		value := valueArg
 		if patch.Append {
 			value = `COALESCE(NULLIF(payload #> ` + pathArg + `,'null'::jsonb),'[]'::jsonb) || ` + valueArg

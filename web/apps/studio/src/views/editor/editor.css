@@ -101,6 +101,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .editor-inline-error { margin: 0 0 18px; padding: 14px; color: #8c3249; border-radius: 8px; background: var(--rose-soft); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
 .editor-inline-error p { margin: 0 0 8px; }
 .editor-inline-error .text-button { font-size: 13px; }
+.editor-restore-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .ai-drawer { position: absolute; top: 0; bottom: 0; right: 0; width: min(420px,100%); max-width: 100%; border-left: 1px solid var(--line); z-index: 15; }
 .ai-drawer > header { padding: 20px; }
 .ai-drawer h3 { font-size: 22px; }

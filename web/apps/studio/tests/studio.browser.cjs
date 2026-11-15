@@ -3,6 +3,61 @@ const assert = require('node:assert/strict');
 const { openApp } = require('./browser-helper.cjs');
 const { createFixtures, tools, deferred } = require('./studio-fixtures.cjs');
 
+test('Studio 构建：历史恢复原请求、失败保留、刷新查询及四档弹窗', { timeout: 45000 }, async t => {
+  const fixture = createFixtures();
+  const initial = structuredClone(fixture.data.details['work-1'].document);
+  let original, allowQuery = false, restores = 0;
+  const app = await openApp(t, async (request, url) => {
+    if (url.pathname === '/api/v1/works/work-1/versions') return { data: [{ id: 'original-browser-version', revision: initial.revision, label: '观察日记原版本', automatic: false, createdAt: initial.updatedAt }] };
+    if (url.pathname === '/api/v1/works/work-1/versions/original-browser-version/restore') {
+      restores++;
+      const input = request.postDataJSON();
+      assert.equal(input.expectedRevision, initial.revision);
+      assert.match(input.requestKey, /^[A-Za-z0-9_-]{8,100}$/);
+      const document = { ...structuredClone(initial), revision: input.expectedRevision + 1, updatedAt: '2026-03-04T05:06:07Z', meta: { ...initial.meta, title: '已恢复的观察日记' } };
+      fixture.data.details['work-1'].document = document;
+      original = { requestKey: input.requestKey, workId: 'work-1', operation: 'restore_version', revision: document.revision, updatedAt: document.updatedAt, committedAt: document.updatedAt, document };
+      return { status: 503, code: 1504, message: '恢复结果尚未确认' };
+    }
+    if (url.pathname.startsWith('/api/v1/works/work-1/editor/commands/')) {
+      assert.equal(url.pathname.split('/').at(-1), original.requestKey);
+      return { data: allowQuery ? original : null };
+    }
+    return fixture.handleAPI(request, url);
+  });
+  await fixture.initialize(app.context);
+  const { page } = app;
+  await page.goto('http://starpage.test/editor/work-1'); await page.locator('.page-surface').waitFor();
+  await page.getByRole('button', { name: '版本历史', exact: true }).click();
+  let dialog = page.getByRole('dialog', { name: '版本历史', exact: true });
+  await dialog.getByText('观察日记原版本', { exact: true }).waitFor();
+  page.once('dialog', confirm => confirm.accept());
+  await dialog.getByRole('button', { name: '恢复', exact: true }).click();
+  await dialog.getByRole('button', { name: '查询原恢复', exact: true }).waitFor();
+  assert.equal(restores, 1); assert.equal(await page.getByRole('textbox', { name: '作品标题', exact: true }).inputValue(), initial.meta.title);
+  assert.equal(await dialog.getByRole('button', { name: '关闭对话框', exact: true }).isDisabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true);
+  await page.keyboard.press('Escape'); assert.equal(await dialog.isVisible(), true);
+  await dialog.getByRole('button', { name: '查询原恢复', exact: true }).click();
+  await dialog.getByRole('button', { name: '使用原请求重试', exact: true }).waitFor();
+  assert.equal(restores, 1);
+  const saved = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('starpage.editor.restore.')).map(([, value]) => JSON.parse(value)));
+  assert.equal(saved.length, 1); assert.equal(saved[0].requestKey, original.requestKey);
+  assert.deepEqual(Object.keys(saved[0]).sort(), ['expectedRevision', 'requestKey', 'versionId']);
+  await app.checkFonts(['.editor-inline-error p']); await app.capture('studio-editor-restore-original-desktop', false);
+  await app.widths('/editor original restore query', dialog); await app.capture('studio-editor-restore-original-mobile', false);
+  await page.reload();
+  dialog = page.getByRole('dialog', { name: '版本历史', exact: true });
+  await dialog.getByRole('button', { name: '查询原恢复', exact: true }).waitFor();
+  assert.equal(restores, 1);
+  allowQuery = true; await dialog.getByRole('button', { name: '查询原恢复', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('textbox', { name: '作品标题', exact: true }).inputValue(), '已恢复的观察日记');
+  assert.equal(restores, 1);
+  assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('starpage.editor.restore.')).length), 0);
+  assert.deepEqual(fixture.unexpected, []); app.finish();
+});
+
 test('Studio 构建：私有画布图片通过认证读取，切换账号清理原媒体', { timeout: 30000 }, async t => {
   const fixture = createFixtures();
   const source = '/api/public/v1/assets/private-picture/content';

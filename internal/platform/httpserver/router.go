@@ -147,6 +147,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 
 			r.Get("/works/{workID}/editor", s.getDocument)
 			r.Put("/works/{workID}/editor", s.saveDocument)
+			r.Get("/works/{workID}/editor/commands/{requestKey}", s.editorCommand)
 			r.Get("/works/{workID}/versions", s.listVersions)
 			r.Post("/works/{workID}/versions", s.createVersion)
 			r.Get("/works/{workID}/versions/{versionID}", s.getVersion)

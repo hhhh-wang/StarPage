@@ -153,6 +153,7 @@ type Service struct {
 	documents         map[string]*editor.Document
 	exportSources     map[string]editor.ExportSource
 	revisions         map[string][]*editor.Revision
+	editorCommands    map[string]editor.StoredCommand
 	publications      map[string]*editor.Publication
 	videos            map[string]*video.Project
 	videoExports      map[string][]time.Time
@@ -284,6 +285,7 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		documents:             map[string]*editor.Document{},
 		exportSources:         map[string]editor.ExportSource{},
 		revisions:             map[string][]*editor.Revision{},
+		editorCommands:        map[string]editor.StoredCommand{},
 		publications:          map[string]*editor.Publication{},
 		videos:                map[string]*video.Project{},
 		videoExports:          map[string][]time.Time{},

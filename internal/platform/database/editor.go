@@ -33,6 +33,7 @@ type editorProjection struct {
 	Works         map[string]*content.Work          `json:"works"`
 	Documents     map[string]*editor.Document       `json:"documents"`
 	Revisions     map[string][]*editor.Revision     `json:"revisions"`
+	Commands      map[string]editor.StoredCommand   `json:"editorCommands"`
 }
 
 func setOwnerContext(ctx context.Context, tx pgx.Tx, ownerID, organizationID string) error {
@@ -285,7 +286,7 @@ func firstValue(value, fallback string) string {
 	return value
 }
 
-func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload []byte) error {
+func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload []byte, commands bool) error {
 	if len(previousPayload) == 0 {
 		return nil
 	}
@@ -307,7 +308,11 @@ func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.editor_purge_work',$1,true)`, id); err != nil {
 			return err
 		}
-		for _, table := range []string{"editor_save_receipts", "editor_revisions", "editor_documents"} {
+		tables := []string{"editor_save_receipts", "editor_revisions", "editor_documents"}
+		if commands {
+			tables = append([]string{"editor_command_receipts"}, tables...)
+		}
+		for _, table := range tables {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+table+" WHERE work_id=$1", id); err != nil {
 				return err
 			}

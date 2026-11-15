@@ -55,6 +55,11 @@ const pickerError = ref("");
 const versionsError = ref("");
 const versionsLoading = ref(false);
 const versionRestoring = ref(false);
+const restoreNeedsCheck = ref(false);
+const restoreChecking = ref(false);
+const restoreCanRetry = ref(false);
+const restoreCanRefresh = ref(false);
+const restoreRequest = ref<{ requestKey: string; versionId: string; expectedRevision: number } | null>(null);
 const publishing = ref(false);
 const downloading = ref(false);
 const saveStatus = ref<SaveStatus>("saved");
@@ -150,9 +155,10 @@ let disposed = false;
 let loadVersion = 0;
 let exportEstimateVersion = 0;
 let sceneEstimateVersion = 0;
+let restoreEpoch = 0;
 const batchWatchers = new Set<JobWatcher>();
-const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value);
-const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : versionRestoring.value ? "正在恢复版本…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
+const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value || restoreNeedsCheck.value);
+const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : versionRestoring.value ? "正在恢复版本…" : restoreNeedsCheck.value ? "正在核对历史恢复…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
 const hasDialog = computed(() => previewOpen.value || exportOpen.value || versionsOpen.value || versionDiffOpen.value || publishOpen.value || assetPickerOpen.value || conflictOpen.value);
 
 const work = computed(() => workDetail.value?.work);
@@ -342,6 +348,11 @@ function scheduleSaveRetry() {
 
 async function saveDocument(manual = false): Promise<boolean> {
   if (!doc.value || !work.value || disposed) return false;
+  if (restoreNeedsCheck.value) {
+    versionsOpen.value = true;
+    versionsError.value = "历史恢复结果尚未确认，请先查询原恢复操作。";
+    return false;
+  }
   if (saveStatus.value === "conflict") {
     conflictOpen.value = true;
     return false;
@@ -835,7 +846,7 @@ function onReplaceImage(event: Event) {
 }
 
 function addPage(kind: BookPage["kind"] = "page") {
-  if (!doc.value) return;
+  if (!doc.value || busy.value) return;
   if (pageLimitReached.value) {
     toast.info(`当前会员权益最多支持 ${pageLimit.value} 页`);
     return;
@@ -860,7 +871,7 @@ function duplicatePage() {
 }
 
 function deletePage() {
-  if (!doc.value) return;
+  if (!doc.value || busy.value) return;
   if (doc.value.pages.length <= 1) {
     toast.info("星页至少需要保留一页");
     return;
@@ -1164,9 +1175,12 @@ async function cancelBatchGeneration() {
   }
 }
 
-async function reloadDocument() {
+async function reloadDocument(expectedRestoreScope?: string) {
   if (!work.value) return;
-  const next = await api.get<BookDocument>(`/api/v1/works/${work.value.id}/editor`);
+  const workID = work.value.id;
+  const next = await api.get<BookDocument>(`/api/v1/works/${workID}/editor`);
+  if (disposed || work.value?.id !== workID || (expectedRestoreScope && expectedRestoreScope !== versionRestoreScope())) return;
+  if (!next || next.workId !== workID || !Array.isArray(next.pages) || !next.pages.length) throw new Error("已保存文档无法读取，请继续查询核对。");
   suppressed = true;
   const pageID = activePage.value?.id;
   doc.value = clone(next);
@@ -1181,7 +1195,7 @@ async function reloadDocument() {
     suppressed = false;
     loadHistory();
     saveStatus.value = "saved";
-    lastSavedAt.value = new Date();
+    lastSavedAt.value = new Date(next.updatedAt);
   });
 }
 
@@ -1232,38 +1246,144 @@ function selectMusic(item: Music) {
 
 async function openVersions() {
   if (!work.value || busy.value) return;
+  const scope = versionRestoreScope();
   versionsOpen.value = true;
   versionsLoading.value = true;
   versionsError.value = "";
   try {
-    versions.value = await api.get<typeof versions.value>(`/api/v1/works/${work.value.id}/versions`);
+    const result = await api.get<typeof versions.value>(`/api/v1/works/${work.value.id}/versions`);
+    if (!disposed && scope === versionRestoreScope()) versions.value = result;
   } catch (error) {
-    versionsError.value = formatApiError(error);
+    if (!disposed && scope === versionRestoreScope()) versionsError.value = formatApiError(error);
   } finally {
-    versionsLoading.value = false;
+    if (!disposed && scope === versionRestoreScope()) versionsLoading.value = false;
   }
 }
 
 async function restoreVersion(versionID: string) {
   if (!work.value || busy.value) return;
   if (!window.confirm("恢复这个版本？当前内容会作为一个新版本保留。")) return;
+  const scope = versionRestoreScope();
   versionRestoring.value = true;
   versionsError.value = "";
+  restoreCanRefresh.value = false;
   try {
     if (!await saveDocument()) { versionsError.value = "当前修改未保存，请先处理保存问题。"; return; }
-    await api.post(`/api/v1/works/${work.value.id}/versions/${versionID}/restore`);
-    await reloadDocument();
-    versionsOpen.value = false;
-    toast.success("已恢复所选版本");
+    if (!doc.value || disposed || scope !== versionRestoreScope()) return;
+    const pending = { requestKey: createRequestKey(), versionId: versionID, expectedRevision: doc.value.revision };
+    restoreRequest.value = pending;
+    restoreNeedsCheck.value = true;
+    restoreCanRetry.value = false;
+    rememberVersionRestore(scope, pending);
+    await submitVersionRestore(scope, pending);
   } catch (error) {
-    versionsError.value = formatApiError(error);
+    if (!disposed && scope === versionRestoreScope()) versionsError.value = formatApiError(error);
   } finally {
-    versionRestoring.value = false;
+    if (!disposed && scope === versionRestoreScope()) versionRestoring.value = false;
   }
 }
 
+function versionRestoreScope() { return `${session.user?.id || work.value?.ownerId || ""}:${String(route.params.id || work.value?.id || "")}:${session.generation || 0}:${restoreEpoch}`; }
+function versionRestoreStorageKey(scope = versionRestoreScope()) { return `starpage.editor.restore.${scope.split(":").slice(0, -2).join(":")}`; }
+function rememberVersionRestore(scope: string, value: typeof restoreRequest.value) {
+  try { if (value) sessionStorage.setItem(versionRestoreStorageKey(scope), JSON.stringify(value)); else sessionStorage.removeItem(versionRestoreStorageKey(scope)); } catch {}
+}
+function restorePendingVersion() {
+  restoreNeedsCheck.value = false;
+  restoreChecking.value = false;
+  restoreCanRetry.value = false;
+  restoreCanRefresh.value = false;
+  restoreRequest.value = null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(versionRestoreStorageKey()) || "null");
+    if (!saved || typeof saved.requestKey !== "string" || !/^[A-Za-z0-9_-]{8,100}$/.test(saved.requestKey) || typeof saved.versionId !== "string" || !saved.versionId || saved.versionId.length > 200 || !Number.isSafeInteger(saved.expectedRevision) || saved.expectedRevision < 1) return;
+    restoreRequest.value = { requestKey: saved.requestKey, versionId: saved.versionId, expectedRevision: saved.expectedRevision };
+    restoreNeedsCheck.value = true;
+    versionsOpen.value = true;
+    versionsError.value = "上次历史恢复结果尚未确认，请先查询原恢复操作。";
+  } catch {}
+}
+
+async function completeVersionRestore(scope: string) {
+  await reloadDocument(scope);
+  if (disposed || scope !== versionRestoreScope()) return;
+  rememberVersionRestore(scope, null);
+  restoreRequest.value = null;
+  restoreNeedsCheck.value = false;
+  restoreCanRetry.value = false;
+  versionsError.value = "";
+  versionsOpen.value = false;
+  clearOfflineDraft();
+  toast.success("已恢复所选版本");
+}
+
+async function submitVersionRestore(scope: string, pending: NonNullable<typeof restoreRequest.value>) {
+  let committed = false;
+  try {
+    const restored = await api.post<BookDocument>(`/api/v1/works/${work.value!.id}/versions/${pending.versionId}/restore`, { requestKey: pending.requestKey, expectedRevision: pending.expectedRevision });
+    if (disposed || scope !== versionRestoreScope()) return;
+    if (!restored || restored.workId !== work.value?.id || restored.revision !== pending.expectedRevision + 1) throw new ApiError("恢复结果尚未确认，请查询原恢复操作。", 0, 1504);
+    committed = true;
+    await completeVersionRestore(scope);
+  } catch (error) {
+    if (disposed || scope !== versionRestoreScope()) return;
+    if (!committed && error instanceof ApiError && !error.commitUnconfirmed) {
+      rememberVersionRestore(scope, null);
+      restoreRequest.value = null;
+      restoreNeedsCheck.value = false;
+      restoreCanRetry.value = false;
+      restoreCanRefresh.value = error.status === 409;
+    }
+    versionsError.value = formatApiError(error);
+  }
+}
+
+async function refreshVersionDraft() {
+  if (!restoreCanRefresh.value || busy.value || !work.value) return;
+  if (snapshot() !== savedSnapshot) { versionsError.value = "当前仍有未保存内容，请先保存或处理文档冲突。"; return; }
+  const scope = versionRestoreScope();
+  versionRestoring.value = true;
+  try {
+    await reloadDocument(scope);
+    if (!disposed && scope === versionRestoreScope()) { restoreCanRefresh.value = false; versionsError.value = ""; }
+  } catch (error) { if (!disposed && scope === versionRestoreScope()) versionsError.value = formatApiError(error); }
+  finally { if (!disposed && scope === versionRestoreScope()) versionRestoring.value = false; }
+}
+
+async function inspectVersionRestore() {
+  if (!work.value || !restoreRequest.value || versionRestoring.value || restoreChecking.value) return;
+  const scope = versionRestoreScope();
+  const pending = restoreRequest.value;
+  restoreChecking.value = true;
+  restoreCanRetry.value = false;
+  versionsError.value = "";
+  try {
+    const result = await api.get<{ requestKey: string; workId: string; operation: string; revision: number } | null>(`/api/v1/works/${work.value.id}/editor/commands/${pending.requestKey}`);
+    if (disposed || scope !== versionRestoreScope()) return;
+    if (!result) {
+      restoreCanRetry.value = true;
+      versionsError.value = "暂未找到原恢复结果。可以继续查询，或使用同一请求显式重试。";
+      return;
+    }
+    if (result.requestKey !== pending.requestKey || result.workId !== work.value.id || result.operation !== "restore_version" || result.revision !== pending.expectedRevision + 1) throw new Error("原操作结果与这次恢复不一致，请继续核对。");
+    await completeVersionRestore(scope);
+  } catch (error) { if (!disposed && scope === versionRestoreScope()) versionsError.value = formatApiError(error); }
+  finally { if (!disposed && scope === versionRestoreScope()) restoreChecking.value = false; }
+}
+
+async function retryVersionRestore() {
+  if (!work.value || !restoreRequest.value || !restoreCanRetry.value || versionRestoring.value || restoreChecking.value) return;
+  const pending = restoreRequest.value;
+  const scope = versionRestoreScope();
+  restoreCanRetry.value = false;
+  versionRestoring.value = true;
+  versionsError.value = "";
+  try { await submitVersionRestore(scope, pending); }
+  finally { if (!disposed && scope === versionRestoreScope()) versionRestoring.value = false; }
+}
+
 async function compareVersion(versionID: string) {
-  if (!work.value) return;
+  if (!work.value || busy.value) return;
   versionDiffLoading.value = true;
   try {
     if (!await saveDocument()) { versionsError.value = "当前修改未保存，尚不能与最新草稿对比。"; return; }
@@ -1505,6 +1625,7 @@ onMounted(async () => {
   void loadDocumentFonts();
   await loadEditor();
   restoreExport();
+  restorePendingVersion();
   await nextTick();
   updateViewport();
   window.addEventListener("keydown", onKeydown);
@@ -1539,8 +1660,8 @@ async function beforeNavigate() {
 }
 onBeforeRouteLeave(beforeNavigate);
 onBeforeRouteUpdate(beforeNavigate);
-watch(() => route.params.id, async () => { jobWatcher?.cancel();await loadEditor();restoreExport(); });
-watch(() => session.user?.id, (next,previous) => { if(!previous&&next===work.value?.ownerId)return;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false; });
+watch(() => route.params.id, async () => { restoreEpoch++;jobWatcher?.cancel();restoreNeedsCheck.value=false;restoreRequest.value=null;await loadEditor();restoreExport();restorePendingVersion(); });
+watch([() => session.user?.id, () => session.generation], ([next], [previous]) => { if(!previous&&next===work.value?.ownerId)return;restoreEpoch++;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false;restoreNeedsCheck.value=false;restoreRequest.value=null;restoreChecking.value=false;versionRestoring.value=false;restoreCanRetry.value=false;restoreCanRefresh.value=false;versionsOpen.value=false;versionsLoading.value=false;versionsError.value='';if(next&&next===work.value?.ownerId)restorePendingVersion(); });
 </script>
 
 <template>
@@ -1865,15 +1986,16 @@ watch(() => session.user?.id, (next,previous) => { if(!previous&&next===work.val
       </template>
     </AppModal>
 
-    <AppModal :open="versionsOpen" title="版本历史" :closable="!versionRestoring" width="660px" @close="versionsOpen = false">
+    <AppModal :open="versionsOpen" title="版本历史" :closable="!versionRestoring && !restoreNeedsCheck" width="660px" @close="versionsOpen = false">
+      <div v-if="restoreNeedsCheck" class="editor-inline-error" role="status"><p>{{ versionsError || "历史恢复结果尚未确认，请先查询原恢复操作。" }}</p><div class="editor-restore-actions"><button class="secondary-button" :disabled="versionRestoring || restoreChecking" @click="inspectVersionRestore">{{ restoreChecking ? "正在查询…" : "查询原恢复" }}</button><button v-if="restoreCanRetry" class="ghost-button" :disabled="versionRestoring || restoreChecking" @click="retryVersionRestore">使用原请求重试</button></div></div>
       <div v-if="versionsLoading" class="small-empty" role="status">正在加载版本…</div>
-      <div v-else-if="versionsError" class="editor-inline-error" role="alert"><p>{{ versionsError }}</p><button class="text-button" @click="openVersions">重试加载</button></div>
+      <div v-else-if="versionsError && !restoreNeedsCheck" class="editor-inline-error" role="alert"><p>{{ versionsError }}</p><button v-if="restoreCanRefresh" class="secondary-button" :disabled="busy" @click="refreshVersionDraft">刷新当前草稿</button><button class="text-button" @click="openVersions">重试加载</button></div>
       <div v-else-if="versions.length" class="version-list">
         <div v-for="version in versions" :key="version.id" class="version-row">
           <span class="version-icon" :class="{ automatic: version.automatic }"><AppIcon :name="version.automatic ? 'refresh' : 'save'" :size="15" /></span>
           <div><strong>{{ version.label }}</strong><small>版本 {{ version.revision }} · {{ new Date(version.createdAt).toLocaleString("zh-CN") }}</small></div>
-          <button class="ghost-button" :disabled="versionDiffLoading || versionRestoring" @click="compareVersion(version.id)">对比</button>
-          <button class="ghost-button" :disabled="versionDiffLoading || versionRestoring" @click="restoreVersion(version.id)">恢复</button>
+          <button class="ghost-button" :disabled="versionDiffLoading || busy" @click="compareVersion(version.id)">对比</button>
+          <button class="ghost-button" :disabled="versionDiffLoading || busy" @click="restoreVersion(version.id)">恢复</button>
         </div>
       </div>
       <div v-else class="small-empty">还没有版本记录</div>

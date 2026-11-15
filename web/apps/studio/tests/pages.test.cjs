@@ -497,6 +497,7 @@ const editorFixture = () => ({
 });
 const editorRoute = () => ({ params: { id: "editor-work" } });
 const editorAPI = (overrides = {}) => ({ get: async (url) => url.includes("catalog") ? [] : editorFixture(), post: async () => estimate, put: async () => ({ revision: 2, updatedAt: "2026-01-02T00:00:00Z" }), ...overrides });
+require('./editor-restore-tests.cjs')({ test, assert, mountPage, settle, deferred, TestApiError, editorFixture, editorRoute, editorAPI, vue });
 
 test("编辑器：保存串行推进版本，请求期间继续编辑必须补存后才成功", async (t) => {
   const first = deferred(); const second = deferred(); const writes = [];

@@ -292,7 +292,12 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 			return err
 		}
 	}
-	if err := syncEditorRemovals(ctx, tx, previousPayload, payload); err != nil {
+	if versions.EditorCommand >= 0 {
+		if err := syncEditorCommandProjection(ctx, tx, payload, previousPayload, versions.EditorCommand == 0); err != nil {
+			return err
+		}
+	}
+	if err := syncEditorRemovals(ctx, tx, previousPayload, payload, versions.EditorCommand >= 0); err != nil {
 		return err
 	}
 	if err := syncMediaProjection(ctx, tx, payload, previousPayload, versions.Media == 0); err != nil {

@@ -30,8 +30,23 @@ type SavePolicy struct {
 	NewID         func(prefix string) string
 }
 
+func CloneDocument(document Document) (Document, error) {
+	body, err := json.Marshal(document)
+	if err != nil {
+		return Document{}, invalid("document", "包含不可保存的数据")
+	}
+	var result Document
+	if err := json.Unmarshal(body, &result); err != nil {
+		return Document{}, invalid("document", "文档内容无法读取")
+	}
+	return result, nil
+}
+
 // PrepareSave 构造可提交的独立快照，不修改输入和当前文档；权限和提交原子性由调用用例保证。
 func PrepareSave(current, input Document, policy SavePolicy) (Document, error) {
+	if current.Revision < 1 || current.Revision == math.MaxInt64 {
+		return Document{}, invalid("revision", "文档版本无法继续保存")
+	}
 	if input.Revision != current.Revision {
 		return Document{}, &RevisionConflictError{Current: current.Revision}
 	}

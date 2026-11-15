@@ -2,11 +2,13 @@ package httpserver
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/app"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) listWorks(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +455,7 @@ func (s *server) createVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	version, err := s.service.CreateVersion(userID(r), workID, input)
+	version, err := s.service.CreateVersionContext(r.Context(), actorFrom(r), workID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -491,7 +493,7 @@ func (s *server) diffVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	diff, appErr := s.service.DiffVersion(userID(r), workID, versionID)
+	diff, appErr := s.service.DiffVersionContext(r.Context(), actorFrom(r), workID, versionID)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -510,7 +512,15 @@ func (s *server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	document, err := s.service.RestoreVersion(userID(r), workID, versionID)
+	input := editor.CommandOptions{}
+	if r.ContentLength != 0 {
+		input, err = decodeJSON[editor.CommandOptions](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	document, err := s.service.RestoreVersionContext(r.Context(), actorFrom(r), workID, versionID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -529,7 +539,7 @@ func (s *server) addPage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	page, err := s.service.AddPage(userID(r), workID, input)
+	page, err := s.service.AddPageContext(r.Context(), actorFrom(r), workID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -548,11 +558,39 @@ func (s *server) deletePage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.DeletePage(userID(r), workID, pageID); err != nil {
+	input := editor.CommandOptions{RequestKey: r.URL.Query().Get("requestKey")}
+	if value := r.URL.Query().Get("expectedRevision"); value != "" {
+		revision, parseErr := strconv.ParseInt(value, 10, 64)
+		if parseErr != nil || revision < 1 {
+			writeError(w, r, apperr.BadRequest("当前文档版本必须是大于零的整数"))
+			return
+		}
+		input.ExpectedRevision = &revision
+	}
+	if err := s.service.DeletePageContext(r.Context(), actorFrom(r), workID, pageID, input); err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeSuccess(w, r, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *server) editorCommand(w http.ResponseWriter, r *http.Request) {
+	workID, err := requirePathParam(r, "workID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	key, err := requirePathParam(r, "requestKey")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result, err := s.service.EditorCommandContext(r.Context(), actorFrom(r), workID, key)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) publishWork(w http.ResponseWriter, r *http.Request) {

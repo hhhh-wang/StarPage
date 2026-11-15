@@ -46,7 +46,7 @@ func commandDocument(t *testing.T, store *StateStore, workID, title string) edit
 func editorCommandRows(t *testing.T, connection *pgx.Conn) map[string]string {
 	t.Helper()
 	result := map[string]string{}
-	for _, table := range []string{"application_state", "application_state_commits", "works", "editor_documents", "editor_revisions", "editor_save_receipts", "asset_references", "media_access_references"} {
+	for _, table := range []string{"application_state", "application_state_commits", "works", "editor_documents", "editor_revisions", "editor_save_receipts", "editor_command_receipts", "asset_references", "media_access_references"} {
 		var body string
 		if err := connection.QueryRow(context.Background(), `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text FROM `+pgx.Identifier{table}.Sanitize()+` r`).Scan(&body); err != nil {
 			t.Fatal(err)

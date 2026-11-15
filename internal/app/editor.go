@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
@@ -17,20 +15,13 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-type CreateVersionInput struct {
-	Label string `json:"label"`
-}
+type CreateVersionInput = editor.CreateVersionInput
 
 // AIGCPublicationLabel is attached to every publication snapshot so readers and
 // exports can show the AIGC mark required for generated content.
 const AIGCPublicationLabel = "本作品含 AI 生成内容（AIGC）"
 
-type AddPageInput struct {
-	Kind   string `json:"kind"`
-	After  string `json:"afterId"`
-	Ratio  string `json:"ratio"`
-	CopyID string `json:"copyId"`
-}
+type AddPageInput = editor.AddPageInput
 
 type PublishResult struct {
 	Publication editor.Publication `json:"publication"`
@@ -138,22 +129,17 @@ func (s *Service) ListVersions(userID, workID string) ([]editor.RevisionSummary,
 }
 
 func (s *Service) CreateVersion(userID, workID string, input CreateVersionInput) (*editor.Revision, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
-		return nil, appErr
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.CreateVersionContext(ctx, identity.Actor{UserID: userID}, workID, input)
+}
+
+func (s *Service) createVersionMemory(userID, workID string, input CreateVersionInput) (*editor.Revision, error) {
+	result, err := s.memoryEditorCommand(userID, editor.MutationInput{WorkID: workID, Operation: editor.CommandCreateVersion, Label: strings.TrimSpace(input.Label), Options: editor.CommandOptions{ExpectedRevision: input.ExpectedRevision, RequestKey: input.RequestKey}})
+	if err != nil {
+		return nil, err
 	}
-	document := s.documents[workID]
-	if document == nil {
-		return nil, apperr.NotFound("编辑器文档不存在")
-	}
-	label := strings.TrimSpace(input.Label)
-	if label == "" {
-		label = fmt.Sprintf("手动保存 · 版本 %d", document.Revision)
-	}
-	revision := s.addRevisionLocked(document, label, false)
-	result := copyValue(*revision)
-	return &result, nil
+	return result.Version, nil
 }
 
 func (s *Service) GetVersion(userID, workID, revisionID string) (*editor.Revision, error) {
@@ -190,9 +176,19 @@ func (s *Service) GetVersion(userID, workID, revisionID string) (*editor.Revisio
 // summaries keep the response bounded even for large books, while object counts
 // still tell the author whether a page was added, removed or rewritten.
 func (s *Service) DiffVersion(userID, workID, revisionID string) (*editor.VersionDiff, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.DiffVersionContext(ctx, identity.Actor{UserID: userID}, workID, revisionID)
+}
+
+func (s *Service) DiffVersionContext(ctx context.Context, actor identity.Actor, workID, revisionID string) (*editor.VersionDiff, error) {
+	if repository, ok := s.documentStore.(editor.VersionDiffRepository); ok {
+		result, err := repository.LoadVersionDiff(ctx, actor, workID, revisionID)
+		return result, repositoryReadError(err)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
+	if _, appErr := s.currentWorkLocked(actor.UserID, workID); appErr != nil {
 		return nil, appErr
 	}
 	var target *editor.Revision
@@ -209,265 +205,46 @@ func (s *Service) DiffVersion(userID, workID, revisionID string) (*editor.Versio
 	if current == nil {
 		return nil, apperr.NotFound("编辑器文档不存在")
 	}
-	diff := &editor.VersionDiff{
-		BaseRevision: target.Revision, TargetRevision: current.Revision,
-		BaseLabel: target.Label, TargetLabel: fmt.Sprintf("当前草稿 · 版本 %d", current.Revision),
-		MetaChanges: make([]editor.VersionFieldChange, 0),
-		PagesAdded:  make([]editor.VersionPageChange, 0), PagesRemoved: make([]editor.VersionPageChange, 0),
-		PagesModified: make([]editor.VersionPageChange, 0),
-	}
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "标题", target.Document.Meta.Title, current.Meta.Title)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "作者", target.Document.Meta.Author, current.Meta.Author)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "机构", target.Document.Meta.Institution, current.Meta.Institution)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "风格", target.Document.Meta.Style, current.Meta.Style)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "比例", target.Document.Meta.Ratio, current.Meta.Ratio)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "语言", target.Document.Meta.Language, current.Meta.Language)
-	diff.MetaChanges = appendFieldChange(diff.MetaChanges, "题献", target.Document.Meta.Dedication, current.Meta.Dedication)
-	basePages := make(map[string]editor.Page, len(target.Document.Pages))
-	for _, page := range target.Document.Pages {
-		basePages[page.ID] = page
-	}
-	currentPages := make(map[string]editor.Page, len(current.Pages))
-	for _, page := range current.Pages {
-		currentPages[page.ID] = page
-	}
-	for index, page := range target.Document.Pages {
-		if _, exists := currentPages[page.ID]; !exists {
-			diff.PagesRemoved = append(diff.PagesRemoved, pageChangeSummary(page, index, nil))
-		}
-	}
-	for index, page := range current.Pages {
-		base, exists := basePages[page.ID]
-		if !exists {
-			diff.PagesAdded = append(diff.PagesAdded, pageChangeSummary(page, index, nil))
-			continue
-		}
-		changes, added, removed, changed := comparePages(base, page)
-		if len(changes) > 0 {
-			diff.PagesModified = append(diff.PagesModified, editor.VersionPageChange{
-				PageID: page.ID, Index: index, Kind: page.Kind, Changes: changes,
-				ObjectsAdded: added, ObjectsRemoved: removed, ObjectsChanged: changed,
-			})
-		}
-	}
-	if len(diff.PagesAdded)+len(diff.PagesRemoved)+len(diff.PagesModified) > 60 {
-		diff.Truncated = true
-		diff.PagesAdded = truncatePageChanges(diff.PagesAdded, 60)
-		diff.PagesRemoved = truncatePageChanges(diff.PagesRemoved, 60)
-		diff.PagesModified = truncatePageChanges(diff.PagesModified, 60)
-	}
-	return diff, nil
-}
-
-func appendFieldChange(changes []editor.VersionFieldChange, field, before, after string) []editor.VersionFieldChange {
-	if before == after {
-		return changes
-	}
-	return append(changes, editor.VersionFieldChange{
-		Field: field, Before: truncateRunes(before, 120), After: truncateRunes(after, 120),
-	})
-}
-
-func comparePages(before, after editor.Page) ([]string, int, int, int) {
-	changes := make([]string, 0)
-	changes = appendPageChange(changes, "旁白", before.Narration, after.Narration)
-	changes = appendPageChange(changes, "页面类型", before.Kind, after.Kind)
-	changes = appendPageChange(changes, "比例", before.Ratio, after.Ratio)
-	changes = appendPageChange(changes, "背景", before.Background, after.Background)
-	changes = appendPageChange(changes, "背景色", before.BackgroundColor, after.BackgroundColor)
-	changes = appendPageChange(changes, "配音", before.AudioURL, after.AudioURL)
-	changes = appendPageChange(changes, "背景音乐", before.MusicID, after.MusicID)
-	beforeObjects := make(map[string]editor.CanvasObject, len(before.Objects))
-	for _, object := range before.Objects {
-		beforeObjects[object.ID] = object
-	}
-	afterObjects := make(map[string]editor.CanvasObject, len(after.Objects))
-	for _, object := range after.Objects {
-		afterObjects[object.ID] = object
-	}
-	added, removed, changed := 0, 0, 0
-	for id := range afterObjects {
-		if _, exists := beforeObjects[id]; !exists {
-			added++
-		}
-	}
-	for id, object := range beforeObjects {
-		current, exists := afterObjects[id]
-		if !exists {
-			removed++
-			continue
-		}
-		if !reflect.DeepEqual(object, current) {
-			changed++
-		}
-	}
-	if added > 0 {
-		changes = append(changes, fmt.Sprintf("新增 %d 个对象", added))
-	}
-	if removed > 0 {
-		changes = append(changes, fmt.Sprintf("删除 %d 个对象", removed))
-	}
-	if changed > 0 {
-		changes = append(changes, fmt.Sprintf("修改 %d 个对象", changed))
-	}
-	return changes, added, removed, changed
-}
-
-func appendPageChange(changes []string, field, before, after string) []string {
-	if before == after {
-		return changes
-	}
-	return append(changes, field+"已修改")
-}
-
-func pageChangeSummary(page editor.Page, index int, changes []string) editor.VersionPageChange {
-	if changes == nil {
-		changes = []string{}
-	}
-	return editor.VersionPageChange{PageID: page.ID, Index: index, Kind: page.Kind, Changes: changes}
-}
-
-func truncatePageChanges(items []editor.VersionPageChange, limit int) []editor.VersionPageChange {
-	if len(items) <= limit {
-		return items
-	}
-	return items[:limit]
+	return editor.CompareVersion(*current, *target)
 }
 
 func (s *Service) RestoreVersion(userID, workID, revisionID string) (*editor.Document, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.RestoreVersionContext(ctx, identity.Actor{UserID: userID}, workID, revisionID, editor.CommandOptions{})
+}
+
+func (s *Service) restoreVersionMemory(userID, workID, revisionID string, options editor.CommandOptions) (*editor.Document, error) {
+	result, err := s.memoryEditorCommand(userID, editor.MutationInput{WorkID: workID, Operation: editor.CommandRestore, TargetID: revisionID, Options: options})
+	if err != nil {
+		return nil, err
 	}
-	current := s.documents[workID]
-	if current == nil {
-		return nil, apperr.NotFound("编辑器文档不存在")
-	}
-	var target *editor.Revision
-	for _, revision := range s.revisions[workID] {
-		if revision.ID == revisionID {
-			target = revision
-			break
-		}
-	}
-	if target == nil {
-		return nil, apperr.NotFound("版本不存在")
-	}
-	restored := copyValue(target.Document)
-	restored.WorkID = workID
-	restored.Revision = current.Revision + 1
-	restored.UpdatedAt = time.Now().UTC()
-	s.documents[workID] = &restored
-	work.Title = restored.Meta.Title
-	work.PageCount = len(restored.Pages)
-	work.UpdatedAt = restored.UpdatedAt
-	work.Ratio = normalizeRatio(restored.Meta.Ratio)
-	s.addRevisionLocked(&restored, fmt.Sprintf("恢复到版本 %d", target.Revision), false)
-	result := copyValue(restored)
-	return &result, nil
+	return result.Document, nil
 }
 
 func (s *Service) AddPage(userID, workID string, input AddPageInput) (*editor.Page, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.AddPageContext(ctx, identity.Actor{UserID: userID}, workID, input)
+}
+
+func (s *Service) addPageMemory(userID, workID string, input AddPageInput) (*editor.Page, error) {
+	result, err := s.memoryEditorCommand(userID, editor.MutationInput{WorkID: workID, Operation: editor.CommandAddPage, Page: &input, Options: editor.CommandOptions{ExpectedRevision: input.ExpectedRevision, RequestKey: input.RequestKey}})
+	if err != nil {
+		return nil, err
 	}
-	document := s.documents[workID]
-	if document == nil {
-		return nil, apperr.NotFound("编辑器文档不存在")
-	}
-	if len(document.Pages) >= 200 {
-		return nil, apperr.BadRequest("单个星页最多支持 200 页")
-	}
-	if limit := s.pageLimitLocked(userID); len(document.Pages) >= limit {
-		return nil, apperr.BadRequest(fmt.Sprintf("当前会员权益最多支持 %d 页，升级后可继续增加页面", limit))
-	}
-	now := time.Now().UTC()
-	var page editor.Page
-	if input.CopyID != "" {
-		for _, existing := range document.Pages {
-			if existing.ID == input.CopyID {
-				page = copyValue(existing)
-				page.ID = idgen.New("pg")
-				for i := range page.Objects {
-					page.Objects[i].ID = idgen.New("obj")
-				}
-				break
-			}
-		}
-	}
-	if page.ID == "" {
-		page = editor.Page{
-			ID:              idgen.New("pg"),
-			Kind:            firstNonEmpty(input.Kind, "page"),
-			Ratio:           normalizeRatio(firstNonEmpty(input.Ratio, work.Ratio)),
-			BackgroundColor: "#FFF8EE",
-			Objects:         []editor.CanvasObject{},
-		}
-	}
-	insertAt := len(document.Pages)
-	if input.After != "" {
-		for i, existing := range document.Pages {
-			if existing.ID == input.After {
-				insertAt = i + 1
-				break
-			}
-		}
-	}
-	document.Pages = append(document.Pages, editor.Page{})
-	copy(document.Pages[insertAt+1:], document.Pages[insertAt:])
-	document.Pages[insertAt] = page
-	for i := range document.Pages {
-		document.Pages[i].Index = i
-	}
-	document.Revision++
-	document.UpdatedAt = now
-	work.PageCount = len(document.Pages)
-	work.UpdatedAt = now
-	s.addRevisionLocked(document, "新增页面", true)
-	result := copyValue(page)
-	return &result, nil
+	return result.Page, nil
 }
 
 func (s *Service) DeletePage(userID, workID, pageID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return appErr
-	}
-	document := s.documents[workID]
-	if document == nil {
-		return apperr.NotFound("编辑器文档不存在")
-	}
-	if len(document.Pages) <= 1 {
-		return apperr.BadRequest("星页至少保留一页")
-	}
-	index := -1
-	for i, page := range document.Pages {
-		if page.ID == pageID {
-			index = i
-			break
-		}
-	}
-	if index < 0 {
-		return apperr.NotFound("页面不存在")
-	}
-	document.Pages = append(document.Pages[:index], document.Pages[index+1:]...)
-	for i := range document.Pages {
-		document.Pages[i].Index = i
-	}
-	now := time.Now().UTC()
-	document.Revision++
-	document.UpdatedAt = now
-	work.PageCount = len(document.Pages)
-	work.UpdatedAt = now
-	s.addRevisionLocked(document, "删除页面", true)
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.DeletePageContext(ctx, identity.Actor{UserID: userID}, workID, pageID, editor.CommandOptions{})
+}
+
+func (s *Service) deletePageMemory(userID, workID, pageID string, options editor.CommandOptions) error {
+	_, err := s.memoryEditorCommand(userID, editor.MutationInput{WorkID: workID, Operation: editor.CommandDeletePage, TargetID: pageID, Options: options})
+	return err
 }
 
 func (s *Service) PublishWork(userID, workID string) (*PublishResult, error) {

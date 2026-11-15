@@ -10,6 +10,22 @@
 - 现有功能清单要求保持可用，页面数据来自真实 API。
 - 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
 
+## 第四十一组：编辑器历史、页操作与原恢复查询
+
+- 手动版本、历史恢复和服务端增删页接入直接事务。领域规则校验原文档版本、复制来源、插入位置、比例和页数；复制重新分配页/对象ID且不改原对象，手动历史不推进文档时间，恢复在当前版本后保存新文档，会员降级仍可减少已有页数，最后一页不得删除。
+- 当前用户/登记会话、作品、SQL文档与不可变历史在同一命令事务核对；文档/作品、历史、当前/历史素材引用、原回执及兼容字段一起提交。私有媒体和已删除素材不能通过恢复为自己授予访问权，原作者待审媒体仍可保留私有历史，原字体与正文不改写。
+- `000067` 保存作者隔离的操作、原请求、摘要、精确结果和时间，并增加强制RLS、不可变保护和回填标记。同请求在后续编辑后仍返回原历史/页面/恢复文档，跨操作、作品或参数复用拒绝；原结果查询只读，不返回私有摘要。普通兼容写入必须保留 `editorCommands` 原结果，合法作品彻底删除才清理；初次差异和有损降级拒绝。
+- Studio先保存当前修改，再带原版本/请求恢复。未知提交或已提交后的读取失败保留原画布并阻断新恢复、保存和离开；刷新仅恢复标识并查询原操作。查询空结果后只允许用户显式使用同一请求重试，版本冲突可刷新已保存当前草稿后重新选择。账号/作品/会话世代变化隔离迟到回复，包括切换后重回原账号；sessionStorage只包含原请求、历史ID和原版本。浏览器本地增删页和撤销继续通过文档保存提交。
+- 历史对比读取同一只读事务的当前SQL草稿和指定SQL历史，不因兼容缓存未收录历史而失败；三类页面摘要合计最多60项，保留原中文字段截断提示，读取失败不返回旧对比。
+
+文件：`editor/{commands,version_diff,repository,save}.go`、`app/{editor,editor_mutations,editor_mutations_memory,editor_command,persistence,service,work_removal}.go`、`database/{editor_mutations,editor_version_diff,editor_command_write,editor_command_projection,editor_document_command,editor_document_media,domain_command,editor,projection_versions,state}.go`，HTTP处理器/路由、素材引用、迁移`000067`；Studio编辑器/私有样式、恢复状态与浏览器测试；同步OpenAPI/校验、功能清单、代码地图、重构和数据库说明。
+
+验证通过：独立PostgreSQL16的 `go test ./... -p=2 -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/editor ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestEditorCommand|^TestEditorMutation|^TestEditorVersionDiff|^TestPostgresHTTPEditorMutation|^TestPostgresHTTPDocumentSave' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共339项（54/126/95/64）；12个当前构建浏览器入口共79项，0失败/0取消/0跳过，恢复弹窗覆盖1440/1024/768/390四档宽度及实际微软雅黑和等高数字。`python api/openapi/verify_contracts.py` 唯一键/1634个本地引用、`docker compose config --quiet`、gofmt和 `git diff --check` 通过。
+
+专项证明SQL当前文档/未入缓存历史、手动历史时间、复制独立性、会员降级删页、版本冲突、并发同请求、原恢复/页/历史结果重放零写入、跨操作/作品拒绝、失败步骤整体回滚、回执不可变、严格初次投影/有损降级、真实非超级用户RLS和COMMIT发送/回复故障后的原证据核对。HTTP覆盖旧入口兼容、单次提交、原恢复查询、回执失败503无部分状态和跨作者拒绝。浏览器覆盖未知结果、刷新只查询、控件锁定、原标识保留、当前版本恢复和窄屏弹窗；网络夹具不代替真实数据库事务证据。
+
+截图核对 `studio-editor-restore-original-desktop.png` 和 `studio-editor-restore-original-mobile.png`，恢复提示和查询/原请求重试按钮完整可读，未确认时关闭/对比/新恢复保持锁定，原画布继续保留。测试实例曾停止，确认进程不存在与端口空闲后恢复同一隔离数据目录，用户数据库保持原进程；所有业务回归仍使用随机隔离schema与临时目录。未启动开发服务器、修改既有业务schema、发送真实消息或验证真实模型/资金/税务/供应链联调。其他直接业务命令、发布/审核、正式视频音轨/产物、发票/归档外部副作用和真实成本/尝试历史继续迁移，阶段完成不代表全目标已完成。
+
 ## 第四十组：编辑器文档直接事务保存
 
 - `editor.DocumentCommandRepository` 在事务内核对当前用户/登记会话、作品归属、SQL文档及有效会员页数；直接更新目标文档、作品元信息、不可变历史、原输入回执和媒体引用，同事务补丁兼容JSONB状态，不接收整站候选快照。当前权益由共用规则计算，作者正文及字体保留。
