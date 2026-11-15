@@ -424,8 +424,32 @@ paths:
       description: 删除当前SQL文档的一页并保留不可变删除历史，至少保留一页；会员降级后允许减少已有页数。可携带expectedRevision及requestKey查询参数，原请求返回首次删除成功，不重复推进版本。文档、作品、历史、引用及原回执同事务提交，503/code1504后先查询原请求。
       parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }, { name: expectedRevision, in: query, schema: { type: integer, minimum: 1 } }, { name: requestKey, in: query, schema: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" } }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
-  /api/v1/works/{workID}/publish: { post: { tags: [Editor], operationId: publishWork, security: [{ BearerAuth: [] }], description: 生成不可变发布快照并进入人工审核；配置供应商审核时先检查标题、标签与正文，阻断结果直接拒绝发布。 , parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" } } } }
-  /api/v1/works/{workID}/unpublish: { post: { tags: [Editor], operationId: unpublishWork, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/works/{workID}/publish:
+    post:
+      tags: [Editor]
+      operationId: publishWork
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      description: 事务读取当前SQL星页、视频或卡牌来源，冻结不可变发布快照并进入人工审核，旧公开版本保留到新版本批准。当前用户、会话、监护授权/机构策略和素材状态同事务核对；未成年人自动审核额外需要data_processing授权。可携带原requestKey和文档/作品版本，原请求返回原快照而不重复历史、通知或事件。配置外部审核时同事务入持久任务并返回taskId，HTTP不等待供应商；Worker审核冻结内容，自动审核未成功不得批准，撤回/替代拒绝迟到结果。普通失败503/code1507、提交未知503/code1504后先查询原请求，不自动重放。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/PublicationOptions" } } } }
+      responses: { "202": { $ref: "#/components/responses/PublishResult" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/unpublish:
+    post:
+      tags: [Editor]
+      operationId: unpublishWork
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      description: 同事务撤回当前作品的全部公开/待审版本、取消未完成审核及自动任务，并恢复草稿状态；不改写原快照正文。原requestKey复用原结果，可带文档或作品版本拒绝过期操作。503/code1504后先查询原请求，不自动重放；旧客户端可省略请求体。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/PublicationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/publication-commands/{requestKey}:
+    get:
+      tags: [Editor]
+      operationId: getCreatorPublicationCommand
+      security: [{ BearerAuth: [] }]
+      description: 当前作者与登记会话在只读事务核对，按原requestKey返回原发布/撤回结果；没有记录时data为null。只读查询不重复执行操作，不返回私有输入摘要，之后的实际作品状态由作品详情查询。跨作者拒绝，读取失败503/code1507。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: requestKey, in: path, required: true, schema: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" } }]
+      responses: { "200": { $ref: "#/components/responses/PublicationCommand" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/notary:
     get: { tags: [Export], operationId: getWorkNotary, security: [{ BearerAuth: [] }], description: 当前作者的最新有效证书；没有记录时 data 为 null。原签发时间和签名从关系仓储读取。 , parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
     post: { tags: [Export], operationId: createWorkNotary, security: [{ BearerAuth: [] }], description: 对当前已审核发布版本签发证书并冻结原签名快照；同一版本重复请求返回原有效证书。提交未确认返回 503/code1504，先查询记录。 , parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "500": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
@@ -1476,18 +1500,26 @@ paths:
       operationId: adminApproveReview
       security: [{ AdminBearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/ReviewID" }]
-      description: 需要 reviews.write。只审批当前最新、未撤回、未删除作品的 pending 快照，校验归属和素材；批准后旧公开版本设为 superseded。说明 1–200 字，503/code 1504 或冲突时查询核对。
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      description: 当前管理员及登记会话在事务核对reviews.write，只审批最新、未撤回、未删除作品的pending快照，重新检查作者有效性、监护/机构策略及实际素材状态。自动审核配置的快照须machineStatus和原任务均succeeded；批准后旧公开版本设为superseded。可携带预览publicationId和管理员隔离requestKey，原请求复用原结果；状态、通知、审计与原回执同事务提交。说明1–200字，503/code1504或409后查询原请求和当前队列，不自动重放。
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/PublicationReviewInput" }, { type: object, required: [note] }] } } } }
+      responses: { "200": { $ref: "#/components/responses/PublicationReview" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/reviews/{reviewID}/reject:
     post:
       tags: [Admin]
       operationId: adminRejectReview
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 reviews.write。只处理当前最新、未撤回、未删除作品的 pending 快照，原因 1–200 字；503/code 1504 或冲突时查询核对。
+      description: 当前管理员及登记会话在事务核对reviews.write，只驳回最新、未撤回、未删除作品的pending快照；原publicationId及管理员隔离requestKey可防止换目标和重复执行。驳回、自动任务取消、通知、审计和原回执同事务提交，原因1–200字。503/code1504或409后先查询核对，不自动重放。
       parameters: [{ $ref: "#/components/parameters/ReviewID" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 1, maxLength: 200 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/PublicationReviewInput" }, { type: object, required: [reason] }] } } } }
+      responses: { "200": { $ref: "#/components/responses/PublicationReview" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/works/{workID}/publication-commands/{requestKey}:
+    get:
+      tags: [Admin]
+      operationId: getAdminPublicationCommand
+      security: [{ AdminBearerAuth: [] }]
+      description: 当前管理员和会话重验reviews.write，仅返回本管理员原审核请求结果；未找到为null，不返回私有输入摘要，不重放操作。之后状态变化由当前审核队列查询。读取失败503/code1507。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: requestKey, in: path, required: true, schema: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" } }]
+      responses: { "200": { $ref: "#/components/responses/PublicationCommand" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/reports:
     get: { tags: [Admin], operationId: adminListReports, security: [{ AdminBearerAuth: [] }], description: 在当前 reports.read 权限下从关系仓储读取举报及处置状态，不返回过期实例缓存。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/reports/{reportID}/resolve:
@@ -2574,6 +2606,15 @@ components:
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
   responses:
+    PublishResult:
+      description: 已冻结的待审快照、审核记录及可选自动审核任务
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/PublishResult" } } }] } } }
+    PublicationReview:
+      description: 原审核请求保存的记录
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/PublicationReview" } } }] } } }
+    PublicationCommand:
+      description: 原发布或审核请求结果，未找到时为null
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/PublicationCommandResult" }, { type: "null" }] } } }] } } }
     EditorCommandResult:
       description: 原编辑命令的已提交结果，未找到时为null
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/EditorCommandResult" }, { type: "null" }] } } }] } } }
@@ -3633,7 +3674,64 @@ components:
         coverUrl: { type: string }
         createdAt: { type: string, format: date-time }
         publishedAt: { type: string, format: date-time }
-        pages: { type: array, items: { $ref: "#/components/schemas/EditorPage" } }
+        pages: { type: array, items: { $ref: "#/components/schemas/PublicationPage" } }
+    PublicationOptions:
+      type: object
+      properties:
+        requestKey: { type: string, minLength: 8, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$", description: 原请求标识，按当前主体隔离；重复原请求返回原结果，跨操作/作品/参数复用返回409 }
+        expectedRevision: { type: integer, minimum: 1, description: 当前编辑器文档版本，新请求过期返回409 }
+        expectedUpdatedAt: { type: string, format: date-time, description: 作品原修改时间，保留原精度；新请求不匹配返回409 }
+    PublicationReviewInput:
+      type: object
+      properties:
+        note: { type: string, minLength: 1, maxLength: 200 }
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        requestKey: { $ref: "#/components/schemas/PublicationOptions/properties/requestKey" }
+        publicationId: { type: string, description: 已读取的准确快照ID，不匹配审核对象时返回409 }
+    PublicationReview:
+      type: object
+      required: [id, publicationId, workId, title, authorName, status, risk, submittedAt]
+      properties:
+        id: { type: string }
+        publicationId: { type: string }
+        workId: { type: string }
+        title: { type: string }
+        coverUrl: { type: string }
+        authorName: { type: string }
+        status: { type: string }
+        risk: { type: string }
+        reason: { type: string }
+        submittedAt: { type: string, format: date-time }
+        reviewedAt: { type: string, format: date-time }
+        reviewerName: { type: string }
+        machineStatus: { type: string, enum: [queued, running, succeeded, failed, canceled] }
+        machineTaskId: { type: string }
+    PublicationPage:
+      type: object
+      properties:
+        id: { type: string }
+        index: { type: integer }
+        kind: { type: string, enum: [cover, page, back-cover, video_shot, card] }
+        ratio: { type: string }
+        background: { type: string }
+        backgroundColor: { type: string }
+        narration: { type: string }
+        audioUrl: { type: string }
+        audioVoiceId: { type: string }
+        audioStatus: { type: string }
+        musicId: { type: string }
+        objects: { type: array, items: { $ref: "#/components/schemas/EditorCanvasObject" } }
+    PublicationSnapshot:
+      allOf: [{ $ref: "#/components/schemas/AdminPublication" }, { type: object, properties: { revisionId: { type: string }, ratio: { type: string }, tags: { type: array, items: { type: string } }, aigcLabel: { type: string }, style: { type: string }, ageRange: { type: string }, duration: { type: number }, likeCount: { type: integer }, favoriteCount: { type: integer }, viewCount: { type: integer } } }]
+    PublishResult:
+      type: object
+      required: [publication, review, message]
+      properties: { publication: { $ref: "#/components/schemas/PublicationSnapshot" }, review: { $ref: "#/components/schemas/PublicationReview" }, message: { type: string }, taskId: { type: string, description: 本次冻结快照的持久自动审核任务ID，查询原任务恢复进度 } }
+    PublicationCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, workId, operation, status, updatedAt]
+      properties: { requestKey: { type: string }, workId: { type: string }, operation: { type: string, enum: [publish, unpublish, approve, reject] }, status: { type: string }, updatedAt: { type: string, format: date-time }, publication: { $ref: "#/components/schemas/PublicationSnapshot" }, review: { $ref: "#/components/schemas/PublicationReview" }, message: { type: string }, taskId: { type: string } }
     AdminWorkBatchRequest:
       type: object
       required: [workIds]

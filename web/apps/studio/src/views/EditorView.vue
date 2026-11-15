@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type CSSProperties } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 import { loadDocumentFonts } from "@starpage/ui/document-fonts";
@@ -17,10 +17,12 @@ import {
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import PublicationRecovery from "../components/PublicationRecovery.vue";
 import { api, downloadPrivateFile } from "../lib/api";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
+import { usePublicationActions } from "../lib/publication";
 import type { Artifact, Job, JobEstimate, JobList, Music, Voice, WorkDetail } from "../types";
 
 type SaveStatus = "saved" | "dirty" | "saving" | "conflict";
@@ -43,6 +45,7 @@ const toast = useToastStore();
 
 const workDetail = ref<WorkDetail | null>(null);
 const doc = ref<BookDocument | null>(null);
+const publicationAction = reactive(usePublicationActions({ userID: () => session.user?.id, generation: () => session.generation, confirmed: next => { if (workDetail.value?.work.id === next.id) workDetail.value.work = next; } }));
 const loading = ref(true);
 const loadError = ref("");
 const saveError = ref("");
@@ -157,8 +160,8 @@ let exportEstimateVersion = 0;
 let sceneEstimateVersion = 0;
 let restoreEpoch = 0;
 const batchWatchers = new Set<JobWatcher>();
-const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value || restoreNeedsCheck.value);
-const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : versionRestoring.value ? "正在恢复版本…" : restoreNeedsCheck.value ? "正在核对历史恢复…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
+const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value || restoreNeedsCheck.value || publicationAction.blocked);
+const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : publicationAction.blocked ? "正在核对发布操作…" : versionRestoring.value ? "正在恢复版本…" : restoreNeedsCheck.value ? "正在核对历史恢复…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
 const hasDialog = computed(() => previewOpen.value || exportOpen.value || versionsOpen.value || versionDiffOpen.value || publishOpen.value || assetPickerOpen.value || conflictOpen.value);
 
 const work = computed(() => workDetail.value?.work);
@@ -348,6 +351,7 @@ function scheduleSaveRetry() {
 
 async function saveDocument(manual = false): Promise<boolean> {
   if (!doc.value || !work.value || disposed) return false;
+  if (publicationAction.needsCheck && !publicationAction.submitting) { publishOpen.value = true; actionError.value = '发布结果尚未确认，请先查询原操作。'; return false; }
   if (restoreNeedsCheck.value) {
     versionsOpen.value = true;
     versionsError.value = "历史恢复结果尚未确认，请先查询原恢复操作。";
@@ -1402,10 +1406,8 @@ async function publish() {
   actionError.value = "";
   try {
     if (!await saveDocument()) { actionError.value = "保存失败，尚未提交发布。"; return; }
-    const result = await api.post<{ message: string }>(`/api/v1/works/${work.value.id}/publish`);
-    work.value.status = "pending";
-    publishOpen.value = false;
-    toast.success(result.message || "作品已提交审核");
+    if (await publicationAction.start(work.value.id, 'publish', { expectedRevision: doc.value?.revision })) { publishOpen.value = false; toast.success('作品已提交审核'); }
+    else { actionError.value = publicationAction.error; if (publicationAction.needsCheck) publishOpen.value = false; }
   } catch (error) {
     actionError.value = formatApiError(error);
   } finally {
@@ -1626,6 +1628,7 @@ onMounted(async () => {
   await loadEditor();
   restoreExport();
   restorePendingVersion();
+  publicationAction.restore();
   await nextTick();
   updateViewport();
   window.addEventListener("keydown", onKeydown);
@@ -1636,6 +1639,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  publicationAction.reset();
   loadVersion += 1;
   exportEstimateVersion += 1;
   sceneEstimateVersion += 1;
@@ -1661,6 +1665,7 @@ async function beforeNavigate() {
 onBeforeRouteLeave(beforeNavigate);
 onBeforeRouteUpdate(beforeNavigate);
 watch(() => route.params.id, async () => { restoreEpoch++;jobWatcher?.cancel();restoreNeedsCheck.value=false;restoreRequest.value=null;await loadEditor();restoreExport();restorePendingVersion(); });
+watch(() => session.generation, () => publicationAction.restore());
 watch([() => session.user?.id, () => session.generation], ([next], [previous]) => { if(!previous&&next===work.value?.ownerId)return;restoreEpoch++;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false;restoreNeedsCheck.value=false;restoreRequest.value=null;restoreChecking.value=false;versionRestoring.value=false;restoreCanRetry.value=false;restoreCanRefresh.value=false;versionsOpen.value=false;versionsLoading.value=false;versionsError.value='';if(next&&next===work.value?.ownerId)restorePendingVersion(); });
 </script>
 
@@ -2051,6 +2056,8 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
       <ul class="publish-checks"><li><AppIcon name="check" :size="14" /> 公开内容会生成不可变阅读快照</li><li><AppIcon name="check" :size="14" /> 审核通过后才会出现在广场</li><li><AppIcon name="check" :size="14" /> 之后修改草稿不会影响线上版本</li></ul>
       <template #footer><button class="secondary-button" :disabled="publishing" @click="publishOpen = false">返回编辑</button><button class="primary-button" :disabled="publishing" @click="publish"><AppIcon name="upload" :size="16" /> {{ publishing ? "提交中…" : "提交审核" }}</button></template>
     </AppModal>
+
+    <PublicationRecovery :open="publicationAction.needsCheck && !publicationAction.submitting" :busy="publicationAction.submitting || publicationAction.checking" :can-retry="publicationAction.canRetry" :error="publicationAction.error" @inspect="publicationAction.inspect" @retry="publicationAction.retry" />
 
     <AppModal :open="assetPickerOpen" title="选择素材" subtitle="MEDIA LIBRARY" width="680px" @close="assetPickerOpen = false">
       <div v-if="pickerLoading" class="asset-picker-grid"><div v-for="i in 6" :key="i" class="asset-picker-card skeleton-card"><div class="skeleton" /></div></div>

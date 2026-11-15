@@ -32,6 +32,8 @@ type ReviewItem struct {
 	SubmittedAt   time.Time  `json:"submittedAt"`
 	ReviewedAt    *time.Time `json:"reviewedAt,omitempty"`
 	ReviewerName  string     `json:"reviewerName,omitempty"`
+	MachineStatus string     `json:"machineStatus,omitempty"`
+	MachineTaskID string     `json:"machineTaskId,omitempty"`
 }
 
 type DashboardJob struct {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/admin"
+	"github.com/hhhh-wang/starpage/internal/community"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/identity"
@@ -19,15 +20,11 @@ type CreateVersionInput = editor.CreateVersionInput
 
 // AIGCPublicationLabel is attached to every publication snapshot so readers and
 // exports can show the AIGC mark required for generated content.
-const AIGCPublicationLabel = "本作品含 AI 生成内容（AIGC）"
+const AIGCPublicationLabel = community.AIGCPublicationLabel
 
 type AddPageInput = editor.AddPageInput
 
-type PublishResult struct {
-	Publication editor.Publication `json:"publication"`
-	Review      admin.ReviewItem   `json:"review"`
-	Message     string             `json:"message"`
-}
+type PublishResult = community.PublishResult
 
 func (s *Service) GetDocument(userID, workID string) (*editor.Document, error) {
 	if s.documentStore != nil {
@@ -248,6 +245,12 @@ func (s *Service) deletePageMemory(userID, workID, pageID string, options editor
 }
 
 func (s *Service) PublishWork(userID, workID string) (*PublishResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.PublishWorkContext(ctx, identity.Actor{UserID: userID}, workID, community.PublicationOptions{})
+}
+
+func (s *Service) publishWorkMemory(userID, workID string) (*PublishResult, error) {
 	var moderationText string
 	s.mu.RLock()
 	if work := s.works[workID]; work != nil && work.OwnerID == userID {
@@ -471,6 +474,12 @@ func (s *Service) ensurePublicationAssetsApprovedLocked(work *content.Work, page
 }
 
 func (s *Service) UnpublishWork(userID, workID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.UnpublishWorkContext(ctx, identity.Actor{UserID: userID}, workID, community.PublicationOptions{})
+}
+
+func (s *Service) unpublishWorkMemory(userID, workID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)

@@ -189,6 +189,12 @@ Studio 首批页面优化集中在 `src/App.vue`、`src/views/HomeView.vue`、`W
 
 `editor.VersionDiffRepository → database/editor_version_diff.go` 在同一当前用户/会话只读事务读取SQL草稿与原历史，`editor/version_diff.go` 共用于SQL和过渡内存对比。元信息中文摘要继续截断并提示，页面新增/删除/修改使用一个60项预算，避免旧实现三类各60项的超量。`editor/version_diff_test.go` 和 `database/editor_version_diff_test.go` 验证总量、未入缓存的SQL历史、当前SQL版本和退出拒绝；HTTP对比处理器传递完整请求主体。
 
+发布路径为 `httpserver.publishWork → app.PublishWorkContext → community.PublicationCommands → database/publication_commands.go`；`publication_source.go` 读取当前星页/视频/卡牌与监护/机构策略，`community/publication_command.go` 冻结原来源和本地风险规则。`publication_status_commands.go` 提供撤回/批准/驳回及原请求查询，`publication_review_state.go` 重新核对管理员、会话和最新快照，`publication_media.go` 检查实际权限/审核并维护快照引用，`publication_events.go` 同事务写入通知/事件/审计。`000068` 的原回执、机器字段和严格投影位于 `publication_receipts.go`，合法作品彻底删除共用清理上下文。
+
+`publication_moderation.go` 同事务建立零创作积分的审核任务及持久队列，开始/结束按Worker租约和 `ai.Execution` 防止重放或迟到覆盖。`app/publication_commands.go` 在步骤提交之间释放写入口，外部请求经 `ai.ModerationProvider → ModerationGateway`；HTTP只返回原任务，不等待供应商。审核失败/撤回保持原状态，自动审核未成功不可批准，真实尝试起止写入 `job_attempts`。原请求只读路由为用户与后台的 `/works/{workID}/publication-commands/{requestKey}`。
+
+Studio `lib/publication.ts` 和 `components/PublicationRecovery.vue` 共用于作品列表与编辑器，保留原请求/版本、未知结果、刷新查询和同请求显式恢复；成功后读取作品实际状态，不覆盖画布。`admin/ReviewsView.vue` 提交准确快照及管理员请求，显示机器状态、按实际状态禁批、查询原结果与当前队列；两端sessionStorage只包含主体隔离的标识/版本。专用数据库、应用、HTTP和前端证据在 `publication_commands*_test.go`、`publication-tests.cjs`、审核台状态回归及当前构建浏览器。
+
 作者作品、系列和创作设定读取由 `content.Repository → database/content.go` 提供，事务中的文档/设定/角色/分镜/系列详情保持同一快照。写入由 `content/work.go` / `book.go` 准备独立副本，经兼容提交的 `database/content_projection.go` 同步规范表，`000043` 补系列顺序、动作/表情及独立角色/历史的字段和作者 RLS。`app/series.go` 的 `GetSeries` 对应完整作者系列 GET，Studio 系列资料和排序一次 PATCH，向导用原更新时间和新增角色的 `bookUpdatedAt` 衔接。
 
 素材读取由 `media.Repository → database/media.go` 提供；`media/snapshot_references.go` 与 `media_projection.go` 把结构/CMS/缩略图/ID/SQL历史引用写入 `asset_references`。`000044` 的 `asset_cleanup_jobs` 与素材删除同事务入队，`app/media_cleanup.go` 认领后清理上传目录内普通文件，失败重试且用租约令牌拒绝旧认领。作品彻底删除共用 `app/work_removal.go`，复制同步页面与来源角色映射；相关领域、应用、真实 PostgreSQL 和 HTTP 回归在新 `*_test.go` 文件。

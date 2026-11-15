@@ -10,6 +10,9 @@ var ErrInvalidRetryInput = errors.New("原任务输入无法用于重试")
 
 // RetryInput 保留工具和计价参数，并隔离旧记录，避免重试丢失工具价格或修改原输入。
 func RetryInput(job Job) (CreateJobInput, error) {
+	if job.Input["systemKind"] == "publication_moderation" {
+		return CreateJobInput{}, errors.New("发布内容审核任务请通过重新提交作品恢复，不能作为普通生成任务重试")
+	}
 	if job.Status != JobFailed && job.Status != JobCanceled && !(job.Status == JobSucceeded && job.Capability == CapExport) {
 		return CreateJobInput{}, ErrJobNotRetryable
 	}

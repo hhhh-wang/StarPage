@@ -421,7 +421,7 @@ func (s *server) adminApproveReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	review, appErr := s.service.ApproveReview(actorFrom(r), reviewID, input)
+	review, appErr := s.service.ReviewPublicationContext(r.Context(), actorFrom(r), reviewID, true, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -440,7 +440,7 @@ func (s *server) adminRejectReview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	review, appErr := s.service.RejectReview(actorFrom(r), reviewID, input)
+	review, appErr := s.service.ReviewPublicationContext(r.Context(), actorFrom(r), reviewID, false, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

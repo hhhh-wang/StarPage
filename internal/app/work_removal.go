@@ -53,6 +53,11 @@ func (s *Service) removeWorkLocked(workID string) {
 			delete(s.editorCommands, key)
 		}
 	}
+	for key, command := range s.publicationCommands {
+		if command.WorkID == workID {
+			delete(s.publicationCommands, key)
+		}
+	}
 	delete(s.videos, workID)
 	delete(s.cardSets, workID)
 	for publicationID, publication := range s.publications {

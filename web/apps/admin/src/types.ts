@@ -257,6 +257,8 @@ export type AdminWorkDetail = {
 };
 
 export type ReviewItem = {
+	 machineStatus?: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | '';
+	 machineTaskId?: string;
   id: string;
   publicationId: string;
   workId: string;

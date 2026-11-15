@@ -24,6 +24,7 @@ type communityProjection struct {
 	Comments     map[string][]*community.Comment                  `json:"comments"`
 	Reports      map[string]*community.Report                     `json:"reports"`
 	Reviews      map[string]*admin.ReviewItem                     `json:"reviews"`
+	Commands     map[string]community.StoredPublicationCommand    `json:"publicationCommands"`
 	Progress     map[string]map[string]*community.ReadingProgress `json:"readingProgress"`
 }
 
@@ -75,7 +76,7 @@ func publicationFields(value editor.Publication, current communityProjection) (m
 	return fields, nil
 }
 
-func syncCommunityProjection(ctx context.Context, tx pgx.Tx, payload, previousPayload []byte, initial bool) error {
+func syncCommunityProjection(ctx context.Context, tx pgx.Tx, payload, previousPayload []byte, initial, commands bool) error {
 	var current, previous communityProjection
 	if err := json.Unmarshal(payload, &current); err != nil {
 		return err
@@ -179,7 +180,7 @@ func syncCommunityProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 	if err := syncCommunityInteractions(ctx, tx, current, previous, initial); err != nil {
 		return err
 	}
-	if err := syncCommunityRecords(ctx, tx, current, previous, initial); err != nil {
+	if err := syncCommunityRecords(ctx, tx, current, previous, initial, commands); err != nil {
 		return err
 	}
 	for _, id := range sortedIDs(previous.Publications) {
@@ -242,7 +243,7 @@ func syncCommunityInteractions(ctx context.Context, tx pgx.Tx, current, previous
 	return nil
 }
 
-func syncCommunityRecords(ctx context.Context, tx pgx.Tx, current, previous communityProjection, initial bool) error {
+func syncCommunityRecords(ctx context.Context, tx pgx.Tx, current, previous communityProjection, initial, commands bool) error {
 	commentIDs := map[string]bool{}
 	for publicationID, comments := range current.Comments {
 		for _, value := range comments {
@@ -297,6 +298,9 @@ func syncCommunityRecords(ctx context.Context, tx pgx.Tx, current, previous comm
 		reviewIDs[value.ID] = true
 		fields := map[string]any{"id": value.ID, "publication_id": value.PublicationID, "work_id": value.WorkID, "title": value.Title, "cover_url": value.CoverURL,
 			"author_name": value.AuthorName, "status": value.Status, "risk": value.Risk, "reason": value.Reason, "submitted_at": value.SubmittedAt, "reviewed_at": value.ReviewedAt, "reviewer_name": value.ReviewerName}
+		if commands {
+			fields["machine_status"], fields["machine_task_id"] = value.MachineStatus, value.MachineTaskID
+		}
 		if initial {
 			if err := validateIdentityInitial(ctx, tx, "publication_reviews", value.ID, fields, nil, false); err != nil {
 				return err

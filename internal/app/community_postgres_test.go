@@ -7,6 +7,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/community"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
+	"github.com/hhhh-wang/starpage/internal/identity"
 )
 
 func TestPostgresCommunityPublishReviewReadAndDraftRemainIndependent(t *testing.T) {
@@ -31,9 +32,9 @@ func TestPostgresCommunityPublishReviewReadAndDraftRemainIndependent(t *testing.
 		t.Fatal(err)
 	}
 	var publication *PublishResult
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
 		var err error
-		publication, err = s.PublishWork(session.User.ID, work.Work.ID)
+		publication, err = s.PublishWorkContext(ctx, identity.Actor{UserID: session.User.ID}, work.Work.ID, community.PublicationOptions{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -46,8 +47,8 @@ func TestPostgresCommunityPublishReviewReadAndDraftRemainIndependent(t *testing.
 	if _, err := replica.GetPublicationContext(ctx, "", publication.Publication.ID); err == nil {
 		t.Fatal("待审内容提前公开")
 	}
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.ApproveReview(actor, publication.Review.ID, ApproveReviewInput{Note: "隔离审核验证"})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.ReviewPublicationContext(ctx, actor, publication.Review.ID, true, ApproveReviewInput{Note: "隔离审核验证"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -116,7 +117,7 @@ func TestPostgresCommunityPublishReviewReadAndDraftRemainIndependent(t *testing.
 	if err != nil || public.Publication.ViewCount != 1 {
 		t.Fatal("阅读计数没有持久化", err)
 	}
-	if err := s.runStateStep(ctx, func() error { return s.UnpublishWork(session.User.ID, work.Work.ID) }); err != nil {
+	if err := s.UnpublishWork(session.User.ID, work.Work.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := replica.GetPublicationContext(ctx, "", publication.Publication.ID); err == nil {

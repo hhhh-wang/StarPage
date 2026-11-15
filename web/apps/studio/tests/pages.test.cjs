@@ -60,6 +60,13 @@ function mountPage(filename, api, options = {}) {
     navigator: options.navigator || {},
   });
   mocks["../lib/media-library"] = mediaExports;
+  const publicationExports = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/lib/publication.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+    exports: publicationExports,
+    require: name => name === './api' ? mocks['../lib/api'] : mocks[name],
+    sessionStorage: options.sessionStorage || { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  mocks['../lib/publication'] = publicationExports;
   const checkoutExports = {};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/views/billing/checkout.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
     exports: checkoutExports,
@@ -498,6 +505,7 @@ const editorFixture = () => ({
 const editorRoute = () => ({ params: { id: "editor-work" } });
 const editorAPI = (overrides = {}) => ({ get: async (url) => url.includes("catalog") ? [] : editorFixture(), post: async () => estimate, put: async () => ({ revision: 2, updatedAt: "2026-01-02T00:00:00Z" }), ...overrides });
 require('./editor-restore-tests.cjs')({ test, assert, mountPage, settle, deferred, TestApiError, editorFixture, editorRoute, editorAPI, vue });
+require('./publication-tests.cjs')({ test, assert, mountPage, settle, TestApiError, editorFixture, editorRoute, editorAPI, list });
 
 test("编辑器：保存串行推进版本，请求期间继续编辑必须补存后才成功", async (t) => {
   const first = deferred(); const second = deferred(); const writes = [];

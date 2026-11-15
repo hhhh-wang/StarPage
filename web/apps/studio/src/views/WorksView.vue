@@ -5,12 +5,14 @@ import { ApiError, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import PublicationRecovery from "../components/PublicationRecovery.vue";
 import { api, downloadPrivateFile } from "../lib/api";
 import { useToastStore } from "../stores/toast";
 import { useSessionStore } from "../stores/session";
 import type { Artifact, Asset, NotaryRecord, NotaryVerification, Series, Work, WorkList } from "../types";
 import CoverCropModal from "./works/CoverCropModal.vue";
 import { usePrintOrder } from "./works/print-order";
+import { usePublicationActions } from "../lib/publication";
 
 const router = useRouter();
 const toast = useToastStore();
@@ -18,6 +20,7 @@ const session = useSessionStore();
 const printing = reactive(usePrintOrder({ userID: () => session.user?.id, pay: order => router.push({ path: "/billing", query: { tab: "orders", order } }) }));
 const loading = ref(true);
 const works = ref<Work[]>([]);
+const publicationAction = reactive(usePublicationActions({ userID: () => session.user?.id, generation: () => session.generation, confirmed: next => { works.value = works.value.map(work => work.id === next.id ? next : work); } }));
 const series = ref<Series[]>([]);
 const total = ref(0);
 const page = ref(1);
@@ -259,6 +262,7 @@ async function createWork() {
 }
 
 async function duplicateWork(work: Work) {
+	if (publicationAction.blocked) return;
   menuOpen.value = "";
   try {
     await api.post(`/api/v1/works/${work.id}/duplicate`);
@@ -270,6 +274,7 @@ async function duplicateWork(work: Work) {
 }
 
 async function removeWork(work: Work) {
+	if (publicationAction.blocked) return;
   menuOpen.value = "";
   if (!window.confirm(`确定要把《${work.title}》移入回收站吗？`)) return;
   try {
@@ -283,18 +288,9 @@ async function removeWork(work: Work) {
 
 async function togglePublish(work: Work) {
   menuOpen.value = "";
-  try {
-    if (work.status === "published" || work.status === "pending") {
-      await api.post(`/api/v1/works/${work.id}/unpublish`);
-      toast.success("已取消发布");
-    } else {
-      const response = await api.post<{ message: string }>(`/api/v1/works/${work.id}/publish`);
-      toast.success(response.message || "已提交审核");
-    }
-    await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  const operation = work.status === 'published' || work.status === 'pending' ? 'unpublish' : 'publish';
+  if (await publicationAction.start(work.id, operation, { expectedUpdatedAt: work.updatedAt })) { toast.success(operation === 'publish' ? '已提交审核' : '已取消发布'); await load(); }
+  else if (!publicationAction.needsCheck && publicationAction.error) toast.error(publicationAction.error);
 }
 
 async function openNotary(work: Work) {
@@ -583,15 +579,18 @@ watch([activeType, statusFilter, activeSeries, sortOrder, recycleView], () => {
 });
 watch(search, onSearchInput);
 watch(viewMode, (mode) => localStorage.setItem("starpage.studio.worksView", mode));
-onBeforeRouteLeave(() => !printing.busy && !notaryCreating.value);
+onBeforeRouteLeave(() => session.signedIn === false || !printing.busy && !notaryCreating.value && !publicationAction.blocked);
+watch([() => session.user?.id, () => session.generation], () => publicationAction.restore());
 watch(() => session.user?.id, () => { notaryVersion++; notaryOpen.value=false; notaryWork.value=null; notaryRecord.value=null; notaryVerification.value=null; notaryLoading.value=false; notaryChecking.value=false; notaryCreating.value=false; notaryDownloading.value=false; });
 onMounted(() => {
+	publicationAction.restore();
   window.addEventListener("pointerdown", onPointerDown);
   const saved = localStorage.getItem("starpage.studio.worksView");
   if (saved === "list" || saved === "grid") viewMode.value = saved;
   void load();
 });
 onBeforeUnmount(() => {
+	publicationAction.reset();
   notaryVersion++;
   seriesDetailVersion += 1;
   loadVersion += 1;
@@ -697,6 +696,8 @@ onBeforeUnmount(() => {
       <button v-else class="primary-button" @click="createWork"><AppIcon name="plus" :size="16" /> {{ createLabel }}</button>
     </div>
     <nav v-if="!loadError && total > pageSize" class="works-pagination" aria-label="作品分页"><span>第 {{ page }} / {{ pageCount }} 页 · 每页 {{ pageSize }} 个</span><div><button class="secondary-button" :disabled="loading || page === 1" @click="changePage(page - 1)"><AppIcon name="chevron-left" :size="16" /> 上一页</button><button class="secondary-button" :disabled="loading || page >= pageCount" @click="changePage(page + 1)">下一页 <AppIcon name="chevron-right" :size="16" /></button></div></nav>
+
+    <PublicationRecovery :open="publicationAction.needsCheck && !publicationAction.submitting" :busy="publicationAction.submitting || publicationAction.checking" :can-retry="publicationAction.canRetry" :error="publicationAction.error" @inspect="publicationAction.inspect" @retry="publicationAction.retry" />
 
     <AppModal :open="seriesOpen" title="创建一个系列" subtitle="STORY SERIES" width="520px" @close="seriesOpen = false">
       <label class="field"><span>系列名称</span><input v-model="seriesTitle" maxlength="40" placeholder="例如：星星邮局" /></label>

@@ -9,32 +9,33 @@ import (
 )
 
 type projectionVersions struct {
-	Editor          int `json:"editor_projection_version"`
-	EditorCommand   int `json:"editor_command_projection_version"`
-	Content         int `json:"content_projection_version"`
-	Media           int `json:"media_projection_version"`
-	MediaAccess     int `json:"media_access_projection_version"`
-	Generation      int `json:"generation_projection_version"`
-	AIConfiguration int `json:"ai_configuration_projection_version"`
-	AccountActivity int `json:"account_activity_projection_version"`
-	AccountRead     int `json:"account_read_projection_version"`
-	Catalog         int `json:"catalog_projection_version"`
-	Identity        int `json:"identity_projection_version"`
-	Commerce        int `json:"commerce_projection_version"`
-	CMS             int `json:"cms_projection_version"`
-	Education       int `json:"education_projection_version"`
-	Operations      int `json:"operations_projection_version"`
-	Publication     int `json:"publication_projection_version"`
-	Creative        int `json:"creative_projection_version"`
-	Delivery        int `json:"delivery_projection_version"`
-	Statistics      int `json:"statistics_projection_version"`
-	Timestamp       int `json:"timestamp_projection_version"`
-	Export          int `json:"export_projection_version"`
-	File            int `json:"file_projection_version"`
+	Editor             int `json:"editor_projection_version"`
+	EditorCommand      int `json:"editor_command_projection_version"`
+	PublicationCommand int `json:"publication_command_projection_version"`
+	Content            int `json:"content_projection_version"`
+	Media              int `json:"media_projection_version"`
+	MediaAccess        int `json:"media_access_projection_version"`
+	Generation         int `json:"generation_projection_version"`
+	AIConfiguration    int `json:"ai_configuration_projection_version"`
+	AccountActivity    int `json:"account_activity_projection_version"`
+	AccountRead        int `json:"account_read_projection_version"`
+	Catalog            int `json:"catalog_projection_version"`
+	Identity           int `json:"identity_projection_version"`
+	Commerce           int `json:"commerce_projection_version"`
+	CMS                int `json:"cms_projection_version"`
+	Education          int `json:"education_projection_version"`
+	Operations         int `json:"operations_projection_version"`
+	Publication        int `json:"publication_projection_version"`
+	Creative           int `json:"creative_projection_version"`
+	Delivery           int `json:"delivery_projection_version"`
+	Statistics         int `json:"statistics_projection_version"`
+	Timestamp          int `json:"timestamp_projection_version"`
+	Export             int `json:"export_projection_version"`
+	File               int `json:"file_projection_version"`
 }
 
 func legacyProjectionVersions() projectionVersions {
-	return projectionVersions{Identity: -1, Commerce: -1, CMS: -1, Education: -1, Operations: -1, Publication: -1, Creative: -1, Delivery: -1, Statistics: -1, MediaAccess: -1, Timestamp: -1, Export: -1, File: -1, AIConfiguration: -1, AccountActivity: -1, Catalog: -1, AccountRead: -1, EditorCommand: -1}
+	return projectionVersions{Identity: -1, Commerce: -1, CMS: -1, Education: -1, Operations: -1, Publication: -1, Creative: -1, Delivery: -1, Statistics: -1, MediaAccess: -1, Timestamp: -1, Export: -1, File: -1, AIConfiguration: -1, AccountActivity: -1, Catalog: -1, AccountRead: -1, EditorCommand: -1, PublicationCommand: -1}
 }
 
 func readProjectionVersions(ctx context.Context, source interface {
@@ -61,7 +62,7 @@ func (v projectionVersions) ready() bool {
 	if v.Editor != 1 || v.Content != 1 || v.Media != 1 || v.Generation != 1 {
 		return false
 	}
-	for _, value := range []int{v.Identity, v.Commerce, v.CMS, v.Education, v.Operations, v.Publication, v.Creative, v.Delivery, v.Statistics, v.MediaAccess, v.Timestamp, v.Export, v.File, v.AIConfiguration, v.AccountActivity, v.Catalog, v.AccountRead, v.EditorCommand} {
+	for _, value := range []int{v.Identity, v.Commerce, v.CMS, v.Education, v.Operations, v.Publication, v.Creative, v.Delivery, v.Statistics, v.MediaAccess, v.Timestamp, v.Export, v.File, v.AIConfiguration, v.AccountActivity, v.Catalog, v.AccountRead, v.EditorCommand, v.PublicationCommand} {
 		if value >= 0 && value != 1 {
 			return false
 		}

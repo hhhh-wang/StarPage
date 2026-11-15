@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/hhhh-wang/starpage/internal/cards"
+	"github.com/hhhh-wang/starpage/internal/community"
+	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/video"
 )
 
@@ -68,15 +70,15 @@ func TestPostgresCreativeReadsCommittedVideoAndCardsWithoutMixingReplicaCache(t 
 		t.Fatal("卡牌专用读取未使用同一已提交来源", err)
 	}
 	var publication *PublishResult
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
 		var err error
-		publication, err = s.PublishWork(session.User.ID, cardWork.Work.ID)
+		publication, err = s.PublishWorkContext(ctx, identity.Actor{UserID: session.User.ID}, cardWork.Work.ID, community.PublicationOptions{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.ApproveReview(identityRepositorySuperActor(t, s), publication.Review.ID, ApproveReviewInput{Note: "卡牌原快照审核验证"})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.ReviewPublicationContext(ctx, identityRepositorySuperActor(t, s), publication.Review.ID, true, ApproveReviewInput{Note: "卡牌原快照审核验证"})
 		return err
 	}); err != nil {
 		t.Fatal(err)

@@ -89,30 +89,31 @@ type persistedState struct {
 	OutboundNotifications map[string]cms.OutboundNotification      `json:"outboundNotifications,omitempty"`
 	OutboundDeliveryState map[string]cms.NotificationDeliveryState `json:"outboundDeliveryState,omitempty"`
 
-	Works             map[string]*content.Work               `json:"works"`
-	Books             map[string]*content.Book               `json:"books"`
-	Characters        map[string]*content.LibraryCharacter   `json:"characters"`
-	CharacterVersions map[string][]*content.CharacterVersion `json:"characterVersions"`
-	Series            map[string]*content.Series             `json:"series"`
-	Documents         map[string]*editor.Document            `json:"documents"`
-	ExportSources     map[string]editor.ExportSource         `json:"exportSources,omitempty"`
-	Revisions         map[string][]*editor.Revision          `json:"revisions"`
-	EditorCommands    map[string]editor.StoredCommand        `json:"editorCommands,omitempty"`
-	Publications      map[string]*editor.Publication         `json:"publications"`
-	Videos            map[string]*video.Project              `json:"videos"`
-	VideoExports      map[string][]time.Time                 `json:"videoExports"`
-	CardThemes        map[string]*cards.Theme                `json:"cardThemes"`
-	CardThemeVersions map[string][]*cards.ThemeVersion       `json:"cardThemeVersions"`
-	CardSets          map[string]*cards.Set                  `json:"cardSets"`
-	CardsByID         map[string]*cards.Card                 `json:"cardsById"`
-	Notaries          map[string]*notary.Record              `json:"notaries"`
-	Voices            map[string]VoiceOption                 `json:"voices"`
-	Music             map[string]MusicOption                 `json:"music"`
-	Styles            map[string]StyleOption                 `json:"styles"`
-	DailyGrants       map[string]time.Time                   `json:"dailyGrants"`
-	PrintProducts     map[string]*print.Product              `json:"printProducts"`
-	Addresses         map[string]*print.Address              `json:"addresses"`
-	PrintOrders       map[string]*print.Order                `json:"printOrders"`
+	Works               map[string]*content.Work                      `json:"works"`
+	Books               map[string]*content.Book                      `json:"books"`
+	Characters          map[string]*content.LibraryCharacter          `json:"characters"`
+	CharacterVersions   map[string][]*content.CharacterVersion        `json:"characterVersions"`
+	Series              map[string]*content.Series                    `json:"series"`
+	Documents           map[string]*editor.Document                   `json:"documents"`
+	ExportSources       map[string]editor.ExportSource                `json:"exportSources,omitempty"`
+	Revisions           map[string][]*editor.Revision                 `json:"revisions"`
+	EditorCommands      map[string]editor.StoredCommand               `json:"editorCommands,omitempty"`
+	Publications        map[string]*editor.Publication                `json:"publications"`
+	PublicationCommands map[string]community.StoredPublicationCommand `json:"publicationCommands,omitempty"`
+	Videos              map[string]*video.Project                     `json:"videos"`
+	VideoExports        map[string][]time.Time                        `json:"videoExports"`
+	CardThemes          map[string]*cards.Theme                       `json:"cardThemes"`
+	CardThemeVersions   map[string][]*cards.ThemeVersion              `json:"cardThemeVersions"`
+	CardSets            map[string]*cards.Set                         `json:"cardSets"`
+	CardsByID           map[string]*cards.Card                        `json:"cardsById"`
+	Notaries            map[string]*notary.Record                     `json:"notaries"`
+	Voices              map[string]VoiceOption                        `json:"voices"`
+	Music               map[string]MusicOption                        `json:"music"`
+	Styles              map[string]StyleOption                        `json:"styles"`
+	DailyGrants         map[string]time.Time                          `json:"dailyGrants"`
+	PrintProducts       map[string]*print.Product                     `json:"printProducts"`
+	Addresses           map[string]*print.Address                     `json:"addresses"`
+	PrintOrders         map[string]*print.Order                       `json:"printOrders"`
 
 	JobsByID      map[string]*ai.Job           `json:"jobsById"`
 	JobExecutions map[string]ai.Execution      `json:"jobExecutions,omitempty"`
@@ -626,6 +627,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		Revisions:             s.revisions,
 		EditorCommands:        s.editorCommands,
 		Publications:          s.publications,
+		PublicationCommands:   s.publicationCommands,
 		Videos:                s.videos,
 		VideoExports:          s.videoExports,
 		CardThemes:            s.cardThemes,
@@ -753,6 +755,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 		}
 	}
 	s.publications = ensureMap(state.Publications)
+	s.publicationCommands = ensureMap(state.PublicationCommands)
 	s.videos = ensureMap(state.Videos)
 	s.videoExports = ensureMap(state.VideoExports)
 	s.cardThemes = ensureMap(state.CardThemes)

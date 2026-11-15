@@ -83,13 +83,13 @@ func TestPostgresHTTPMediaAccessUploadApprovalPublicationAndUnpublish(t *testing
 	document.Pages[0].Background = asset.URL
 	first.request(t, http.MethodPut, workPath+"/editor", author.AccessToken, document, http.StatusOK)
 	publication := cmsHTTPData[app.PublishResult](t, first.request(t, http.MethodPost, workPath+"/publish", author.AccessToken, nil, http.StatusAccepted))
-	release, err = first.service.BeginStateMutation(ctx)
+	mutationContext, release, err := first.service.BeginStateMutationContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = first.service.ApproveReview(root, publication.Review.ID, app.ApproveReviewInput{Note: "隔离发布审核"})
+	_, err = first.service.ReviewPublicationContext(mutationContext, root, publication.Review.ID, true, app.ApproveReviewInput{Note: "隔离发布审核"})
 	if err == nil {
-		err = first.service.Persist(ctx)
+		err = first.service.PersistStateMutation(mutationContext)
 	}
 	release()
 	if err != nil {

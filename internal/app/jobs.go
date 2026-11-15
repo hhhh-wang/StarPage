@@ -969,6 +969,9 @@ func (s *Service) ProcessLeasedJob(ctx context.Context, jobID, leaseToken string
 	if err != nil {
 		return nil, err
 	}
+	if job, handled, err := s.processPublicationModeration(ctx, jobID, false); handled {
+		return job, err
+	}
 	if err := s.processJobContext(ctx, jobID); err != nil {
 		return nil, workerJobError(err)
 	}
@@ -999,6 +1002,9 @@ func (s *Service) FailLeasedJob(ctx context.Context, jobID, leaseToken string) (
 	ctx, err := s.leasedJobContext(ctx, jobID, leaseToken)
 	if err != nil {
 		return nil, err
+	}
+	if job, handled, err := s.processPublicationModeration(ctx, jobID, true); handled {
+		return job, err
 	}
 	var result *ai.Job
 	if err := s.runBackgroundStateStepContext(ctx, "worker job failure", func() error {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/community"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
@@ -599,7 +600,15 @@ func (s *server) publishWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, err := s.service.PublishWork(userID(r), workID)
+	input := community.PublicationOptions{}
+	if r.ContentLength != 0 {
+		input, err = decodeJSON[community.PublicationOptions](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	result, err := s.service.PublishWorkContext(r.Context(), actorFrom(r), workID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -613,11 +622,38 @@ func (s *server) unpublishWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.UnpublishWork(userID(r), workID); err != nil {
+	input := community.PublicationOptions{}
+	if r.ContentLength != 0 {
+		input, err = decodeJSON[community.PublicationOptions](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	if err := s.service.UnpublishWorkContext(r.Context(), actorFrom(r), workID, input); err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeSuccess(w, r, http.StatusOK, map[string]bool{"unpublished": true})
+}
+
+func (s *server) publicationCommand(w http.ResponseWriter, r *http.Request) {
+	workID, err := requirePathParam(r, "workID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	key, err := requirePathParam(r, "requestKey")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result, err := s.service.PublicationCommandContext(r.Context(), actorFrom(r), workID, key)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }
 
 func (s *server) listSeries(w http.ResponseWriter, r *http.Request) {

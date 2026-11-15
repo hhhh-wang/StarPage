@@ -133,7 +133,8 @@ function createFixtures(options = {}) {
       return { data: detail.document };
     }
     if (pathname.startsWith('/api/v1/works/') && pathname.endsWith('/versions')) return { data: [{ id: 'version-test', label: '测试保存版本', revision: 3, createdAt: timestamp }] };
-    if (pathname.startsWith('/api/v1/works/') && pathname.endsWith('/publish')) return { data: { message: '作品已提交审核' } };
+    if (pathname.startsWith('/api/v1/works/') && pathname.endsWith('/publish')) { const workId=pathname.split('/')[4];data.details[workId].work.status='pending';return { data: { message: '作品已提交审核',publication:{id:'publication-'+workId,workId} } }; }
+    if (pathname.startsWith('/api/v1/works/') && pathname.endsWith('/unpublish')) { const workId=pathname.split('/')[4];data.details[workId].work.status='draft';return {data:{unpublished:true}}; }
     if (pathname.startsWith('/api/v1/works/') && pathname.endsWith('/characters')) {
       const c = character(3, payload()), book = data.details[pathname.split('/')[4]].book;
       book.characters.push(c); book.updatedAt = nextVersion();

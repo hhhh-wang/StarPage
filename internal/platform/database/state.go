@@ -233,7 +233,7 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 		}
 	}
 	if versions.Publication >= 0 {
-		if err := syncCommunityProjection(ctx, tx, payload, previousPayload, versions.Publication == 0); err != nil {
+		if err := syncCommunityProjection(ctx, tx, payload, previousPayload, versions.Publication == 0, versions.PublicationCommand >= 0); err != nil {
 			return err
 		}
 	}
@@ -297,7 +297,12 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 			return err
 		}
 	}
-	if err := syncEditorRemovals(ctx, tx, previousPayload, payload, versions.EditorCommand >= 0); err != nil {
+	if versions.PublicationCommand >= 0 {
+		if err := syncPublicationCommandProjection(ctx, tx, payload, previousPayload, versions.PublicationCommand == 0); err != nil {
+			return err
+		}
+	}
+	if err := syncEditorRemovals(ctx, tx, previousPayload, payload, versions.EditorCommand >= 0, versions.PublicationCommand >= 0); err != nil {
 		return err
 	}
 	if err := syncMediaProjection(ctx, tx, payload, previousPayload, versions.Media == 0); err != nil {

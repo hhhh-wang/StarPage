@@ -286,7 +286,7 @@ func firstValue(value, fallback string) string {
 	return value
 }
 
-func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload []byte, commands bool) error {
+func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload []byte, commands, publications bool) error {
 	if len(previousPayload) == 0 {
 		return nil
 	}
@@ -311,6 +311,9 @@ func syncEditorRemovals(ctx context.Context, tx pgx.Tx, previousPayload, payload
 		tables := []string{"editor_save_receipts", "editor_revisions", "editor_documents"}
 		if commands {
 			tables = append([]string{"editor_command_receipts"}, tables...)
+		}
+		if publications {
+			tables = append([]string{"publication_command_receipts"}, tables...)
 		}
 		for _, table := range tables {
 			if _, err := tx.Exec(ctx, "DELETE FROM "+table+" WHERE work_id=$1", id); err != nil {

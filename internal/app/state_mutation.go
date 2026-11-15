@@ -87,6 +87,19 @@ func (s *Service) runStateStep(ctx context.Context, change func() error) error {
 	return changeErr
 }
 
+func (s *Service) runStateStepContext(ctx context.Context, change func(context.Context) error) error {
+	mutation, release, err := s.BeginStateMutationContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	changeErr := change(mutation)
+	if err := s.PersistStateMutation(mutation); err != nil {
+		return err
+	}
+	return changeErr
+}
+
 func (s *Service) runBackgroundStateStep(name string, change func() error) error {
 	parent := s.ctx
 	if parent == nil {

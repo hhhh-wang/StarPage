@@ -161,13 +161,8 @@ type AdminAccountRow struct {
 	Admin identity.Admin `json:"admin"`
 }
 
-type ApproveReviewInput struct {
-	Note string `json:"note"`
-}
-
-type RejectReviewInput struct {
-	Reason string `json:"reason"`
-}
+type ApproveReviewInput = community.ReviewInput
+type RejectReviewInput = community.ReviewInput
 
 type ApproveModerationInput struct {
 	Note string `json:"note"`
@@ -1415,6 +1410,12 @@ func (s *Service) RejectModeration(actor identity.Actor, itemID string, input Re
 }
 
 func (s *Service) ApproveReview(actor identity.Actor, reviewID string, input ApproveReviewInput) (*admin.ReviewItem, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.ReviewPublicationContext(ctx, actor, reviewID, true, input)
+}
+
+func (s *Service) approveReviewMemory(actor identity.Actor, reviewID string, input ApproveReviewInput) (*admin.ReviewItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actor, err := s.contentAdminActorLocked(actor, "reviews.write")
@@ -1465,6 +1466,12 @@ func (s *Service) ApproveReview(actor identity.Actor, reviewID string, input App
 }
 
 func (s *Service) RejectReview(actor identity.Actor, reviewID string, input RejectReviewInput) (*admin.ReviewItem, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.ReviewPublicationContext(ctx, actor, reviewID, false, input)
+}
+
+func (s *Service) rejectReviewMemory(actor identity.Actor, reviewID string, input RejectReviewInput) (*admin.ReviewItem, error) {
 	reason, err := identity.AdministrationReason(input.Reason)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())

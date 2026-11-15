@@ -73,8 +73,18 @@ func editorCommandPolicy(ctx context.Context, tx pgx.Tx, user *identity.User, wo
 }
 
 func commitEditorDocumentChange(ctx context.Context, tx pgx.Tx, user *identity.User, work *content.Work, document editor.Document, history editor.Revision, replaceCurrent bool) ([]compatibilityPatch, error) {
-	if err := requireCompatibleEditorPaths(ctx, tx, work.ID); err != nil {
-		return nil, err
+	if replaceCurrent {
+		if err := requireCompatibleEditorPaths(ctx, tx, work.ID); err != nil {
+			return nil, err
+		}
+	} else {
+		var compatible bool
+		if err := tx.QueryRow(ctx, `SELECT jsonb_typeof(payload->'works')='object' AND jsonb_typeof(payload->'revisions')='object' AND (payload->'works')?$2 FROM application_state WHERE id=$1`, applicationStateID, work.ID).Scan(&compatible); err != nil {
+			return nil, err
+		}
+		if !compatible {
+			return nil, errors.New("editor history compatibility paths are unavailable")
+		}
 	}
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.repository_projection','1',true)`); err != nil {
 		return nil, err

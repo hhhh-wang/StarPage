@@ -17,6 +17,7 @@ type compatibilityPatch struct {
 	Path         []string
 	Value        any
 	Append       bool
+	Prepend      bool
 	CreateParent bool
 }
 
@@ -70,6 +71,7 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 	expression := "payload"
 	args := []any{applicationStateID}
 	seen := map[string]bool{}
+	parents := map[string]bool{}
 	for _, patch := range patches {
 		if len(patch.Path) == 0 || len(patch.Path) > 2 || seen[strings.Join(patch.Path, "\x00")] {
 			return errors.New("domain compatibility patch is invalid")
@@ -81,7 +83,10 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 		}
 		args = append(args, patch.Path, string(body))
 		pathArg, valueArg := fmt.Sprintf("$%d::text[]", len(args)-1), fmt.Sprintf("$%d::jsonb", len(args))
-		if patch.CreateParent {
+		if patch.CreateParent && len(patch.Path) != 2 {
+			return errors.New("domain patch parent is invalid")
+		}
+		if patch.CreateParent && !parents[patch.Path[0]] {
 			if len(patch.Path) != 2 {
 				return errors.New("domain patch parent is invalid")
 			}
@@ -89,8 +94,16 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 			parentArg := fmt.Sprintf("$%d::text[]", len(args))
 			expression = `jsonb_set(` + expression + `,` + parentArg + `,COALESCE(NULLIF(payload #> ` + parentArg + `,'null'::jsonb),'{}'::jsonb),true)`
 		}
+		if len(patch.Path) == 2 {
+			parents[patch.Path[0]] = true
+		}
 		value := valueArg
-		if patch.Append {
+		if patch.Append && patch.Prepend {
+			return errors.New("domain array patch cannot append and prepend")
+		}
+		if patch.Prepend {
+			value = valueArg + ` || COALESCE(NULLIF(payload #> ` + pathArg + `,'null'::jsonb),'[]'::jsonb)`
+		} else if patch.Append {
 			value = `COALESCE(NULLIF(payload #> ` + pathArg + `,'null'::jsonb),'[]'::jsonb) || ` + valueArg
 		}
 		expression = `jsonb_set(` + expression + `,` + pathArg + `,` + value + `,true)`

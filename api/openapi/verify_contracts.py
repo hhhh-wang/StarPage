@@ -214,4 +214,21 @@ assert schemas["EditorCommandResult"]["properties"]["operation"]["enum"] == ["cr
 assert paths["/api/v1/works/{workID}/versions/{versionID}/restore"]["post"]["requestBody"]["required"] is False
 assert {"401", "403", "404", "503"} <= set(paths["/api/v1/works/{workID}/versions/{versionID}/diff"]["get"]["responses"])
 assert "合计最多60项" in paths["/api/v1/works/{workID}/versions/{versionID}/diff"]["get"]["description"]
+for path,method,auth in [
+    ("/api/v1/works/{workID}/publish","post","BearerAuth"),
+    ("/api/v1/works/{workID}/unpublish","post","BearerAuth"),
+    ("/api/v1/works/{workID}/publication-commands/{requestKey}","get","BearerAuth"),
+    ("/api/admin/v1/works/{workID}/publication-commands/{requestKey}","get","AdminBearerAuth"),
+    ("/api/admin/v1/reviews/{reviewID}/approve","post","AdminBearerAuth"),
+    ("/api/admin/v1/reviews/{reviewID}/reject","post","AdminBearerAuth"),
+]:
+    operation=paths[path][method]
+    assert operation["security"]==[{auth:[]}]
+    assert {"400","401","403","409","503"}<=set(operation["responses"]),path
+assert "HTTP不等待供应商" in paths["/api/v1/works/{workID}/publish"]["post"]["description"]
+assert {"machineStatus","machineTaskId"}<=set(schemas["PublicationReview"]["properties"])
+assert schemas["PublicationCommandResult"]["additionalProperties"] is False
+assert not {"digest","inputHash","principalKind","actorId"}&set(schemas["PublicationCommandResult"]["properties"])
+assert {"requestKey","expectedRevision","expectedUpdatedAt"}<=set(schemas["PublicationOptions"]["properties"])
+assert paths["/api/v1/works/{workID}/publish"]["post"]["responses"]["202"]["$ref"].endswith("/PublishResult")
 print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True}))

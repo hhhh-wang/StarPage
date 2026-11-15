@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/hhhh-wang/starpage/internal/billing"
+	"github.com/hhhh-wang/starpage/internal/community"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/identity"
@@ -41,15 +42,15 @@ func publishedDeliveryWork(t *testing.T, s *Service, userID string, actor identi
 		t.Fatal(err)
 	}
 	var publication *PublishResult
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
 		var err error
-		publication, err = s.PublishWork(userID, work.Work.ID)
+		publication, err = s.PublishWorkContext(ctx, identity.Actor{UserID: userID}, work.Work.ID, community.PublicationOptions{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.ApproveReview(actor, publication.Review.ID, ApproveReviewInput{Note: "隔离原发布版审核"})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.ReviewPublicationContext(ctx, actor, publication.Review.ID, true, ApproveReviewInput{Note: "隔离原发布版审核"})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -138,7 +139,7 @@ func TestPostgresDeliveryCertificatesAndOrderSourceSurviveNewDraftAndAddressRemo
 	if verified, err := replica.VerifyNotaryContext(ctx, record.CertificateNo); err != nil || !verified.Valid {
 		t.Fatal("编辑草稿改变了原证书哈希", err)
 	}
-	if err := s.runStateStep(ctx, func() error { return s.UnpublishWork(session.User.ID, work.Work.ID) }); err != nil {
+	if err := s.UnpublishWork(session.User.ID, work.Work.ID); err != nil {
 		t.Fatal(err)
 	}
 	if verified, err := replica.VerifyNotaryContext(ctx, record.CertificateNo); err != nil || !verified.Valid || verified.PublicationReadable {

@@ -3,6 +3,33 @@ const assert = require('node:assert/strict');
 const { openApp } = require('./browser-helper.cjs');
 const { createFixtures, tools, deferred } = require('./studio-fixtures.cjs');
 
+test('Studio 构建：发布原请求核对、刷新恢复和四档弹窗', { timeout: 45000 }, async t => {
+  const fixture=createFixtures();let original,canFind=false,writes=0;
+  const app=await openApp(t,async(request,url)=>{
+    if(url.pathname==='/api/v1/works/work-1/publish'){
+      writes++;const input=request.postDataJSON();assert.ok(input.requestKey);assert.equal(input.expectedRevision,fixture.data.details['work-1'].document.revision);
+      original={requestKey:input.requestKey,workId:'work-1',operation:'publish',status:'pending',updatedAt:'2026-03-04T05:06:07Z'};
+      fixture.data.details['work-1'].work.status='pending';
+      return {status:503,code:1504,message:'发布结果尚未确认'};
+    }
+    if(url.pathname.startsWith('/api/v1/works/work-1/publication-commands/'))return {data:canFind?original:null};
+    return fixture.handleAPI(request,url);
+  });
+  await fixture.initialize(app.context);const {page}=app;
+  await page.goto('http://starpage.test/editor/work-1');await page.locator('.page-surface').waitFor();await page.getByRole('button',{name:'发布',exact:true}).click();
+  const publish=page.getByRole('dialog',{name:'发布星页作品',exact:true});await publish.getByRole('button',{name:'提交审核',exact:true}).click();
+  let dialog=page.getByRole('dialog',{name:'发布操作核对',exact:true});await dialog.getByRole('button',{name:'查询原操作',exact:true}).waitFor();
+  assert.equal(writes,1);assert.equal(await page.getByRole('textbox',{name:'作品标题',exact:true}).isDisabled(),true);assert.equal(await dialog.getByRole('button',{name:'关闭对话框',exact:true}).isDisabled(),true);
+  await dialog.getByRole('button',{name:'查询原操作',exact:true}).click();await dialog.getByRole('button',{name:'使用原请求重试',exact:true}).waitFor();assert.equal(writes,1);
+  const saved=await page.evaluate(()=>Object.entries(sessionStorage).filter(([key])=>key.startsWith('starpage.publication.')).map(([,value])=>JSON.parse(value)));
+  assert.equal(saved.length,1);assert.equal(saved[0].requestKey,original.requestKey);assert.deepEqual(Object.keys(saved[0]).sort(),['expectedRevision','operation','requestKey','workId']);
+  await app.checkFonts(['.publication-recovery p']);await app.capture('studio-publication-original-desktop',false);await app.widths('/editor publication original request',dialog);await app.capture('studio-publication-original-mobile',false);
+  await page.reload();dialog=page.getByRole('dialog',{name:'发布操作核对',exact:true});await dialog.getByRole('button',{name:'查询原操作',exact:true}).waitFor();assert.equal(writes,1);
+  canFind=true;fixture.data.details['work-1'].work.status='published';await dialog.getByRole('button',{name:'查询原操作',exact:true}).click();await dialog.waitFor({state:'hidden'});assert.equal(writes,1);
+  assert.equal(await page.evaluate(()=>Object.keys(sessionStorage).filter(key=>key.startsWith('starpage.publication.')).length),0);
+  assert.deepEqual(fixture.unexpected,[]);app.finish();
+});
+
 test('Studio 构建：历史恢复原请求、失败保留、刷新查询及四档弹窗', { timeout: 45000 }, async t => {
   const fixture = createFixtures();
   const initial = structuredClone(fixture.data.details['work-1'].document);

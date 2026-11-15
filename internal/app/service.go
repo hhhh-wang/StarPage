@@ -145,41 +145,43 @@ type Service struct {
 	deletionRequests      map[string]*identity.DeletionRequest
 	guardianConsents      map[string][]*identity.GuardianConsent
 
-	works             map[string]*content.Work
-	books             map[string]*content.Book
-	characters        map[string]*content.LibraryCharacter
-	characterVersions map[string][]*content.CharacterVersion
-	series            map[string]*content.Series
-	documents         map[string]*editor.Document
-	exportSources     map[string]editor.ExportSource
-	revisions         map[string][]*editor.Revision
-	editorCommands    map[string]editor.StoredCommand
-	publications      map[string]*editor.Publication
-	videos            map[string]*video.Project
-	videoExports      map[string][]time.Time
-	cardThemes        map[string]*cards.Theme
-	cardThemeVersions map[string][]*cards.ThemeVersion
-	cardSets          map[string]*cards.Set
-	cardsByID         map[string]*cards.Card
-	notaries          map[string]*notary.Record
-	voices            map[string]VoiceOption
-	music             map[string]MusicOption
-	styles            map[string]StyleOption
-	dailyGrants       map[string]time.Time
-	printProducts     map[string]*print.Product
-	addresses         map[string]*print.Address
-	printOrders       map[string]*print.Order
+	works               map[string]*content.Work
+	books               map[string]*content.Book
+	characters          map[string]*content.LibraryCharacter
+	characterVersions   map[string][]*content.CharacterVersion
+	series              map[string]*content.Series
+	documents           map[string]*editor.Document
+	exportSources       map[string]editor.ExportSource
+	revisions           map[string][]*editor.Revision
+	editorCommands      map[string]editor.StoredCommand
+	publications        map[string]*editor.Publication
+	publicationCommands map[string]community.StoredPublicationCommand
+	videos              map[string]*video.Project
+	videoExports        map[string][]time.Time
+	cardThemes          map[string]*cards.Theme
+	cardThemeVersions   map[string][]*cards.ThemeVersion
+	cardSets            map[string]*cards.Set
+	cardsByID           map[string]*cards.Card
+	notaries            map[string]*notary.Record
+	voices              map[string]VoiceOption
+	music               map[string]MusicOption
+	styles              map[string]StyleOption
+	dailyGrants         map[string]time.Time
+	printProducts       map[string]*print.Product
+	addresses           map[string]*print.Address
+	printOrders         map[string]*print.Order
 
-	jobsByID         map[string]*ai.Job
-	aiProvider       ai.GenerationProvider
-	speechProvider   ai.SpeechProvider
-	jobExecutions    map[string]ai.Execution
-	memoryProcessing map[string]bool
-	providers        map[string]*ai.Provider
-	models           map[string]*ai.ModelInfo
-	tools            map[string]ai.ToolDefinition
-	presets          map[string]*ai.Preset
-	jobCanceled      map[string]bool
+	jobsByID           map[string]*ai.Job
+	aiProvider         ai.GenerationProvider
+	moderationProvider ai.ModerationProvider
+	speechProvider     ai.SpeechProvider
+	jobExecutions      map[string]ai.Execution
+	memoryProcessing   map[string]bool
+	providers          map[string]*ai.Provider
+	models             map[string]*ai.ModelInfo
+	tools              map[string]ai.ToolDefinition
+	presets            map[string]*ai.Preset
+	jobCanceled        map[string]bool
 
 	accounts          map[string]*billing.Account
 	ledger            []*billing.LedgerEntry
@@ -287,6 +289,7 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		revisions:             map[string][]*editor.Revision{},
 		editorCommands:        map[string]editor.StoredCommand{},
 		publications:          map[string]*editor.Publication{},
+		publicationCommands:   map[string]community.StoredPublicationCommand{},
 		videos:                map[string]*video.Project{},
 		videoExports:          map[string][]time.Time{},
 		cardThemes:            map[string]*cards.Theme{},

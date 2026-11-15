@@ -19,8 +19,9 @@ type documentMediaReference struct {
 	Access     bool
 }
 
-func prepareDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User, document editor.Document) ([]documentMediaReference, error) {
-	body, err := json.Marshal(document)
+func prepareDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User, document editor.Document, extras ...any) ([]documentMediaReference, error) {
+	values := append([]any{document}, extras...)
+	body, err := json.Marshal(values)
 	if err != nil {
 		return nil, err
 	}
