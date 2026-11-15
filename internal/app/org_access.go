@@ -26,6 +26,9 @@ func (s *Service) orgActorLocked(actor identity.Actor, permission string) (ident
 	} else {
 		actor.AdminID, actor.UserID = principal.ID, ""
 	}
+	if err := s.currentInstitutionSessionLocked(actor); err != nil {
+		return actor, err
+	}
 	return actor, nil
 }
 

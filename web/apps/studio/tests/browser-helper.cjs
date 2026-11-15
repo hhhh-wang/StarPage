@@ -52,6 +52,7 @@ async function openApp(t, handleAPI) {
       query.delete('token');
       requests.push({ method: request.method(), pathname: url.pathname, search: query.size ? '?' + query : '' });
       const response = await handleAPI(request, url);
+      if (response?.abort) return route.abort(response.abort);
       if (response && Object.hasOwn(response, 'body')) return route.fulfill(response);
       const status = response?.status || 200;
       return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status < 400

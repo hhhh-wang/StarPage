@@ -105,12 +105,22 @@ func (s *Service) clearWorkCommandsLocked(workID string) {
 			delete(s.moderationCommands, key)
 		}
 	}
+	for key, command := range s.contentCommands {
+		if slices.Contains(command.WorkIDs, workID) {
+			delete(s.contentCommands, key)
+		}
+	}
 }
 
 func (s *Service) clearSubjectModerationCommandsLocked(userID string) {
 	for key, command := range s.moderationCommands {
 		if slices.Contains(command.SubjectIDs, userID) {
 			delete(s.moderationCommands, key)
+		}
+	}
+	for key, command := range s.contentCommands {
+		if command.OwnerID == userID {
+			delete(s.contentCommands, key)
 		}
 	}
 }

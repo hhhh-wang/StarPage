@@ -1,6 +1,7 @@
 package orgadmin
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -20,7 +21,8 @@ type Operation struct {
 
 type StoredOperation struct {
 	Operation
-	Digest string `json:"digest"`
+	Digest string          `json:"digest"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 func ValidateRequestKey(value string) (string, error) {

@@ -430,6 +430,13 @@ func (s *Service) SetOrgMemberStatus(actor identity.Actor, memberID, status, exp
 	}
 	member.Status, user.Status = status, status
 	user.UpdatedAt = time.Now().UTC()
+	for _, record := range s.sessionsByID {
+		if record.UserID == user.ID && record.RevokedAt == nil {
+			record.RevokedAt = timePtr(user.UpdatedAt)
+			s.revokedTokens[record.AccessJTI] = record.ExpiresAt
+			s.revokedTokens[record.RefreshJTI] = record.ExpiresAt
+		}
+	}
 	s.refreshOrgClassCountsLocked(actor.OrganizationID)
 	s.auditLocked(actor, "org.member.status", "member", memberID, "调整成员状态为 "+status)
 	s.markDirtyLocked()
@@ -717,12 +724,7 @@ func (s *Service) SubmitAssignment(userID, assignmentID string, input StudentSub
 	return &result, nil
 }
 
-type ReviewSubmissionInput struct {
-	Score               int        `json:"score"`
-	Feedback            string     `json:"feedback"`
-	ExpectedSubmittedAt *time.Time `json:"expectedSubmittedAt,omitempty"`
-	ExpectedReviewedAt  *string    `json:"expectedReviewedAt,omitempty"`
-}
+type ReviewSubmissionInput = education.InstitutionReviewInput
 
 func (s *Service) OrgAssignmentSubmissions(actor identity.Actor, assignmentID string) ([]education.AssignmentSubmission, error) {
 	s.mu.RLock()
@@ -938,10 +940,7 @@ func (s *Service) OrgFeaturedWorks(actor identity.Actor) []OrgFeaturedWorkView {
 	return result
 }
 
-type OrgFeaturedWorkInput struct {
-	Note string `json:"note"`
-	Sort int    `json:"sort"`
-}
+type OrgFeaturedWorkInput = education.InstitutionFeaturedInput
 
 func (s *Service) FeatureOrgWork(actor identity.Actor, workID string, input OrgFeaturedWorkInput) (*education.OrgFeaturedWork, error) {
 	input.Note = strings.TrimSpace(input.Note)

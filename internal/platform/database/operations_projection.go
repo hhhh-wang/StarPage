@@ -320,6 +320,10 @@ func syncOperationsExports(ctx context.Context, tx pgx.Tx, current, previous ope
 }
 
 func syncOperationsRequests(ctx context.Context, tx pgx.Tx, current operationsProjection) error {
+	orgSchema, err := orgCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
 	for _, key := range sortedIDs(current.OrgOperations) {
 		value := current.OrgOperations[key]
 		if value == nil || value.RequestKey == "" || key != value.OrganizationID+":"+value.ActorID+":"+value.RequestKey || current.Organizations[value.OrganizationID] == nil {
@@ -337,6 +341,18 @@ func syncOperationsRequests(ctx context.Context, tx pgx.Tx, current operationsPr
 			}
 			fields := map[string]any{"organization_id": value.OrganizationID, "actor_id": value.ActorID, "request_key": value.RequestKey, "kind": value.Kind,
 				"resource_id": value.ResourceID, "user_id": value.UserID, "points": value.Points, "digest": value.Digest, "status": value.Status, "created_at": value.CreatedAt}
+			if orgSchema {
+				var result any
+				if len(value.Result) > 0 && string(value.Result) != "null" {
+					if err := json.Unmarshal(value.Result, &result); err != nil {
+						return err
+					}
+				}
+				fields["result"] = result
+				if err := validateSourceTimestampFields("org_operation_requests", row, fields); err != nil {
+					return err
+				}
+			}
 			if err := compareProjectionFields("org_operation_requests", row, fields); err != nil {
 				return err
 			}
@@ -344,6 +360,20 @@ func syncOperationsRequests(ctx context.Context, tx pgx.Tx, current operationsPr
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if orgSchema {
+			var result any
+			if len(value.Result) > 0 && string(value.Result) != "null" {
+				result = string(value.Result)
+			}
+			times, err := json.Marshal(timestampsFromFields(map[string]any{"created_at": value.CreatedAt}))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO org_operation_requests(organization_id,actor_id,request_key,kind,resource_id,user_id,points,digest,status,created_at,result,source_timestamps) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb)`, value.OrganizationID, value.ActorID, value.RequestKey, value.Kind, value.ResourceID, value.UserID, value.Points, value.Digest, value.Status, value.CreatedAt, result, string(times)); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO org_operation_requests(organization_id,actor_id,request_key,kind,resource_id,user_id,points,digest,status,created_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, value.OrganizationID, value.ActorID, value.RequestKey, value.Kind, value.ResourceID, value.UserID, value.Points, value.Digest, value.Status, value.CreatedAt); err != nil {

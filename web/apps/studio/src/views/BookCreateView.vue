@@ -5,7 +5,9 @@ import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import ContentRecovery from "../components/ContentRecovery.vue";
 import { api } from "../lib/api";
+import { useContentOperations, type ContentReceipt } from "../lib/content-operations";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
@@ -27,6 +29,9 @@ const actionError = ref("");
 const navigating = ref(false);
 const importing = ref(false);
 const characterSaving = ref(false);
+const recoveryEditing = ref(false);
+const retryingContent = ref(false);
+let locatingOriginalContent = false;
 const characterError = ref("");
 const lastSavedAt = ref("");
 const bookVersion = ref("");
@@ -101,12 +106,35 @@ let loadVersion = 0;
 let estimateVersion = 0;
 let generationEstimateVersion = 0;
 let disposed = false;
+let pendingBookSnapshot: string | null = null;
+let reenteredBookSnapshot = false;
+
+const contentOperations = useContentOperations({
+  userID: () => session.user?.id,
+  generation: () => session.generation,
+  storageID: "book-wizard",
+  confirmed: confirmContentOperation,
+});
+const contentPending = contentOperations.pending;
+const contentNeedsCheck = contentOperations.needsCheck;
+const contentBusy = computed(() => contentOperations.submitting.value || contentOperations.checking.value);
+const contentError = contentOperations.error;
+const contentRecoveryOpen = computed(() => contentNeedsCheck.value && !recoveryEditing.value && !creating.value && !saving.value && !characterSaving.value);
 
 const work = computed(() => detail.value?.work);
 const book = computed(() => detail.value?.book);
 const workId = computed(() => String(route.params.id || ""));
+const contentTargetMatches = computed(() => {
+  const original = contentPending.value;
+  if (!original) return false;
+  if (original.operation === "create_work") return !workId.value && original.path === "/api/v1/works";
+  return original.workId === workId.value && (original.operation === "patch_book" && original.path === `/api/v1/works/${workId.value}/book` || original.operation === "add_character" && original.path === `/api/v1/works/${workId.value}/characters`);
+});
+const contentCanRetry = computed(() => contentTargetMatches.value && contentOperations.canRetry.value);
+const recoveringBookInput = computed(() => recoveryEditing.value && contentTargetMatches.value && contentPending.value?.operation === "patch_book");
 const wordCount = computed(() => storyDraft.value.replace(/\s/g, "").length);
-const editingLocked = computed(() => generating.value || importing.value || characterSaving.value || navigating.value || Boolean(generationRequest.value));
+const editingLocked = computed(() => generating.value || importing.value || characterSaving.value || navigating.value || retryingContent.value || contentNeedsCheck.value && !contentOperations.submitting.value || Boolean(generationRequest.value));
+const inputLocked = computed(() => generating.value || importing.value || characterSaving.value || navigating.value || retryingContent.value || contentOperations.checking.value || contentNeedsCheck.value && !contentOperations.submitting.value && !recoveringBookInput.value || Boolean(generationRequest.value));
 const saveLabel = computed(() => saveError.value ? "保存失败，修改仍保留在本页" : saving.value ? "正在保存…" : dirty.value ? "有修改待保存" : lastSavedAt.value ? `已保存 · ${new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(lastSavedAt.value))}` : "进度已保存");
 const generationTitle = computed(() => generationRequest.value?.capability === "character" ? `生成角色：${generationRequest.value.character?.name || "角色"}` : generationRequest.value?.capability === "storyboard" ? "生成分镜" : "生成故事");
 const stepDefs = [
@@ -177,12 +205,12 @@ async function load() {
     savedBookState = JSON.stringify(currentBookPatch());
     dirty.value = false;
     saveError.value = "";
-    saveUnconfirmed.value = false;
+    saveUnconfirmed.value = contentNeedsCheck.value;
     checkedServerBook.value = null;
     lastSavedAt.value = response.book.updatedAt || "";
     await nextTick();
     autoSaveReady.value = true;
-    if (step.value === 4) {
+    if (step.value === 4 && !contentNeedsCheck.value) {
       await router.replace(`/editor/${targetID}`);
       return;
     }
@@ -195,7 +223,7 @@ async function load() {
 }
 
 async function startCreate() {
-  if (creating.value) return;
+  if (creating.value || contentOperations.blocked.value) return;
   createError.value = "";
   themeError.value = "";
   if (!startForm.theme.trim()) {
@@ -205,22 +233,18 @@ async function startCreate() {
   }
   creating.value = true;
   try {
-    const response = await api.post<WorkDetail>("/api/v1/works", {
-      type: "book",
-      title: startForm.title.trim() || "未命名星页",
-      theme: startForm.theme,
-      genre: startForm.genre,
-      ageRange: startForm.ageRange,
-      language: startForm.language,
-      ratio: startForm.ratio,
-      style: startForm.style,
-    });
-    await router.replace(`/create/book/${response.work.id}`);
+    const response = await contentOperations.start({ operation: "create_work", method: "POST", path: "/api/v1/works" }, currentCreateInput());
+    if (!response) { createError.value = contentError.value; return; }
+    await router.replace(`/create/book/${response.workId}`);
   } catch (error) {
     createError.value = formatApiError(error);
   } finally {
     creating.value = false;
   }
+}
+
+function currentCreateInput() {
+  return { type: "book", title: startForm.title.trim() || "未命名星页", theme: startForm.theme, genre: startForm.genre, ageRange: startForm.ageRange, language: startForm.language, ratio: startForm.ratio, style: startForm.style };
 }
 
 function currentBookPatch() {
@@ -243,9 +267,169 @@ function currentBookPatch() {
   };
 }
 
+async function confirmContentOperation(receipt: ContentReceipt) {
+  if (disposed) return;
+  if (receipt.operation === "create_work") {
+    if (!receipt.workId || !receipt.work || receipt.work.type !== "book") throw new Error("原创建结果不是当前故事作品，请继续核对。");
+    return;
+  }
+  if (receipt.workId !== workId.value) {
+    if (!receipt.workId) throw new Error("原操作结果缺少作品，请继续核对。");
+    return;
+  }
+  if (receipt.operation === "patch_book") {
+    const version = receipt.book?.updatedAt || receipt.updatedAt;
+    if (!version) throw new Error("原故事保存结果缺少版本，请继续核对。");
+    bookVersion.value = version;
+    lastSavedAt.value = version;
+    if (reenteredBookSnapshot && receipt.book?.workId) savedBookState = JSON.stringify(bookPatchFrom(receipt.book));
+    else if (pendingBookSnapshot) savedBookState = pendingBookSnapshot;
+    dirty.value = JSON.stringify(currentBookPatch()) !== savedBookState;
+    return;
+  }
+  if (receipt.operation === "add_character") {
+    const created = receipt.character;
+    if (!created?.id || !created.bookUpdatedAt) throw new Error("原角色结果缺少版本，请继续核对。");
+    const { bookUpdatedAt, ...character } = created;
+    bookVersion.value = bookUpdatedAt;
+    lastSavedAt.value = bookUpdatedAt;
+    const found = characters.value.findIndex(value => value.id === character.id);
+    if (found < 0) characters.value.push(character);
+    editingCharacterIndex.value = found < 0 ? characters.value.length - 1 : found;
+  }
+}
+
+async function inspectContentOperation() {
+  if (contentBusy.value || !contentPending.value) return;
+  const original = contentPending.value;
+  const recoveredSnapshot = pendingBookSnapshot;
+  const scope = recoveryScope();
+  const wasAutoSaveReady = autoSaveReady.value;
+  autoSaveReady.value = false;
+  const receipt = await contentOperations.inspect();
+  if (!receipt || disposed || scope !== recoveryScope()) { if (!disposed && scope === recoveryScope()) autoSaveReady.value = wasAutoSaveReady; return; }
+  await completeRecoveredContentOperation(original, receipt, recoveredSnapshot, wasAutoSaveReady, scope);
+}
+
+function recoveryScope() {
+  return `${session.user?.id || ""}:${session.generation || 0}:${loadVersion}:${workId.value}`;
+}
+
+async function completeRecoveredContentOperation(original: NonNullable<typeof contentPending.value>, receipt: ContentReceipt, recoveredSnapshot: string | null, wasAutoSaveReady: boolean, scope: string) {
+  if (disposed || scope !== recoveryScope()) return;
+  recoveryEditing.value = false;
+  if (receipt.operation === "create_work") {
+    createError.value = "";
+    await router.replace(`/create/book/${receipt.workId}`);
+    return;
+  }
+  if (original.workId !== workId.value) {
+    await router.replace(`/create/book/${receipt.workId}`);
+    return;
+  }
+  saveUnconfirmed.value = false;
+  saveError.value = "";
+  pendingBookSnapshot = null;
+  reenteredBookSnapshot = false;
+  const version = loadVersion;
+  const targetID = workId.value;
+  checkingSave.value = true;
+  try {
+    const current = await api.get<WorkDetail>(`/api/v1/works/${targetID}`);
+    if (disposed || version !== loadVersion || targetID !== workId.value || scope !== recoveryScope()) return;
+    if (!current.book) throw new Error("服务器未返回当前故事设定");
+    checkedServerBook.value = current.book;
+    bookVersion.value = current.book.updatedAt || bookVersion.value;
+    if (original.operation === "patch_book" && !recoveredSnapshot) savedBookState = JSON.stringify(bookPatchFrom(current.book));
+    dirty.value = JSON.stringify(currentBookPatch()) !== savedBookState;
+  } catch (failure) {
+    if (!disposed && targetID === workId.value && version === loadVersion && scope === recoveryScope()) { saveError.value = formatApiError(failure); saveUnconfirmed.value = true; }
+  } finally { if (!disposed && targetID === workId.value && version === loadVersion && scope === recoveryScope()) { checkingSave.value = false; autoSaveReady.value = wasAutoSaveReady; if (autosaveTimer) window.clearTimeout(autosaveTimer); } }
+}
+
+async function editContentOperation() {
+  if (!contentCanRetry.value || disposed) return;
+  recoveryEditing.value = true;
+  if (contentPending.value?.operation === "create_work") { await nextTick(); themeInput.value?.focus(); }
+  else if (contentPending.value?.operation === "add_character") {
+    if (!contentOperations.hasOriginalBody.value && !characterDraft.style) characterDraft.style = work.value?.style || "柔光水彩";
+    editingCharacterIndex.value = -1; characterModalOpen.value = true;
+  }
+  else { writingManually.value = true; await nextTick(); storyInput.value?.focus(); }
+}
+
+function returnToContentRecovery() {
+  recoveryEditing.value = false;
+  if (contentPending.value?.operation === "add_character") characterModalOpen.value = false;
+}
+
+async function retryContentOperation() {
+  if (!contentCanRetry.value || contentBusy.value || disposed || !contentPending.value) return;
+  if (!recoveryEditing.value && !contentOperations.hasOriginalBody.value) { await editContentOperation(); return; }
+  const original = contentPending.value;
+  const scope = recoveryScope();
+  let input: Record<string, unknown> | undefined;
+  if (recoveryEditing.value) {
+    if (original.operation === "create_work") {
+      if (!startForm.theme.trim()) { themeError.value = "请重新填写原故事主题。"; themeInput.value?.focus(); return; }
+      input = currentCreateInput();
+    } else if (original.operation === "patch_book") {
+      pendingBookSnapshot = JSON.stringify(currentBookPatch());
+      reenteredBookSnapshot = true;
+      input = JSON.parse(pendingBookSnapshot);
+    } else if (original.operation === "add_character") {
+      if (!characterDraft.name.trim()) { characterError.value = "请重新填写原角色名称。"; return; }
+      input = { ...characterDraft };
+    }
+  }
+  const recoveredSnapshot = pendingBookSnapshot;
+  const wasAutoSaveReady = autoSaveReady.value;
+  autoSaveReady.value = false;
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
+  retryingContent.value = true;
+  try {
+    const receipt = await contentOperations.retryOriginal(input);
+    if (disposed || scope !== recoveryScope()) return;
+    if (!receipt) {
+      if (original.operation === "create_work") createError.value = contentError.value;
+      else if (original.operation === "add_character") characterError.value = contentError.value;
+      else { saveError.value = contentError.value; saveUnconfirmed.value = true; }
+      autoSaveReady.value = wasAutoSaveReady;
+      return;
+    }
+    await completeRecoveredContentOperation(original, receipt, recoveredSnapshot, wasAutoSaveReady, scope);
+  } finally { if (!disposed && scope === recoveryScope()) retryingContent.value = false; }
+}
+
+async function locateOriginalContentOperation() {
+  const original = contentPending.value;
+  if (!original || contentBusy.value || contentTargetMatches.value) return;
+  const scope = recoveryScope();
+  locatingOriginalContent = true;
+  try { await router.replace(original.operation === "create_work" ? "/create/book" : `/create/book/${original.workId}`); }
+  finally { if (!disposed && scope === recoveryScope()) locatingOriginalContent = false; }
+}
+
+function abandonContentOperation() {
+  if (!contentOperations.canAbandon.value || !window.confirm("只清除本页恢复标识，不会取消服务器操作。请核对当前内容后再决定是否重新提交。确定放弃本地恢复？")) return;
+  const operation = contentPending.value?.operation;
+  if (!contentOperations.abandon()) return;
+  recoveryEditing.value = false; pendingBookSnapshot = null; reenteredBookSnapshot = false;
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
+  if (operation === "create_work") createError.value = "已放弃本地恢复。请核对我的作品后再决定是否重新创建。";
+  else {
+    characterModalOpen.value = false; checkedServerBook.value = null; saveUnconfirmed.value = true;
+    saveError.value = "已放弃本地恢复，尚未重新提交。请查询服务器当前内容，再明确决定是否保存本页修改。";
+  }
+}
+
+function bookPatchFrom(value: NonNullable<WorkDetail["book"]>) {
+  return { step: Math.min(4, Math.max(1, value.step || 1)), theme: value.theme || "", genre: value.genre || "童话", ageRange: value.ageRange || "3-6岁", language: value.language || "zh-CN", perspective: value.perspective || "第三人称", wordTarget: value.wordTarget || 600, deepThink: value.deepThink ?? true, webSearch: value.webSearch ?? false, personification: value.personification ?? false, story: value.story || "", synopsis: value.synopsis || "", moral: value.moral || "", characters: value.characters || [], shots: value.shots || [] };
+}
+
 async function saveBook(silent = false) {
   if (!workId.value || !autoSaveReady.value || disposed) return;
-  if (saveUnconfirmed.value) throw new Error("保存结果未确认，请先查询服务器状态后再决定是否重新保存。");
+  if (!saveFlight && (saveUnconfirmed.value || contentOperations.blocked.value)) throw new Error("保存结果未确认，请先查询原请求和服务器状态后再决定是否重新保存。");
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   if (!saveFlight) {
     const targetID = workId.value;
@@ -256,9 +440,12 @@ async function saveBook(silent = false) {
       while (!disposed && targetID === workId.value) {
         const snapshot = JSON.stringify(currentBookPatch());
         if (snapshot === savedBookState) { dirty.value = false; break; }
-        const result = await api.patch<{ updatedAt?: string }>(`/api/v1/works/${targetID}/book`, { ...JSON.parse(snapshot), expectedUpdatedAt: bookVersion.value || undefined });
+        pendingBookSnapshot = snapshot;
+        const result = await contentOperations.start({ operation: "patch_book", path: `/api/v1/works/${targetID}/book`, method: "PATCH", workId: targetID, expectedUpdatedAt: bookVersion.value || undefined }, { ...JSON.parse(snapshot), expectedUpdatedAt: bookVersion.value || undefined });
+        if (!result) { if (contentNeedsCheck.value) saveUnconfirmed.value = true; throw new Error(contentError.value || "故事保存未确认，请查询原请求。"); }
         if (disposed || targetID !== workId.value) return;
         savedBookState = snapshot;
+        pendingBookSnapshot = null;
         if (result?.updatedAt) bookVersion.value = result.updatedAt;
         lastSavedAt.value = result?.updatedAt || new Date().toISOString();
         dirty.value = JSON.stringify(currentBookPatch()) !== snapshot;
@@ -267,7 +454,7 @@ async function saveBook(silent = false) {
       if (!disposed && targetID === workId.value) {
         dirty.value = true;
         saveError.value = formatApiError(error);
-        if (error instanceof ApiError && (error.commitUnconfirmed || error.status === 409)) {
+        if (contentNeedsCheck.value || contentOperations.failedStatus.value === 409 || error instanceof ApiError && (error.commitUnconfirmed || error.status === 409)) {
           saveUnconfirmed.value = true;
           checkedServerBook.value = null;
           if (autosaveTimer) window.clearTimeout(autosaveTimer);
@@ -291,6 +478,7 @@ async function saveManually() {
 
 async function checkUnconfirmedSave() {
   if (checkingSave.value || !workId.value) return;
+  if (contentPending.value) { await inspectContentOperation(); return; }
   const targetID = workId.value;
   const version = loadVersion;
   checkingSave.value = true;
@@ -304,7 +492,7 @@ async function checkUnconfirmedSave() {
 }
 
 async function resubmitCheckedSave() {
-  if (!checkedServerBook.value || saving.value) return;
+  if (!checkedServerBook.value || saving.value || contentOperations.blocked.value) return;
   bookVersion.value = checkedServerBook.value.updatedAt || bookVersion.value;
   saveUnconfirmed.value = false;
   checkedServerBook.value = null;
@@ -315,11 +503,11 @@ function scheduleAutosave() {
   if (!autoSaveReady.value || loading.value || !workId.value) return;
   dirty.value = JSON.stringify(currentBookPatch()) !== savedBookState;
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
-  if (dirty.value && !generating.value && !saveUnconfirmed.value) autosaveTimer = window.setTimeout(() => void autoSaveBook(), 1200);
+  if (dirty.value && !generating.value && !saveUnconfirmed.value && !contentOperations.blocked.value) autosaveTimer = window.setTimeout(() => void autoSaveBook(), 1200);
 }
 
 async function autoSaveBook() {
-  if (!autoSaveReady.value || disposed || saveUnconfirmed.value) return;
+  if (!autoSaveReady.value || disposed || saveUnconfirmed.value || contentOperations.blocked.value) return;
   try {
     await saveBook(true);
   } catch {
@@ -367,6 +555,11 @@ async function refreshStoryEstimate() {
 }
 
 async function changeStep(nextStep: number) {
+  if (recoveringBookInput.value && !inputLocked.value) {
+    if (nextStep === 4) return;
+    step.value = Math.max(1, Math.min(3, nextStep));
+    await nextTick(); stepHeading.value?.focus(); return;
+  }
   if (editingLocked.value || !workId.value) return;
   const previousStep = step.value;
   navigating.value = true;
@@ -432,7 +625,7 @@ function closeGeneration() {
 
 async function confirmGeneration() {
   const request = generationRequest.value;
-  if (!request || !generationEstimate.value?.canRun || generationEstimateLoading.value || generating.value) return;
+  if (!request || !generationEstimate.value?.canRun || generationEstimateLoading.value || generating.value || contentOperations.blocked.value || saveUnconfirmed.value) return;
   closeGeneration();
   if (request.capability === "story") await generateStory();
   else if (request.capability === "storyboard") await generateStoryboard();
@@ -532,7 +725,7 @@ function openAddCharacter() {
 }
 
 function openEditCharacter(character: Character, index: number) {
-  if (editingLocked.value) return;
+  if (inputLocked.value) return;
   characterError.value = "";
   editingCharacterIndex.value = index;
   Object.assign(characterDraft, {
@@ -550,7 +743,13 @@ function openEditCharacter(character: Character, index: number) {
 }
 
 async function saveCharacter() {
-  if (characterSaving.value || generating.value) return;
+  if (recoveryEditing.value && contentTargetMatches.value && contentPending.value?.operation === "add_character") { await retryContentOperation(); return; }
+  if (recoveringBookInput.value && !inputLocked.value && editingCharacterIndex.value >= 0) {
+    if (!characterDraft.name.trim()) { characterError.value = "请填写角色名称。"; return; }
+    characters.value[editingCharacterIndex.value] = { ...characters.value[editingCharacterIndex.value], ...characterDraft };
+    characterModalOpen.value = false; return;
+  }
+  if (characterSaving.value || generating.value || contentOperations.blocked.value) return;
   characterError.value = "";
   if (!characterDraft.name.trim()) {
     characterError.value = "请填写角色名称。";
@@ -560,12 +759,9 @@ async function saveCharacter() {
   try {
     if (editingCharacterIndex.value < 0) {
       await saveBook(true);
-      const result = await api.post<Character & { bookUpdatedAt?: string }>(`/api/v1/works/${workId.value}/characters`, characterDraft);
-      const { bookUpdatedAt, ...character } = result;
-      if (bookUpdatedAt) bookVersion.value = bookUpdatedAt;
-      characters.value.push(character);
-      // 服务端已创建角色；重试保存时应更新这个角色，不能再次新建。
-      editingCharacterIndex.value = characters.value.length - 1;
+      const targetID = workId.value;
+      const result = await contentOperations.start({ operation: "add_character", method: "POST", path: `/api/v1/works/${targetID}/characters`, workId: targetID, expectedUpdatedAt: bookVersion.value || undefined }, { ...characterDraft, expectedUpdatedAt: bookVersion.value || undefined });
+      if (!result) throw new Error(contentError.value || "角色创建结果未确认，请查询原请求。");
       await saveBook(true);
       toast.success("角色已加入故事");
     } else {
@@ -679,14 +875,15 @@ function addShot() {
 }
 
 async function removeCharacter(index: number) {
-  if (editingLocked.value) return;
+  if (inputLocked.value) return;
   if (!window.confirm("从这本书中移除这个角色？")) return;
   characters.value.splice(index, 1);
+  if (recoveringBookInput.value) return;
   try { await saveBook(true); } catch { /* 页面保留保存错误和可重试的当前编辑。 */ }
 }
 
 function moveShot(index: number, direction: number) {
-  if (editingLocked.value) return;
+  if (inputLocked.value) return;
   const next = index + direction;
   if (next < 0 || next >= shots.value.length) return;
   [shots.value[index], shots.value[next]] = [shots.value[next], shots.value[index]];
@@ -694,18 +891,20 @@ function moveShot(index: number, direction: number) {
 }
 
 function removeShot(index: number) {
-  if (editingLocked.value || !window.confirm(`移除第 ${index + 1} 个镜头？已创建的画布页面会保留。`)) return;
+  if (inputLocked.value || !window.confirm(`移除第 ${index + 1} 个镜头？已创建的画布页面会保留。`)) return;
   shots.value.splice(index, 1);
   shots.value.forEach((shot, position) => { shot.index = position + 1; });
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent) {
-  if (!dirty.value && !saving.value) return;
+  if (!dirty.value && !saving.value && !contentOperations.blocked.value) return;
   event.preventDefault();
   event.returnValue = "";
 }
 
 async function beforeNavigate() {
+  if (locatingOriginalContent) return true;
+  if (contentOperations.blocked.value) { actionError.value = "内容操作结果尚未确认，请先查询原请求。"; return false; }
   if (characterSaving.value || importing.value) {
     actionError.value = "正在保存角色或导入故事，请完成后再离开。";
     return false;
@@ -717,11 +916,18 @@ async function beforeNavigate() {
 
 watch([step, storyDraft, synopsisDraft, moralDraft, characters, shots, () => JSON.stringify(params)], scheduleAutosave, { deep: true, flush: "sync" });
 watch(() => JSON.stringify(params), scheduleStoryEstimate);
-watch(() => route.params.id, () => void load());
+watch(() => route.params.id, () => { pendingBookSnapshot = null; reenteredBookSnapshot = false; recoveryEditing.value = false; retryingContent.value = false; locatingOriginalContent = false; contentOperations.restore(); void load(); });
+watch(() => [session.user?.id, session.generation], () => {
+  contentOperations.restore(); pendingBookSnapshot = null; reenteredBookSnapshot = false; recoveryEditing.value = false; retryingContent.value = false; locatingOriginalContent = false; detail.value = null; storyDraft.value = ""; synopsisDraft.value = ""; moralDraft.value = ""; characters.value = []; shots.value = []; dirty.value = false; saveUnconfirmed.value = false; checkedServerBook.value = null; autoSaveReady.value = false;
+  startForm.title = ""; startForm.theme = ""; characterModalOpen.value = false;
+  Object.assign(characterDraft, { name: "", role: "", age: "", gender: "", appearance: "", style: "", prompt: "", refImageUrl: "" });
+  if (session.user?.id) void load();
+});
 onBeforeRouteLeave(beforeNavigate);
 onBeforeRouteUpdate(beforeNavigate);
 onMounted(() => {
   window.addEventListener("beforeunload", onBeforeUnload);
+  contentOperations.restore();
   void load();
 });
 onBeforeUnmount(() => {
@@ -730,6 +936,8 @@ onBeforeUnmount(() => {
   estimateVersion += 1;
   generationEstimateVersion += 1;
   activeWatcher?.cancel();
+  contentOperations.reset(); pendingBookSnapshot = null; reenteredBookSnapshot = false; recoveryEditing.value = false; retryingContent.value = false; locatingOriginalContent = false;
+  startForm.title = ""; startForm.theme = ""; Object.assign(characterDraft, { name: "", role: "", age: "", gender: "", appearance: "", style: "", prompt: "", refImageUrl: "" });
   window.removeEventListener("beforeunload", onBeforeUnload);
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   if (estimateTimer) window.clearTimeout(estimateTimer);
@@ -737,6 +945,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <section v-if="recoveryEditing && contentNeedsCheck" class="wizard-save-review" role="status">
+    <strong>重新填写原输入</strong>
+    <p>请填写当初提交的资料，再主动重试原请求。仍使用原操作标识和原版本；输入不同可能提示冲突，本页不会自动重新提交。</p>
+    <p v-if="contentError">{{ contentError }}</p>
+    <div class="heading-actions">
+      <button class="secondary-button" :disabled="contentBusy" @click="inspectContentOperation">查询原内容操作</button>
+      <button v-if="contentPending?.operation !== 'add_character'" class="primary-button" :disabled="contentBusy || !contentCanRetry" @click="retryContentOperation">{{ retryingContent ? "正在提交原请求…" : "使用重填内容重试原请求" }}</button>
+      <button class="ghost-button" :disabled="contentBusy" @click="returnToContentRecovery">返回操作核对</button>
+      <button v-if="contentOperations.canAbandon.value" class="ghost-button" :disabled="contentBusy" @click="abandonContentOperation">放弃本地恢复</button>
+    </div>
+  </section>
   <div v-if="!workId" class="wizard-start">
     <div class="wizard-start-copy">
       <p class="eyebrow">新建星页</p>
@@ -747,26 +966,26 @@ onBeforeUnmount(() => {
       </div>
       <div class="start-help"><AppIcon name="shield" :size="20" /><p>创建作品不扣积分。生成故事或图片前，会展示本次所需积分。</p></div>
     </div>
-    <form class="start-form-card" @submit.prevent="startCreate" :aria-busy="creating">
+    <form class="start-form-card" @submit.prevent="recoveryEditing ? retryContentOperation() : startCreate()" :aria-busy="creating || retryingContent">
       <div class="start-form-head"><div><span class="start-step">开始创作</span><h3>设定你的故事</h3></div><span>第 1 步 / 共 4 步</span></div>
-      <label class="field"><span>作品名称 <small class="field-hint">选填，可以之后修改</small></span><input v-model="startForm.title" :disabled="creating" placeholder="给故事起一个名字" maxlength="40" /></label>
-      <label class="field"><span>故事主题 <small class="field-hint">必填</small></span><textarea ref="themeInput" v-model="startForm.theme" :disabled="creating" rows="4" maxlength="1500" :aria-invalid="Boolean(themeError)" :aria-describedby="themeError ? 'start-theme-error start-theme-count' : 'start-theme-count'" placeholder="例如：一个害怕黑暗的孩子，遇见了一盏会讲故事的灯……" @input="themeError = ''" /><small id="start-theme-count" class="start-character-count">{{ startForm.theme.length }} / 1500</small><small v-if="themeError" id="start-theme-error" class="start-field-error" role="alert">{{ themeError }}</small></label>
+      <label class="field"><span>作品名称 <small class="field-hint">选填，可以之后修改</small></span><input v-model="startForm.title" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing" placeholder="给故事起一个名字" maxlength="40" /></label>
+      <label class="field"><span>故事主题 <small class="field-hint">必填</small></span><textarea ref="themeInput" v-model="startForm.theme" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing" rows="4" maxlength="1500" :aria-invalid="Boolean(themeError)" :aria-describedby="themeError ? 'start-theme-error start-theme-count' : 'start-theme-count'" placeholder="例如：一个害怕黑暗的孩子，遇见了一盏会讲故事的灯……" @input="themeError = ''" /><small id="start-theme-count" class="start-character-count">{{ startForm.theme.length }} / 1500</small><small v-if="themeError" id="start-theme-error" class="start-field-error" role="alert">{{ themeError }}</small></label>
       <div class="start-example-heading">试试这些灵感</div>
-      <div class="example-prompt-row"><button v-for="example in promptExamples.slice(0, 3)" :key="example" type="button" :disabled="creating" @click="startForm.theme = example; themeError = ''"><AppIcon name="sparkles" :size="14" />{{ example }}</button></div>
+      <div class="example-prompt-row"><button v-for="example in promptExamples.slice(0, 3)" :key="example" type="button" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing" @click="startForm.theme = example; themeError = ''"><AppIcon name="sparkles" :size="14" />{{ example }}</button></div>
       <div class="start-form-grid">
-        <label class="field"><span>故事类型</span><select v-model="startForm.genre" :disabled="creating"><option v-for="genre in writingGenres" :key="genre">{{ genre }}</option></select></label>
-        <label class="field"><span>适合年龄</span><select v-model="startForm.ageRange" :disabled="creating"><option>0-3岁</option><option>3-6岁</option><option>5-8岁</option><option>6-10岁</option></select></label>
+        <label class="field"><span>故事类型</span><select v-model="startForm.genre" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing"><option v-for="genre in writingGenres" :key="genre">{{ genre }}</option></select></label>
+        <label class="field"><span>适合年龄</span><select v-model="startForm.ageRange" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing"><option>0-3岁</option><option>3-6岁</option><option>5-8岁</option><option>6-10岁</option></select></label>
       </div>
       <div class="ratio-picker">
         <span>画面比例</span>
         <div role="group" aria-label="画面比例">
-          <button v-for="ratio in ratios" :key="ratio.value" type="button" :disabled="creating" :aria-pressed="startForm.ratio === ratio.value" :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
+          <button v-for="ratio in ratios" :key="ratio.value" type="button" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing" :aria-pressed="startForm.ratio === ratio.value" :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
             <i :class="`ratio-${ratio.value.replace(':', '-')}`" /><strong>{{ ratio.label }}</strong><small>{{ ratio.hint }}</small>
           </button>
         </div>
       </div>
-      <p v-if="createError" class="form-error" role="alert">{{ createError }}，可保留当前输入后重试。</p>
-      <button class="start-button" type="submit" :disabled="creating"><AppIcon :name="creating ? 'refresh' : 'chevron-right'" :class="{ spin: creating }" :size="18" />{{ creating ? "正在创建…" : "创建星页，进入故事创作" }}</button>
+      <p v-if="createError" class="form-error" role="alert">{{ createError }}{{ contentNeedsCheck ? "，请先查询原创建结果。" : "，可保留当前输入后重试。" }}</p>
+      <button class="start-button" type="submit" :disabled="creating || contentBusy || contentNeedsCheck && !recoveryEditing || recoveryEditing && !contentCanRetry"><AppIcon :name="creating || retryingContent ? 'refresh' : 'chevron-right'" :class="{ spin: creating || retryingContent }" :size="18" />{{ retryingContent ? "正在提交原请求…" : recoveryEditing ? "使用重填内容重试原请求" : creating ? "正在创建…" : "创建星页，进入故事创作" }}</button>
       <p class="start-cost">创建免费 · 生成前确认积分</p>
     </form>
   </div>
@@ -790,7 +1009,7 @@ onBeforeUnmount(() => {
     </header>
 
     <nav class="wizard-progress" aria-label="创作步骤">
-      <button v-for="item in stepDefs" :key="item.index" :class="{ active: step === item.index }" :aria-current="step === item.index ? 'step' : undefined" :disabled="editingLocked" @click="changeStep(item.index)">
+      <button v-for="item in stepDefs" :key="item.index" :class="{ active: step === item.index }" :aria-current="step === item.index ? 'step' : undefined" :disabled="recoveringBookInput ? inputLocked || item.index === 4 : editingLocked" @click="changeStep(item.index)">
         <span class="step-node">{{ item.index }}</span>
         <span><strong>{{ item.label }}</strong><small>{{ item.hint }}</small></span>
         <i v-if="item.index < 4" />
@@ -798,7 +1017,7 @@ onBeforeUnmount(() => {
     </nav>
 
     <div v-if="saveError" class="wizard-error-banner" role="alert"><div><strong>{{ saveUnconfirmed ? "保存结果待核对" : "修改尚未保存" }}</strong><p>{{ saveError }}</p><p v-if="saveUnconfirmed">已停止自动重试，本页输入仍然保留。</p></div><button v-if="saveUnconfirmed" class="secondary-button" :disabled="checkingSave" @click="checkUnconfirmedSave">{{ checkingSave ? "查询中…" : "查询服务器内容" }}</button><button v-else class="secondary-button" :disabled="saving || editingLocked" @click="saveManually">重试保存</button></div>
-    <div v-if="checkedServerBook" class="wizard-save-review"><strong>服务器当前故事</strong><p>主题：{{ checkedServerBook.theme || "未填写" }}</p><pre>{{ checkedServerBook.story || "暂无正文" }}</pre><p>角色 {{ checkedServerBook.characters?.length || 0 }} 个 · 分镜 {{ checkedServerBook.shots?.length || 0 }} 个。核对后可重新保存本页内容；查询不代表持久化已确认。</p><button class="secondary-button" :disabled="saving" @click="resubmitCheckedSave">使用本页内容再次保存</button></div>
+    <div v-if="checkedServerBook" class="wizard-save-review"><strong>服务器当前故事</strong><p>主题：{{ checkedServerBook.theme || "未填写" }}</p><pre>{{ checkedServerBook.story || "暂无正文" }}</pre><p>角色 {{ checkedServerBook.characters?.length || 0 }} 个 · 分镜 {{ checkedServerBook.shots?.length || 0 }} 个。已查询原请求及当前版本，本页修改仍保留；再次保存需要明确点击。</p><button class="secondary-button" :disabled="saving || contentNeedsCheck" @click="resubmitCheckedSave">使用本页内容再次保存</button></div>
     <div v-if="actionError" class="wizard-error-banner" role="alert"><div><strong>操作未完成</strong><p>{{ actionError }}</p></div><button class="icon-button" aria-label="收起操作提示" @click="actionError = ''"><AppIcon name="close" :size="18" /></button></div>
 
     <div v-if="generating" class="wizard-job-banner" role="status">
@@ -809,24 +1028,24 @@ onBeforeUnmount(() => {
       <RouterLink class="text-button" to="/jobs">任务中心</RouterLink>
     </div>
 
-    <fieldset class="wizard-body" :disabled="editingLocked">
+    <fieldset class="wizard-body" :disabled="inputLocked">
       <div class="wizard-canvas">
         <section v-if="step === 1" class="wizard-panel story-step">
           <div class="wizard-panel-head">
             <div><p class="eyebrow">第 1 步 · 故事</p><h3 ref="stepHeading" tabindex="-1">写下故事的开始</h3><p>用主题生成初稿，或导入、自己撰写故事。每一句都可以继续修改。</p></div>
-            <div class="story-import"><button class="secondary-button" @click="importInput?.click()"><AppIcon name="upload" :size="16" />{{ importing ? "正在导入…" : "导入故事" }}</button><small>TXT / Markdown · 最大 2 MB</small><input ref="importInput" type="file" hidden accept=".txt,.md,text/plain,text/markdown" @change="importStory" /></div>
+            <div class="story-import"><button class="secondary-button" :disabled="editingLocked" @click="importInput?.click()"><AppIcon name="upload" :size="16" />{{ importing ? "正在导入…" : "导入故事" }}</button><small>TXT / Markdown · 最大 2 MB</small><input ref="importInput" type="file" hidden accept=".txt,.md,text/plain,text/markdown" @change="importStory" /></div>
           </div>
           <div class="story-prompt-card">
             <label class="story-theme-label" for="story-theme">故事主题</label>
             <textarea id="story-theme" ref="storyInput" v-model="params.theme" rows="4" maxlength="1500" aria-describedby="story-theme-length" placeholder="写下故事的主题、角色或一个你想看见的画面……" />
-            <div class="story-prompt-foot"><span id="story-theme-length">{{ params.theme.length }} / 1500</span><button class="prompt-generate" @click="prepareGeneration('story')"><AppIcon name="sparkles" :size="17" />{{ storyDraft ? "重新生成故事" : "AI 生成故事" }}</button></div>
+            <div class="story-prompt-foot"><span id="story-theme-length">{{ params.theme.length }} / 1500</span><button class="prompt-generate" :disabled="editingLocked" @click="prepareGeneration('story')"><AppIcon name="sparkles" :size="17" />{{ storyDraft ? "重新生成故事" : "AI 生成故事" }}</button></div>
           </div>
           <div class="prompt-examples"><span>没有头绪？试试：</span><button v-for="example in promptExamples.slice(0, 4)" :key="example" @click="useExample(example)">{{ example }}</button></div>
 
           <div v-if="storyDraft || writingManually" class="story-draft-card">
             <div class="story-draft-head">
               <div><span class="generated-dot" /><strong>故事正文</strong><span>{{ wordCount }} 字</span></div>
-              <div class="story-draft-actions"><button class="ghost-button" @click="prepareGeneration('story')"><AppIcon name="refresh" :size="14" /> 再写一版</button><button class="ghost-button" :disabled="saving" @click="saveManually"><AppIcon name="save" :size="14" /> 保存</button></div>
+              <div class="story-draft-actions"><button class="ghost-button" :disabled="editingLocked" @click="prepareGeneration('story')"><AppIcon name="refresh" :size="14" /> 再写一版</button><button class="ghost-button" :disabled="saving || editingLocked" @click="saveManually"><AppIcon name="save" :size="14" /> 保存</button></div>
             </div>
             <textarea v-model="storyDraft" class="story-editor" rows="16" aria-label="故事正文" placeholder="从第一句话开始写，修改会自动保存。" />
             <div class="story-summary-grid">
@@ -841,7 +1060,7 @@ onBeforeUnmount(() => {
         <section v-else-if="step === 2" class="wizard-panel characters-step">
           <div class="wizard-panel-head">
             <div><p class="eyebrow">第 2 步 · 角色</p><h3 ref="stepHeading" tabindex="-1">认识故事里的角色</h3><p>确认角色的外观与身份。稳定的服装、发型和标志性物件能帮助保持形象一致。</p></div>
-            <button class="secondary-button" @click="openAddCharacter"><AppIcon name="plus" :size="15" /> 添加角色</button>
+            <button class="secondary-button" :disabled="editingLocked" @click="openAddCharacter"><AppIcon name="plus" :size="15" /> 添加角色</button>
           </div>
           <div class="character-summary"><div><strong>{{ characters.length }}</strong><span>个角色</span></div><p>建议 2-4 个主要角色。生成场景时，星页会参考这里的描述保持形象一致。</p><span class="style-tag">{{ work.style }}</span></div>
           <div v-if="characters.length" class="character-grid">
@@ -849,7 +1068,7 @@ onBeforeUnmount(() => {
               <div class="character-art" v-media-background="character.imageUrl">
                 <span v-if="!character.imageUrl" class="character-initial">{{ character.name.slice(0, 1) }}</span>
                 <span class="badge">{{ character.category }}</span>
-                <button class="character-generate" @click="prepareGeneration('character', character)"><AppIcon name="wand" :size="16" /> {{ character.imageUrl ? "重新生成形象" : "生成形象" }}</button>
+                <button class="character-generate" :disabled="editingLocked" @click="prepareGeneration('character', character)"><AppIcon name="wand" :size="16" /> {{ character.imageUrl ? "重新生成形象" : "生成形象" }}</button>
               </div>
               <div class="character-copy">
                 <div class="character-name-row"><h4>{{ character.name }}</h4><button class="icon-button mini" :aria-label="`编辑角色：${character.name}`" @click="openEditCharacter(character, index)"><AppIcon name="edit" :size="16" /></button></div>
@@ -859,14 +1078,14 @@ onBeforeUnmount(() => {
               </div>
             </article>
           </div>
-          <div v-else class="empty-state character-empty"><span class="empty-orb"><AppIcon name="users" :size="23" /></span><strong>还没有角色</strong><p>重新生成故事会自动抽取角色，也可以手动添加一个你喜欢的角色。</p><button class="primary-button" @click="openAddCharacter">添加第一个角色</button></div>
+          <div v-else class="empty-state character-empty"><span class="empty-orb"><AppIcon name="users" :size="23" /></span><strong>还没有角色</strong><p>重新生成故事会自动抽取角色，也可以手动添加一个你喜欢的角色。</p><button class="primary-button" :disabled="editingLocked" @click="openAddCharacter">添加第一个角色</button></div>
           <div class="wizard-foot-actions"><button class="ghost-button" @click="changeStep(1)"><AppIcon name="chevron-left" :size="15" /> 返回故事</button><button class="primary-button" @click="changeStep(3)">下一步：分镜 <AppIcon name="chevron-right" :size="16" /></button></div>
         </section>
 
         <section v-else-if="step === 3" class="wizard-panel storyboard-step">
           <div class="wizard-panel-head">
             <div><p class="eyebrow">第 3 步 · 分镜</p><h3 ref="stepHeading" tabindex="-1">安排每一次翻页</h3><p>每个镜头对应一个场景。修改旁白与画面描述，再进入编辑器完成排版。</p></div>
-            <button class="secondary-button" @click="prepareGeneration('storyboard')"><AppIcon name="sparkles" :size="15" /> {{ shots.length ? "重新智能分镜" : "智能生成分镜" }}</button>
+            <button class="secondary-button" :disabled="editingLocked" @click="prepareGeneration('storyboard')"><AppIcon name="sparkles" :size="15" /> {{ shots.length ? "重新智能分镜" : "智能生成分镜" }}</button>
           </div>
           <div v-if="shots.length" class="storyboard-list">
             <article v-for="(shot, index) in shots" :key="shot.id" class="storyboard-card">
@@ -879,10 +1098,10 @@ onBeforeUnmount(() => {
                 <div class="shot-actions"><button class="ghost-button" :disabled="index === 0" @click="moveShot(index, -1)">上移</button><button class="ghost-button" :disabled="index === shots.length - 1" @click="moveShot(index, 1)">下移</button><button class="ghost-button remove-shot" @click="removeShot(index)"><AppIcon name="trash" :size="15" /> 移除镜头</button></div>
               </div>
             </article>
-            <button class="add-shot-button" @click="addShot"><AppIcon name="plus" :size="15" /> 添加一个镜头</button>
+            <button class="add-shot-button" :disabled="editingLocked" @click="addShot"><AppIcon name="plus" :size="15" /> 添加一个镜头</button>
           </div>
-          <div v-else class="empty-state"><span class="empty-orb"><AppIcon name="layers" :size="23" /></span><strong>还没有分镜</strong><p>根据故事生成分镜，或手动添加第一个场景。</p><div class="heading-actions"><button class="primary-button" @click="prepareGeneration('storyboard')">生成分镜</button><button class="secondary-button" @click="addShot">手动添加镜头</button></div></div>
-          <div class="wizard-foot-actions"><button class="ghost-button" @click="changeStep(2)"><AppIcon name="chevron-left" :size="15" /> 返回角色</button><button class="primary-button" @click="changeStep(4)">进入场景编辑器 <AppIcon name="chevron-right" :size="16" /></button></div>
+          <div v-else class="empty-state"><span class="empty-orb"><AppIcon name="layers" :size="23" /></span><strong>还没有分镜</strong><p>根据故事生成分镜，或手动添加第一个场景。</p><div class="heading-actions"><button class="primary-button" :disabled="editingLocked" @click="prepareGeneration('storyboard')">生成分镜</button><button class="secondary-button" :disabled="editingLocked" @click="addShot">手动添加镜头</button></div></div>
+          <div class="wizard-foot-actions"><button class="ghost-button" @click="changeStep(2)"><AppIcon name="chevron-left" :size="15" /> 返回角色</button><button class="primary-button" :disabled="editingLocked" @click="changeStep(4)">进入场景编辑器 <AppIcon name="chevron-right" :size="16" /></button></div>
         </section>
       </div>
 
@@ -913,7 +1132,7 @@ onBeforeUnmount(() => {
           <div class="assistant-section"><h4>分镜检查清单</h4><ul class="assistant-list"><li>每一页是否只讲一件事？</li><li>翻页前是否留下了一个小悬念？</li><li>画面里有没有可以让孩子发现的细节？</li></ul></div>
           <div class="assistant-tip"><AppIcon name="layers" :size="15" /><p>好的分镜不是文字的插图，而是用画面继续讲故事。</p></div>
         </template>
-        <div class="assistant-footer"><button class="ghost-button" @click="changeStep(4)">保存并进入编辑器 <AppIcon name="external" :size="14" /></button></div>
+        <div class="assistant-footer"><button class="ghost-button" :disabled="editingLocked" @click="changeStep(4)">保存并进入编辑器 <AppIcon name="external" :size="14" /></button></div>
       </aside>
     </fieldset>
   </div>
@@ -932,9 +1151,9 @@ onBeforeUnmount(() => {
     <template #footer><button class="secondary-button" @click="closeGeneration">返回编辑</button><button class="primary-button" :disabled="generationEstimateLoading || !generationEstimate?.canRun" @click="confirmGeneration">确认生成</button></template>
   </AppModal>
 
-  <AppModal :open="characterModalOpen" :title="editingCharacterIndex < 0 ? '添加一个角色' : '编辑角色设定'" :closable="!characterSaving" width="640px" @close="characterModalOpen = false">
+  <AppModal :open="characterModalOpen" :title="editingCharacterIndex < 0 ? '添加一个角色' : '编辑角色设定'" :closable="!characterSaving && !retryingContent" width="640px" @close="characterModalOpen = false">
     <p v-if="characterError" class="form-error" role="alert">{{ characterError }}</p>
-    <fieldset class="character-form-grid" :disabled="characterSaving">
+    <fieldset class="character-form-grid" :disabled="characterSaving || contentBusy || contentNeedsCheck && !recoveryEditing">
       <label class="field"><span>角色名称 <small class="field-hint">必填</small></span><input v-model="characterDraft.name" maxlength="20" placeholder="例如：小满" /></label>
       <label class="field"><span>角色类型</span><select v-model="characterDraft.category"><option>主角</option><option>伙伴</option><option>配角</option><option>反派</option><option>场景角色</option></select></label>
       <label class="field"><span>年龄</span><input v-model="characterDraft.age" placeholder="例如：8 岁" /></label>
@@ -945,14 +1164,22 @@ onBeforeUnmount(() => {
       <label class="field"><span>参考图地址 <small class="field-hint">选填</small></span><input v-model="characterDraft.refImageUrl" type="url" placeholder="https://…" /></label>
       <label class="field full"><span>生成提示词</span><textarea v-model="characterDraft.prompt" rows="3" placeholder="补充风格、光线、构图和角色气质" /></label>
     </fieldset>
-    <template #footer><button class="secondary-button" :disabled="characterSaving" @click="characterModalOpen = false">取消</button><button class="primary-button" :disabled="characterSaving" @click="saveCharacter">{{ characterSaving ? "正在保存…" : "保存角色" }}</button></template>
+    <template #footer>
+      <button v-if="recoveryEditing && contentPending?.operation === 'add_character'" class="secondary-button" :disabled="contentBusy" @click="inspectContentOperation">查询原内容操作</button>
+      <button class="secondary-button" :disabled="characterSaving || contentBusy || contentNeedsCheck && !recoveryEditing" @click="recoveryEditing && contentPending?.operation === 'add_character' ? returnToContentRecovery() : characterModalOpen = false">{{ recoveryEditing && contentPending?.operation === 'add_character' ? "返回操作核对" : "取消" }}</button>
+      <button class="primary-button" :disabled="characterSaving || contentBusy || contentNeedsCheck && !recoveryEditing || recoveryEditing && contentPending?.operation === 'add_character' && !contentCanRetry" @click="saveCharacter">{{ retryingContent ? "正在提交原请求…" : recoveryEditing && contentPending?.operation === 'add_character' ? "使用重填内容重试原请求" : characterSaving ? "正在保存…" : "保存角色" }}</button>
+    </template>
   </AppModal>
+  <ContentRecovery :open="contentRecoveryOpen" :busy="contentBusy" :error="contentError" :can-retry="contentCanRetry" :has-original-body="contentOperations.hasOriginalBody.value" :can-abandon="contentOperations.canAbandon.value" :retry-busy="retryingContent" @inspect="inspectContentOperation" @retry="retryContentOperation" @edit="editContentOperation" @abandon="abandonContentOperation">
+    <div v-if="!contentTargetMatches" class="wizard-original-target"><p>原操作属于另一个创作页面。请先查询原结果，或前往原页面填写当初的资料。</p><button class="secondary-button" :disabled="contentBusy" @click="locateOriginalContentOperation">前往原创作页面</button></div>
+  </ContentRecovery>
 </template>
 
 <style scoped>
 .wizard-save-review { padding: 20px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); }
 .wizard-save-review p { color: var(--muted-strong); line-height: 1.8; }
 .wizard-save-review pre { max-height: 220px; overflow: auto; padding: 16px; border-radius: 8px; background: var(--surface-soft); font-size: var(--text-sm); line-height: 1.8; white-space: pre-wrap; }
+.wizard-original-target { margin-top: 16px; color: var(--muted-strong); font-size: var(--text-sm); line-height: 1.8; }
 .wizard-shell { display: grid; gap: 24px; }
 .wizard-topbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 0; }
 .wizard-back { min-height: var(--control-height); gap: 6px; font-size: var(--text-sm); }

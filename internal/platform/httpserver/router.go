@@ -119,6 +119,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Delete("/me/guardian-consent", s.revokeGuardianConsent)
 
 			r.Get("/works", s.listWorks)
+			r.Get("/content-commands/{requestKey}", s.contentCommand)
 			r.Post("/works", s.createWork)
 			r.Get("/works/{workID}", s.getWork)
 			r.Patch("/works/{workID}", s.patchWork)
@@ -648,6 +649,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Patch("/settings", s.orgUpdateSettings)
 			r.With(s.requireOrgPermission("audit.read")).Get("/audit", s.orgAudit)
 			r.Get("/operations/{requestKey}", s.orgOperation)
+			r.Get("/member-commands/{requestKey}", s.orgMemberCommandResult)
 			r.Get("/learning/export", s.orgLearningExport)
 		})
 	})

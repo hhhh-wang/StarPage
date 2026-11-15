@@ -3,6 +3,7 @@ package httpserver
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/app"
@@ -22,12 +23,15 @@ func (s *server) listWorks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createWork(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[content.CreateWorkInput](w, r)
+	input, err := decodeJSON[struct {
+		content.CreateWorkInput
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, err := s.service.CreateWork(userID(r), input)
+	work, err := s.service.CreateWorkContext(r.Context(), actorFrom(r), input.CreateWorkInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -55,12 +59,15 @@ func (s *server) patchWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.PatchWorkInput](w, r)
+	input, err := decodeJSON[struct {
+		app.PatchWorkInput
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, err := s.service.PatchWork(userID(r), workID, input)
+	work, err := s.service.PatchWorkContext(r.Context(), actorFrom(r), workID, input.PatchWorkInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -74,7 +81,13 @@ func (s *server) deleteWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.DeleteWork(userID(r), workID); err != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	command.Operation, command.WorkID = "delete_work", workID
+	if _, err := s.service.RunContentCommandContext(r.Context(), actorFrom(r), command); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -87,12 +100,18 @@ func (s *server) restoreWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.RestoreWork(userID(r), workID)
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	command.Operation, command.WorkID = "restore_work", workID
+	result, appErr := s.service.RunContentCommandContext(r.Context(), actorFrom(r), command)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
-	writeSuccess(w, r, http.StatusOK, work)
+	writeSuccess(w, r, http.StatusOK, result.Work)
 }
 
 func (s *server) purgeWork(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +120,13 @@ func (s *server) purgeWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.PurgeWork(userID(r), workID); appErr != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	command.Operation, command.WorkID = "purge_work", workID
+	if _, appErr := s.service.RunContentCommandContext(r.Context(), actorFrom(r), command); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
@@ -114,7 +139,18 @@ func (s *server) duplicateWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	work, err := s.service.DuplicateWork(userID(r), workID)
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	command.Operation, command.WorkID = "duplicate_work", workID
+	result, err := s.service.RunContentCommandContext(r.Context(), actorFrom(r), command)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	work, err := app.ContentCommandWorkDetail(result)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -142,12 +178,15 @@ func (s *server) patchBook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[content.BookPatch](w, r)
+	input, err := decodeJSON[struct {
+		content.BookPatch
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	book, err := s.service.PatchBook(userID(r), workID, input)
+	book, err := s.service.PatchBookContext(r.Context(), actorFrom(r), workID, input.BookPatch, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -161,12 +200,15 @@ func (s *server) addCharacter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[content.CreateCharacterInput](w, r)
+	input, err := decodeJSON[struct {
+		content.CreateCharacterInput
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	character, err := s.service.AddCharacter(userID(r), workID, input)
+	character, err := s.service.AddCharacterContext(r.Context(), actorFrom(r), workID, input.CreateCharacterInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -185,7 +227,13 @@ func (s *server) deleteCharacter(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.DeleteCharacter(userID(r), workID, characterID); err != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	command.Operation, command.WorkID, command.CharacterID = "delete_character", workID, characterID
+	if _, err := s.service.RunContentCommandContext(r.Context(), actorFrom(r), command); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -666,12 +714,15 @@ func (s *server) listSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createSeries(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[app.CreateSeriesInput](w, r)
+	input, err := decodeJSON[struct {
+		app.CreateSeriesInput
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	series, err := s.service.CreateSeries(userID(r), input)
+	series, err := s.service.CreateSeriesContext(r.Context(), actorFrom(r), input.CreateSeriesInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -699,12 +750,15 @@ func (s *server) patchSeries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.SeriesPatch](w, r)
+	input, err := decodeJSON[struct {
+		app.SeriesPatch
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	series, appErr := s.service.PatchSeries(userID(r), seriesID, input)
+	series, appErr := s.service.PatchSeriesContext(r.Context(), actorFrom(r), seriesID, input.SeriesPatch, contentRequestKey(r, input.RequestKey))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -719,18 +773,20 @@ func (s *server) reorderSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		WorkIDs []string `json:"workIds"`
+		WorkIDs           []string   `json:"workIds"`
+		RequestKey        string     `json:"requestKey,omitempty"`
+		ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	series, appErr := s.service.ReorderSeries(userID(r), seriesID, input.WorkIDs)
+	result, appErr := s.service.RunContentCommandContext(r.Context(), actorFrom(r), content.Command{Operation: "reorder_series", SeriesID: seriesID, RequestKey: contentRequestKey(r, input.RequestKey), WorkOrder: input.WorkIDs, ExpectedUpdatedAt: input.ExpectedUpdatedAt})
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
-	writeSuccess(w, r, http.StatusOK, series)
+	writeSuccess(w, r, http.StatusOK, result.Series)
 }
 
 func (s *server) myAssignments(w http.ResponseWriter, r *http.Request) {
@@ -776,7 +832,7 @@ func (s *server) submitAssignment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	submission, appErr := s.service.SubmitAssignment(userID(r), assignmentID, input)
+	submission, appErr := s.service.SubmitAssignmentContext(r.Context(), actorFrom(r), assignmentID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -809,7 +865,7 @@ func (s *server) completeCourseLesson(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	progress, appErr := s.service.CompleteCourseLesson(userID(r), courseID, lessonID)
+	progress, appErr := s.service.SetLessonCompletionContext(r.Context(), actorFrom(r), courseID, lessonID, true)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -828,7 +884,7 @@ func (s *server) uncompleteCourseLesson(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	progress, appErr := s.service.UncompleteCourseLesson(userID(r), courseID, lessonID)
+	progress, appErr := s.service.SetLessonCompletionContext(r.Context(), actorFrom(r), courseID, lessonID, false)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -945,18 +1001,20 @@ func (s *server) useLibraryCharacter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		WorkID string `json:"workId"`
+		WorkID            string     `json:"workId"`
+		RequestKey        string     `json:"requestKey,omitempty"`
+		ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	character, err := s.service.UseLibraryCharacter(userID(r), id, input.WorkID)
+	result, err := s.service.RunContentCommandContext(r.Context(), actorFrom(r), content.Command{Operation: "use_library_character", WorkID: input.WorkID, CharacterID: id, RequestKey: contentRequestKey(r, input.RequestKey), ExpectedUpdatedAt: input.ExpectedUpdatedAt})
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeSuccess(w, r, http.StatusOK, character)
+	writeSuccess(w, r, http.StatusOK, result.Character)
 }
 
 func (s *server) generateLibraryCharacter(w http.ResponseWriter, r *http.Request) {

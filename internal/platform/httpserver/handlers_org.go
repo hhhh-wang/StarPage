@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
@@ -34,7 +35,7 @@ func (s *server) orgCreateMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	member, appErr := s.service.CreateOrgMember(actorFrom(r), input)
+	member, appErr := s.service.CreateOrgMemberContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -56,10 +57,14 @@ func (s *server) orgImportMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apperr.BadRequest("批量导入需为 1–100 行"))
 		return
 	}
-	success, failures := s.service.ImportOrgMembers(actorFrom(r), input)
+	result, appErr := s.service.ImportOrgMembersContext(r.Context(), actorFrom(r), input)
+	if appErr != nil {
+		writeError(w, r, appErr)
+		return
+	}
 	writeSuccess(w, r, http.StatusOK, map[string]any{
-		"created": success,
-		"failed":  failures,
+		"created": result.Created,
+		"failed":  result.Failed,
 	})
 }
 
@@ -69,15 +74,12 @@ func (s *server) orgUpdateMemberStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[struct {
-		Status         string `json:"status"`
-		ExpectedStatus string `json:"expectedStatus"`
-	}](w, r)
+	input, err := decodeJSON[identity.OrgMemberStatusInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	member, appErr := s.service.SetOrgMemberStatus(actorFrom(r), memberID, input.Status, input.ExpectedStatus)
+	member, appErr := s.service.SetOrgMemberStatusContext(r.Context(), actorFrom(r), memberID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -96,7 +98,7 @@ func (s *server) orgUpdateMemberGuardian(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	member, appErr := s.service.UpdateOrgMemberGuardian(actorFrom(r), memberID, input)
+	member, appErr := s.service.UpdateOrgMemberGuardianContext(r.Context(), actorFrom(r), memberID, input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -119,7 +121,7 @@ func (s *server) orgCreateClass(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	class, appErr := s.service.CreateOrgClass(actorFrom(r), input)
+	class, appErr := s.service.CreateOrgClassContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -200,7 +202,7 @@ func (s *server) orgCreateAssignment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	assignment, appErr := s.service.CreateOrgAssignment(actorFrom(r), input)
+	assignment, appErr := s.service.CreateOrgAssignmentContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -337,7 +339,7 @@ func (s *server) orgFeatureWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	featured, appErr := s.service.FeatureOrgWork(actorFrom(r), workID, input)
+	featured, appErr := s.service.SetInstitutionFeaturedWorkContext(r.Context(), actorFrom(r), workID, input, true)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -351,7 +353,8 @@ func (s *server) orgUnfeatureWork(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.UnfeatureOrgWork(actorFrom(r), workID); appErr != nil {
+	input := app.OrgFeaturedWorkInput{RequestKey: queryString(r, "requestKey", "")}
+	if _, appErr := s.service.SetInstitutionFeaturedWorkContext(r.Context(), actorFrom(r), workID, input, false); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
@@ -383,6 +386,7 @@ func (s *server) orgReviewAssignmentSubmission(w http.ResponseWriter, r *http.Re
 		Feedback            string     `json:"feedback"`
 		ExpectedSubmittedAt *time.Time `json:"expectedSubmittedAt"`
 		ExpectedReviewedAt  *string    `json:"expectedReviewedAt"`
+		RequestKey          string     `json:"requestKey,omitempty"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
@@ -392,7 +396,7 @@ func (s *server) orgReviewAssignmentSubmission(w http.ResponseWriter, r *http.Re
 		writeError(w, r, apperr.BadRequest("请填写评分，0 为有效分数"))
 		return
 	}
-	submission, appErr := s.service.ReviewAssignmentSubmission(actorFrom(r), submissionID, app.ReviewSubmissionInput{Score: *input.Score, Feedback: input.Feedback, ExpectedSubmittedAt: input.ExpectedSubmittedAt, ExpectedReviewedAt: input.ExpectedReviewedAt})
+	submission, appErr := s.service.ReviewAssignmentSubmissionContext(r.Context(), actorFrom(r), submissionID, app.ReviewSubmissionInput{Score: *input.Score, Feedback: input.Feedback, ExpectedSubmittedAt: input.ExpectedSubmittedAt, ExpectedReviewedAt: input.ExpectedReviewedAt, RequestKey: input.RequestKey})
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -406,7 +410,7 @@ func (s *server) orgUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	organization, appErr := s.service.UpdateOrgSettings(actorFrom(r), input)
+	organization, appErr := s.service.UpdateOrgSettingsContext(r.Context(), actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

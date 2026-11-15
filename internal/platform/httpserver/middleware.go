@@ -298,7 +298,9 @@ func mutationOriginGuard(allowedOrigins []string) func(http.Handler) http.Handle
 func (s *server) persistMutations(next http.Handler) http.Handler {
 	buffered := persistBeforeResponse(next, func(ctx context.Context) error {
 		return s.service.PersistStateMutation(ctx)
-	}, s.logger)
+	}, s.logger, func(ctx context.Context) error {
+		return s.service.PersistFailedStateMutation(ctx)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:

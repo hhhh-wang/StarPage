@@ -313,4 +313,76 @@ assert {"password", "code", "reason"} == set(schemas["AdminMFADisableInput"]["re
 assert schemas["AdminMFADisableInput"]["properties"]["reason"]["maxLength"] == 200
 assert {"400", "401", "409", "429", "503"} <= set(paths["/api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm"]["post"]["responses"])
 assert {"400", "401", "403", "409", "429", "503"} <= set(paths["/api/admin/v1/auth/mfa/disable"]["post"]["responses"])
-print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True, "admin_mfa_contracts": True, "admin_authentication_boundaries": True}))
+content_query = paths["/api/v1/content-commands/{requestKey}"]["get"]
+assert content_query["security"] == [{"BearerAuth": []}]
+assert {"200", "400", "401", "403", "409", "503"} <= set(content_query["responses"])
+assert content_query["responses"]["200"]["$ref"].endswith("/ContentCommandResult")
+assert document["components"]["responses"]["ContentCommandResult"]["headers"]["Cache-Control"]["schema"]["const"] == "private, no-store"
+assert schemas["ContentCommandResult"]["additionalProperties"] is False
+assert set(schemas["ContentCommandResult"]["required"]) == {"requestKey", "operation", "changed", "updatedAt"}
+assert set(schemas["ContentCommandResult"]["properties"]["operation"]["enum"]) == {
+    "create_work", "patch_work", "delete_work", "restore_work", "purge_work", "duplicate_work",
+    "create_series", "patch_series", "reorder_series", "patch_book", "add_character", "delete_character", "use_library_character",
+}
+assert {"work", "book", "document", "series", "video", "cardSet", "character"} <= set(schemas["ContentCommandResult"]["properties"])
+assert not {"digest", "inputHash", "ownerId", "actorKind", "actorId", "workIds"} & set(schemas["ContentCommandResult"]["properties"])
+for path, method, success in [
+    ("/api/v1/works", "post", "201"), ("/api/v1/works/{workID}", "patch", "200"),
+    ("/api/v1/works/{workID}", "delete", "200"), ("/api/v1/works/{workID}/duplicate", "post", "201"),
+    ("/api/v1/works/{workID}/restore", "post", "200"), ("/api/v1/works/{workID}/purge", "delete", "200"),
+    ("/api/v1/works/{workID}/book", "patch", "200"), ("/api/v1/works/{workID}/characters", "post", "201"),
+    ("/api/v1/works/{workID}/characters/{characterID}", "delete", "200"),
+    ("/api/v1/series", "post", "201"), ("/api/v1/series/{seriesID}", "patch", "200"),
+    ("/api/v1/series/{seriesID}/reorder", "post", "200"), ("/api/v1/characters/{characterID}/use", "post", "200"),
+]:
+    operation = paths[path][method]
+    assert operation["security"] == [{"BearerAuth": []}], path
+    assert {success, "400", "401", "403", "409", "503"} <= set(operation["responses"]), path
+for name in ["CreateWorkInput", "PatchWorkInput", "BookPatch", "SeriesPatch", "ContentSeriesInput", "ContentSeriesReorderInput", "ContentOperationOptions"]:
+    assert "requestKey" in schemas[name]["properties"] and "requestKey" not in schemas[name].get("required", []), name
+assert "expectedUpdatedAt" in schemas["ContentSeriesReorderInput"]["properties"]
+assert schemas["ContentRequestKey"]["minLength"] == 8 and schemas["ContentRequestKey"]["maxLength"] == 100
+for path, method in [
+    ("/api/v1/works/{workID}", "delete"), ("/api/v1/works/{workID}/duplicate", "post"),
+    ("/api/v1/works/{workID}/restore", "post"), ("/api/v1/works/{workID}/purge", "delete"),
+    ("/api/v1/works/{workID}/characters/{characterID}", "delete"),
+]:
+    assert paths[path][method]["requestBody"]["required"] is False
+
+member_query = paths["/api/org/v1/member-commands/{requestKey}"]["get"]
+assert member_query["security"] == [{"OrgBearerAuth": []}]
+assert {"200", "400", "401", "403", "404", "503"} <= set(member_query["responses"])
+assert "members.write" in member_query["description"]
+assert member_query["responses"]["200"]["$ref"].endswith("/OrgMemberProfile")
+assert set(schemas["OrgMemberProfile"]["required"]) == {"member", "user"}
+assert schemas["OrgMemberProfile"]["additionalProperties"] is False
+assert not {"password", "passwordHash", "authVersion", "result", "digest"} & set(schemas["OrgMember"]["properties"])
+assert schemas["OrgOperation"]["additionalProperties"] is False
+assert not {"result", "digest", "password", "content"} & set(schemas["OrgOperation"]["properties"])
+assert {"member.status", "member.guardian", "assignment.review", "featured.set", "featured.remove", "settings.update"} <= set(schemas["OrgOperation"]["properties"]["kind"]["enum"])
+for path, method, success in [
+    ("/api/org/v1/members", "post", "201"), ("/api/org/v1/members/import", "post", "200"),
+    ("/api/org/v1/members/{memberID}/status", "patch", "200"), ("/api/org/v1/members/{memberID}/guardian", "patch", "200"),
+    ("/api/org/v1/classes", "post", "201"), ("/api/org/v1/assignments", "post", "201"),
+    ("/api/org/v1/submissions/{submissionID}/review", "post", "200"), ("/api/org/v1/works/{workID}/feature", "post", "200"),
+    ("/api/org/v1/works/{workID}/feature", "delete", "200"), ("/api/org/v1/settings", "patch", "200"),
+]:
+    operation = paths[path][method]
+    assert operation["security"] == [{"OrgBearerAuth": []}], path
+    assert {success, "400", "401", "403", "409", "503"} <= set(operation["responses"]), path
+for name in ["OrgMemberStatusInput", "OrgGuardianInput", "OrgSettingsInput", "ReviewSubmissionInput", "InstitutionFeaturedInput"]:
+    assert "requestKey" in schemas[name]["properties"] and "requestKey" not in schemas[name].get("required", []), name
+assert schemas["OrgClassGroup"]["additionalProperties"] is False
+assert "updatedAt" not in schemas["OrgClassGroup"]["properties"]
+assert schemas["OrgMemberImportResult"]["additionalProperties"] is False
+assert schemas["OrgMemberImportResult"]["properties"]["created"]["maxItems"] == 100
+for path, method in [
+    ("/api/v1/me/assignments/{assignmentID}/submissions", "post"),
+    ("/api/v1/me/course-progress/{courseID}/lessons/{lessonID}/complete", "post"),
+    ("/api/v1/me/course-progress/{courseID}/lessons/{lessonID}/complete", "delete"),
+]:
+    operation = paths[path][method]
+    assert operation["security"] == [{"BearerAuth": []}]
+    assert {"200", "400", "401", "403", "404", "503"} <= set(operation["responses"])
+assert "requestKey" not in schemas["StudentSubmissionInput"]["properties"]
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True, "admin_mfa_contracts": True, "admin_authentication_boundaries": True, "content_command_contracts": True, "institution_command_contracts": True}))

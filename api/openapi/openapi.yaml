@@ -217,9 +217,9 @@ paths:
       tags: [Works]
       operationId: createWork
       security: [{ BearerAuth: [] }]
-      description: 完整校验类型、字段、比例和标签后创建；指定系列必须属于当前作者，失败不先生成作品或素材。
+      description: 当前用户/登记会话、系列归属和权益在直接内容事务中核对，完整校验后写入作品、结构化初稿、原回执及媒体引用。可传requestKey；按主体和原输入复用原结果，异输入/操作复用返回409，不重复创建。省略时采用当前requestId，格式不合法时派生安全标识；提交未知先GET原内容命令，不自动重发。创建失败不暴露未提交素材，原作者正文/字体保持原样。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateWorkInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses: { "201": { $ref: "#/components/responses/CreatorWorkDetail" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}:
     parameters: [{ $ref: "#/components/parameters/WorkID" }]
     get: { tags: [Works], operationId: getWork, security: [{ BearerAuth: [] }], description: 从作者隔离的同一关系仓储事务读取作品、系列、结构化文档及对应视频/卡牌详细状态，保留原版本时间；不将 SQL 资料与旧实例缓存拼接。 , responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
@@ -227,13 +227,51 @@ paths:
       tags: [Works]
       operationId: patchWork
       security: [{ BearerAuth: [] }]
-      description: 完整校验副本后统一修改作品；可传原 expectedUpdatedAt，过期返回 409。标题变化同步文档并保留历史，系列不属于当前作者时不产生部分修改。
+      description: 直接内容事务读取当前用户、登记会话、作品/文档和系列，完整校验后只修改本目标及关联结构、不可变历史、媒体引用和原回执。expectedUpdatedAt新输入过期返回409；相同主体/requestKey/输入返回原结果，后续版本变化不重放旧修改。标题变化同步文档并保留作者字体，系列须属于当前作者。提交未知先GET原内容命令，不自动重发。
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/PatchWorkInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
-    delete: { tags: [Works], operationId: deleteWork, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
-  /api/v1/works/{workID}/duplicate: { post: { tags: [Works], operationId: duplicateWork, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } } }
-  /api/v1/works/{workID}/restore: { post: { tags: [Works], operationId: restoreWork, security: [{ BearerAuth: [] }], description: 从回收站恢复为草稿。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } } }
-  /api/v1/works/{workID}/purge: { delete: { tags: [Works], operationId: purgeWork, security: [{ BearerAuth: [] }], description: 作者彻底删除回收站作品；未在回收站或存在任务、实体订单、存证、作业、投稿、展映引用时返回 409，不删除关联业务记录。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } } }
+      responses: { "200": { $ref: "#/components/responses/CreatorWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+    delete:
+      tags: [Works]
+      operationId: deleteWork
+      security: [{ BearerAuth: [] }]
+      description: 当前作者在直接事务软删除作品并停止公开，保留草稿及历史引用；可选body带原requestKey/expectedUpdatedAt，原无body入口兼容。原请求优先返回已提交结果，提交未知只查询原内容命令，不重复删除。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/duplicate:
+    post:
+      tags: [Works]
+      operationId: duplicateWork
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      description: 当前作者在直接事务复制完整星页/视频/卡牌结构、原正文与字体，分配独立作品/角色/页标识并维护引用；原requestKey重复返回原新作品，不再次复制。可选body和原版本条件，提交未知先查询原内容命令。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "201": { $ref: "#/components/responses/CreatorWorkDetail" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/restore:
+    post:
+      tags: [Works]
+      operationId: restoreWork
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      description: 从回收站恢复为草稿，当前归属、原版本、状态及原requestKey在直接事务核对；同原输入返回原结果，不再次恢复。可选body兼容旧无body入口，提交未知先GET原内容命令。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/CreatorWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/purge:
+    delete:
+      tags: [Works]
+      operationId: purgeWork
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      description: 作者在直接事务彻底删除回收站作品；任务、实体订单、存证、作业、投稿或展映引用保护返回409。清理相应文档/历史/发布/引用及合法原回执，冻结本次删除结果；只补丁本目标，不删除无关业务。可选body带requestKey/expectedUpdatedAt，提交未知查询原内容命令，不自动重发或清理物理文件。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/ContentPurged" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/v1/content-commands/{requestKey}:
+    get:
+      tags: [Works, Content]
+      operationId: getContentCommand
+      security: [{ BearerAuth: [] }]
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/ContentRequestKey" } }]
+      description: 当前用户和登记会话在同一只读事务核对，仅返回本人原内容命令的冻结结果。回执按主体/requestKey隔离，结果含适用work/book/document/series/video/cardSet/character及原版本；不返回摘要、内部主体字段或清理索引。未找到返回null，不证明原写入未执行，须继续核对，刷新不自动重发。成功响应private,no-store；读取失败503不回退旧缓存。平台内容命令查询API尚未接入。
+      responses: { "200": { $ref: "#/components/responses/ContentCommandResult" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/videos:
     post:
       tags: [Video]
@@ -294,19 +332,20 @@ paths:
       tags: [Works]
       operationId: patchBook
       security: [{ BearerAuth: [] }]
-      description: 可传原 expectedUpdatedAt；完整校验后同事务保存设定、角色和分镜。已有角色保留创建时间和来源，重复或其他作品的标识拒绝，分镜页必须属于当前文档。
+      description: 当前用户/登记会话、作品与SQL创作设定在直接事务核对，完整校验后保存设定、角色、分镜、引用及原回执。新输入可携带expectedUpdatedAt拒绝过期；同requestKey/原输入返回原设定和时间，后续编辑不重放旧保存。已有角色保留创建时间、来源及作者字体，重复或其他作品标识拒绝，分镜页必须属于当前文档。提交未知先GET原内容命令，再读当前版本并保留页面新稿；不自动重发。
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/BookPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorBook" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/characters:
     post:
       tags: [Works]
       operationId: addCharacter
       security: [{ BearerAuth: [] }]
+      description: 当前作者在直接事务为星页新增角色，返回原bookUpdatedAt衔接后续条件保存；requestKey按主体/输入隔离，相同原请求不重复创建。角色、书本、媒体引用、原回执及兼容字段一起提交；提交未知先GET原内容命令，不自动重新创建。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/CreatedCharacter" } }
+      requestBody: { required: true, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/CharacterInput" }, { type: object, properties: { requestKey: { $ref: "#/components/schemas/ContentRequestKey" } } }] } } } }
+      responses: { "201": { $ref: "#/components/responses/CreatedCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/characters/{characterID}:
-    delete: { tags: [Works], operationId: deleteCharacter, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/CharacterID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    delete: { tags: [Works], operationId: deleteCharacter, security: [{ BearerAuth: [] }], description: 直接事务删除当前星页内角色并维护书本及引用；requestKey原输入不重复删除，可选body原版本条件兼容旧入口。提交未知先查询原内容命令。, parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/CharacterID" }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/v1/works/{workID}/story/generate:
     post:
       tags: [Works, Jobs]
@@ -468,27 +507,28 @@ paths:
       tags: [Works]
       operationId: patchSeries
       security: [{ BearerAuth: [] }]
-      description: 系列名称、简介、标签、发布状态和 workOrder 在同请求完整校验并统一保存；可传原 expectedUpdatedAt，过期返回 409。发布要求本作者系列内至少一部未删除作品，省略顺序保留原顺序。
+      description: 系列名称、简介、标签、发布状态及workOrder由当前SQL身份/系列/作品在直接事务完整校验后保存，省略顺序保留原顺序。新输入expectedUpdatedAt过期返回409；原requestKey/输入复用原结果，后续版本变化不重放旧保存。发布要求本作者系列至少一部未删除作品；写入/引用/原回执及精确兼容字段一起提交，未知时查询原内容命令。
       parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SeriesPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorSeries" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/series/{seriesID}/reorder:
     post:
       tags: [Works]
       operationId: reorderSeries
       security: [{ BearerAuth: [] }]
-      description: 保存系列内作品顺序，公共系列页按此顺序展示。
+      description: 当前SQL作者/会话、系列与完整作品范围在直接事务校验后保存顺序。requestKey同原输入返回原顺序，新输入expectedUpdatedAt过期409，跨作者或不完整作品列表拒绝；原回执与精确字段一起提交，未知时GET原内容命令，不自动重发。
       parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [workIds], properties: { workIds: { type: array, minItems: 1, items: { type: string } } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ContentSeriesReorderInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/CreatorSeries" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/series:
     get: { tags: [Works], operationId: listSeries, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
     post:
       tags: [Works]
       operationId: createSeries
       security: [{ BearerAuth: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 20 } } } } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" } }
+      description: 直接事务核对当前作者与登记会话后创建系列，requestKey同原输入返回原系列，不重复创建；摘要/标签完整校验，原回执一起提交。提交未知先GET原内容命令，省略标识兼容旧入口。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ContentSeriesInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/CreatorSeries" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/characters:
     get: { tags: [Works], operationId: listCharacters, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
     post:
@@ -521,12 +561,12 @@ paths:
       operationId: useLibraryCharacter
       security: [{ BearerAuth: [] }]
       description: |
-        将本人角色库的当前设定与形象复制到本人星页中，记录 sourceLibraryId，不创建角色库副本。
-        同一来源角色重复加入同一作品返回已有角色，保持幂等；视频/卡牌作品返回 400。
-        已加入角色是独立快照，后续角色库编辑、生成和恢复不自动覆盖作品内角色。
+        当前用户/登记会话、本人角色库及星页在直接内容事务核对，复制当前设定与形象并记录sourceLibraryId，不创建角色库副本。
+        同来源重复加入同作品返回已有独立角色；requestKey同原输入返回原结果及bookUpdatedAt，不重复复制，新输入可携带expectedUpdatedAt。视频/卡牌返回400。
+        后续角色库编辑、生成和恢复不覆盖已加入快照，原正文/字体及引用保持；提交未知先GET原内容命令，不自动重发，原仅workId请求兼容。
       parameters: [{ $ref: "#/components/parameters/CharacterID" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [workId], properties: { workId: { type: string } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [workId], properties: { workId: { type: string }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } } } } } }
+      responses: { "200": { $ref: "#/components/responses/CreatedCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/characters/{characterID}/versions:
     get:
       tags: [Works, User]
@@ -715,10 +755,10 @@ paths:
       tags: [Education, User]
       operationId: submitAssignment
       security: [{ BearerAuth: [] }]
-      description: 仅有效机构学生可提交本班 active 作业，过期但未关闭可补交；作品必须为本人未删除作品。相同作品与说明的重复请求保留原时间及点评；内容变化才进入待点评状态。可选 expectedSubmittedAt 校验先前提交时间，空字符串表示期望从未提交，冲突返回 409。超过长度限制拒绝，不截断。503/code1504 时客户端应查询原记录并显式核对后再提交。
+      description: 用户访问凭据、当前SQL用户/机构/有效学生成员/真实班级与active作业在同一直接教学事务核对，过期但未关闭允许补交；作品须为本人未删除作品。相同作品与说明保留原提交时间及后来点评，内容变化才进入待点评状态；expectedSubmittedAt原精度或空初次条件冲突409，原正文不截断。提交、人数、审计及精确兼容字段同事务，503/code1504时查询本人原记录并显式核对，不自动重发。此接口使用用户凭据及同内容/原版本幂等，不接受机构token或新增机构请求键。
       parameters: [{ $ref: "#/components/parameters/AssignmentID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StudentSubmissionInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/InstitutionSubmission" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/me/courses:
     get:
       tags: [Education, User]
@@ -755,16 +795,16 @@ paths:
       tags: [Education, User]
       operationId: completeCourseLesson
       security: [{ BearerAuth: [] }]
-      description: 标记课时完成，重复调用幂等；沿用课程读取的学生/班级/机构权限检查。
+      description: 当前用户/登记会话、已发布课程、课时和校本真实学生/班级权限在直接事务核对。目标已完成时幂等返回，不重写原时间；首次完成写进度、审计和当前用户子树兼容补丁，不改其他账号。503结果未确认先查询本人进度，不自动重发；使用用户凭据，不接受机构token。
       parameters: [{ $ref: "#/components/parameters/CourseID" }, { name: lessonID, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/InstitutionLearningProgress" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
     delete:
       tags: [Education, User]
       operationId: uncompleteCourseLesson
       security: [{ BearerAuth: [] }]
-      description: 取消课时完成标记，重复调用幂等，校本课程要求当前学生班级授权。
+      description: 当前用户/登记会话及真实课程/班级授权在直接事务核对，移除本人目标课时完成标记；已未完成时幂等返回。精确更新当前用户进度子树，保留其他课程/用户原时间，503后先查询当前进度，不自动重发；使用用户凭据。
       parameters: [{ $ref: "#/components/parameters/CourseID" }, { name: lessonID, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/InstitutionLearningProgress" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/me/reading-progress/{publicationID}:
     get:
       tags: [Community, User]
@@ -2421,17 +2461,25 @@ paths:
       tags: [Organization]
       operationId: createOrgMember
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 members.write；显式设置初始密码，班级仅可属于本机构，教师职务完整保存。可选 requestKey 按机构与操作者去重，同键不同非密码内容返回 409；密码不进入请求记录摘要或查询响应。
+      description: 需要当前members.write。在同一直接身份事务核对实际机构/操作者/登记会话，创建用户及密码哈希、用户/教师登录别名、零积分账户、成员、两套班级关联、有效人数、审计及原回执。初始密码显式填写，不继承固定默认值；同机构/操作者/requestKey按非密码原输入复用当前SQL原资源，不重置密码，异输入复用409。班级必须属本机构，教师职务及家长信息完整保存；密码不进入回执摘要或响应。未知时只查询原成员命令，不自动重发。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgMemberInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      responses: { "201": { $ref: "#/components/responses/OrgMemberProfile" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/members/import:
     post:
       tags: [Organization]
       operationId: importOrgMembers
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 members.write，1–100 行逐行校验；每行可带独立 requestKey，返回 created 与 failed（原数组行号），不回传密码。权限不足直接 403；确认已成功行不会因请求重放重复创建。
+      description: 当前机构/操作者/登记会话在直接事务核对，1–100行逐行规范化，每行可带独立requestKey。业务4xx以保存点记录原数组行号，成功行、账号/别名/零账户/班级关联、审计和原回执整体提交；任何数据库失败整体回滚，不伪装逐行错误。返回created/failed，不回传密码；同原输入重放不重复账号或重置密码，未知时逐原标识查询成员命令，不自动重复整批。
       requestBody: { required: true, content: { application/json: { schema: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/OrgMemberInput" } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/OrgMemberImportResult" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/member-commands/{requestKey}:
+    get:
+      tags: [Organization]
+      operationId: getOrgMemberCommandResult
+      security: [{ OrgBearerAuth: [] }]
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/OrgRequestKey" } }]
+      description: 需要当前members.write，机构/操作者/登记会话和资源归属在同一只读事务核对，仅返回本人发起的成员命令。member.create读取原创建资源的当前SQL成员/用户，member.status/member.guardian返回冻结原MemberProfile，不因后续修改重放。响应不含初始密码、摘要、内部授权版本或他人请求；未找到404不能证明原写入未执行，继续核对，不自动重发。成功响应private,no-store，读取失败503不回退旧缓存；GET /operations仅元信息，不公开此冻结正文。
+      responses: { "200": { $ref: "#/components/responses/OrgMemberProfile" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/points/reconciliation:
     get: { tags: [Admin, Billing], operationId: adminPointsReconciliation, security: [{ AdminBearerAuth: [] }], description: 同一只读重复读事务核对当前billing.read和登记会话；比较当前关系表账户与按原追加顺序的末条账本余额/冻结，使用同一核对时间，汇总检查溢出。settled兼容历史负金额和零金额冻结扣减，refunded表示退款回收的正数积分，不执行渠道资金对账。读取失败为503/code 1507，响应禁止缓存。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/org/v1/members/{memberID}/status:
@@ -2440,21 +2488,21 @@ paths:
       operationId: updateOrgMemberStatus
       security: [{ OrgBearerAuth: [] }]
       parameters: [{ name: memberID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: {status: {type: string, enum: [active, disabled]}, expectedStatus: {type: string, enum: [active, disabled]}} } } } }
-      description: 需要当前 members.write，可携带原状态防止过期变更；同状态重放不重复审计，孤立/跨租户/注销账号不能变更。
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgMemberStatusInput" } } } }
+      description: 当前members.write、登记会话和租户在直接事务核对，expectedStatus拒绝过期变更；同目标状态不重复审计。更新用户/成员安全版本，撤销该主体访问/刷新会话，重算有效人数并保存冻结原MemberProfile回执。requestKey同原输入先返回原结果，不因后来状态再执行；孤立、跨租户或注销账号不能修改，未知时GET原成员命令。
+      responses: { "200": { $ref: "#/components/responses/OrgMemberProfile" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/members/{memberID}/guardian:
     patch:
       tags: [Organization]
       operationId: updateOrgMemberGuardian
       security: [{ OrgBearerAuth: [] }]
-      description: 维护学生成员的家长/监护人姓名、手机号与关系；需要当前 members.write。超长字段拒绝；可携带原 expectedGuardian 三字段，资料已变化返回 409。
+      description: 当前members.write、登记会话、租户和学生资源在直接事务核对，expectedGuardian原三字段变化返回409。完整校验姓名/电话/关系后更新，审计及requestKey冻结原MemberProfile一起提交；原输入回执先于新版本检查，不重复修改后续资料。密码或授权因子不进入结果，未知时GET原成员命令，不自动重发。
       parameters: [{ name: memberID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgGuardianInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/OrgMemberProfile" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/classes:
     get: { tags: [Organization, Education], operationId: listOrgClasses, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
-    post: { tags: [Organization, Education], operationId: createOrgClass, security: [{ OrgBearerAuth: [] }], description: 需要当前 classes.write；教师必须为有效本机构教师，课程必须为已发布公共或本机构课程；可携带 requestKey 去重。, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrgClassInput"}}}}, responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } } }
+    post: { tags: [Organization, Education], operationId: createOrgClass, security: [{ OrgBearerAuth: [] }], description: 当前classes.write/租户/登记会话在直接事务核对，有效本机构教师及已发布公共或本机构课程完整检查后创建。保留原课程顺序，写班级/课程关联/审计/原requestKey回执及精确兼容补丁；同原输入不重复创建，跨操作/输入复用409。班级没有新增修改版本字段或PATCH入口，未知时GET原operations元信息及当前班级，不自动重发。, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrgClassInput"}}}}, responses: { "201": { $ref: "#/components/responses/OrgClassGroup" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/org/v1/courses:
     get: { tags: [Organization, Education], operationId: listOrgCourses, security: [{ OrgBearerAuth: [] }], description: 需要当前 courses.read，返回本机构课程及已发布公共课程；教师仅返回负责班级已分配的课程，公共课程在本机构后台只读。, responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" } } }
     post:
@@ -2510,7 +2558,7 @@ paths:
       responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
   /api/org/v1/assignments:
     get: { tags: [Organization, Education], operationId: listOrgAssignments, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
-    post: { tags: [Organization, Education], operationId: createOrgAssignment, security: [{ OrgBearerAuth: [] }], description: 需要当前 assignments.write；教师只向负责班级发布，关联课程须为该班已分配的已发布公共/本机构课程，截止时间必须为未来。可携带 requestKey 去重。, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrgAssignmentInput"}}}}, responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } } }
+    post: { tags: [Organization, Education], operationId: createOrgAssignment, security: [{ OrgBearerAuth: [] }], description: 当前assignments.write/租户/登记会话和真实班级在直接事务核对，教师仅负责班级，关联课程须为该班已分配的已发布公共/本机构课程。requestKey原回执先检查，省略期限仅首次按当前时间加7天，重放保持原期限和结果；新请求期限必须未来。有效人数、作业、审计、原回执及兼容补丁一起提交，未知时查询原operations和当前作业，不自动重发。, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrgAssignmentInput"}}}}, responses: { "201": { $ref: "#/components/responses/InstitutionAssignment" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/org/v1/assignments/{assignmentID}/submissions:
     get:
       tags: [Organization, Education]
@@ -2524,10 +2572,10 @@ paths:
       tags: [Organization, Education]
       operationId: reviewOrgAssignmentSubmission
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 submissions.review，教师仅点评负责班级；score 必填且 0 合法。expectedSubmittedAt 与 expectedReviewedAt 校验学生提交及原点评，变化返回 409；相同已点评内容重放不重复通知。
+      description: 当前submissions.review、机构/登记会话、提交/作业/学生及真实班级在直接事务核对，教师仅当前负责班级。score必填且0合法，expectedSubmittedAt/expectedReviewedAt保留原精度并拒绝过期。点评、通知、审计及requestKey冻结结果同事务；同原请求返回原点评而不覆盖后续提交，同内容也不重复通知。未知时查询原operations及当前提交，不自动重发。
       parameters: [{ $ref: "#/components/parameters/SubmissionID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewSubmissionInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/InstitutionSubmission" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/assets:
     get:
       tags: [Organization, Media]
@@ -2557,16 +2605,17 @@ paths:
       tags: [Organization]
       operationId: featureOrgWork
       security: [{ OrgBearerAuth: [] }]
-      description: 推荐本机构成员作品并记录推荐语/排序；不改变作品公开审核状态。
+      description: 当前works.write、机构/登记会话及真实有效成员作品在直接事务核对，推荐语/排序完整校验；只写精选、审计及requestKey冻结结果，不改变草稿或公开审核。原请求优先返回原结果，不重复改写后续推荐，未知时查询原operations及当前精选。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note], properties: { note: { type: string, minLength: 1, maxLength: 200 }, sort: { type: integer, minimum: 0, maximum: 100000 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/InstitutionFeaturedInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/InstitutionFeaturedWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
     delete:
       tags: [Organization]
       operationId: unfeatureOrgWork
       security: [{ OrgBearerAuth: [] }]
-      parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+      description: 当前works.write/租户/登记会话在直接事务核对，删除本人机构目标精选并精确删除兼容字段，保留作品/草稿/审核；可携带query requestKey原结果，未知不自动重复取消。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: requestKey, in: query, required: false, schema: { $ref: "#/components/schemas/OrgRequestKey" } }]
+      responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/exhibitions:
     get:
       tags: [Organization, Education]
@@ -2617,9 +2666,9 @@ paths:
       tags: [Organization]
       operationId: updateOrgSettings
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 settings.write；完整校验后提交独立副本，品牌色/长度/每日次数不静默截断；expectedUpdatedAt 原样回传，成功更新组织版本并审计。
+      description: 当前settings.write/机构/登记会话在直接事务核对，expectedUpdatedAt原精度过期409；完整校验品牌色/长度/每日次数后仅UPDATE本机构字段，保留配额/来源等未修改数据。requestKey冻结原结果、审计及精确兼容补丁一起提交；原输入回执不重放后续设置，未知时查询原operations及当前机构，不自动重发。
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/OrgSettingsInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": {$ref: "#/components/responses/Error"}, "403": {$ref: "#/components/responses/Error"}, "409": {$ref: "#/components/responses/Error"} }
+      responses: { "200": { $ref: "#/components/responses/Organization" }, "400": {$ref: "#/components/responses/Error"}, "401": {$ref: "#/components/responses/Error"}, "403": {$ref: "#/components/responses/Error"}, "404": {$ref: "#/components/responses/Error"}, "409": {$ref: "#/components/responses/Error"}, "503": {$ref: "#/components/responses/Error"} }
   /api/org/v1/audit:
     get: { tags: [Organization], operationId: listOrgAudit, security: [{ OrgBearerAuth: [] }], description: 需要当前 audit.read；新审计按 organizationId 隔离，包含同校其他管理员的机构操作，历史无租户字段仅按当前本机构成员/管理员归属回退。, responses: { "200": { $ref: "#/components/responses/Ok" }, "403": {$ref: "#/components/responses/Error"} } }
   /api/org/v1/operations/{requestKey}:
@@ -2627,9 +2676,9 @@ paths:
       tags: [Organization]
       operationId: getOrgOperation
       security: [{OrgBearerAuth: []}]
-      description: 只查询当前机构及当前操作者发起且已成功的请求记录，额外校验原操作写权限。404 表示尚未找到记录，不证明原写入未执行，客户端必须继续核对而不能自动重发。响应不含密码、联系方式、正文或摘要，禁止缓存。
+      description: 当前机构/操作者/登记会话在同一只读事务核对，查询本人原成功请求元信息，额外校验原操作当前权限。member.create/class.create/assignment.create及member.status/member.guardian/assignment.review/featured.set/featured.remove/settings.update等按同机构/操作者隔离。404不证明原写入未执行，继续核对，不自动重发；只返回元信息，不公开result/digest、密码、联系方式或正文，成功响应private,no-store。
       parameters: [{name: requestKey, in: path, required: true, schema: {$ref: "#/components/schemas/OrgRequestKey"}}]
-      responses: {"200": {description: 操作结果, content: {application/json: {schema: {allOf: [{$ref: "#/components/schemas/Envelope"}, {type: object, properties: {data: {$ref: "#/components/schemas/OrgOperation"}}}]}}}}, "403": {$ref: "#/components/responses/Error"}, "404": {$ref: "#/components/responses/Error"}}
+      responses: {"200": {description: 原操作元信息, headers: {Cache-Control: {schema: {type: string, const: "private, no-store"}}}, content: {application/json: {schema: {allOf: [{$ref: "#/components/schemas/Envelope"}, {type: object, properties: {data: {$ref: "#/components/schemas/OrgOperation"}}}]}}}}, "400": {$ref: "#/components/responses/Error"}, "401": {$ref: "#/components/responses/Error"}, "403": {$ref: "#/components/responses/Error"}, "404": {$ref: "#/components/responses/Error"}, "503": {$ref: "#/components/responses/Error"}}
   /api/org/v1/learning/export:
     get:
       tags: [Organization]
@@ -2669,6 +2718,50 @@ components:
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
   responses:
+    ContentCommandResult:
+      description: 本人原内容命令冻结结果，尚未找到时为null
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { oneOf: [{ $ref: "#/components/schemas/ContentCommandResult" }, { type: "null" }] } } }] } } }
+    CreatorWorkDetail:
+      description: 原内容创建/复制结果的完整结构
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatorWorkDetail" } } }] } } }
+    CreatorWork:
+      description: 本次内容命令返回的作品元信息
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminWorkMetadata" } } }] } } }
+    CreatorBook:
+      description: 原星页创作设定及原更新时间
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatorBook" } } }] } } }
+    CreatorSeries:
+      description: 原系列命令返回的完整元信息和顺序
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatorSeries" } } }] } } }
+    ContentDeleted:
+      description: 目标已删除
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: object, additionalProperties: false, required: [deleted], properties: { deleted: { const: true } } } } }] } } }
+    ContentPurged:
+      description: 目标已合法彻底删除
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: object, additionalProperties: false, required: [purged], properties: { purged: { const: true } } } } }] } } }
+    OrgMemberProfile:
+      description: 当前创建资源或冻结原成员状态结果，不含凭据或内部版本
+      headers: { Cache-Control: { schema: { type: string, description: 原结果读取响应为private/no-store，写响应只在提交后返回 } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgMemberProfile" } } }] } } }
+    OrgMemberImportResult:
+      description: 本次导入的成功成员及完整原行号失败
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgMemberImportResult" } } }] } } }
+    OrgClassGroup:
+      description: 本机构班级及原课程顺序
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgClassGroup" } } }] } } }
+    InstitutionAssignment:
+      description: 原创建作业、期限和有效人数
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/StudentAssignment" } } }] } } }
+    InstitutionSubmission:
+      description: 学生提交或冻结原点评结果，保留零分和时间精度
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AssignmentSubmission" } } }] } } }
+    InstitutionLearningProgress:
+      description: 当前用户可学习课时的真实完成进度
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CourseLearningProgress" } } }] } } }
+    InstitutionFeaturedWork:
+      description: 本机构原精选记录，不改变公开审核
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/InstitutionFeaturedWork" } } }] } } }
     AdminLoginResult:
       description: 普通管理员会话，或严格仅含mfaSetup的受限绑定结果
       headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
@@ -2772,6 +2865,88 @@ components:
       description: 进程健康
       content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } }
   schemas:
+    ContentRequestKey:
+      type: string
+      minLength: 8
+      maxLength: 100
+      pattern: "^[A-Za-z0-9_-]+$"
+      description: 当前主体隔离的原内容请求标识；相同操作/目标/输入复用原回执，异输入或跨操作复用409。可选写字段，省略时采用当前requestId或其安全派生标识；刷新只查询，不自动重发。
+    ContentOperationOptions:
+      type: object
+      properties: { requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time, description: 原作品或书本版本，新请求不匹配409；原回执优先 } }
+    ContentSeriesInput:
+      type: object
+      required: [title]
+      properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 20 } }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
+    ContentSeriesReorderInput:
+      type: object
+      required: [workIds]
+      properties: { workIds: { type: array, minItems: 1, maxItems: 10000, items: { type: string, minLength: 1 } }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
+    ContentCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, operation, changed, updatedAt]
+      properties:
+        requestKey: { $ref: "#/components/schemas/ContentRequestKey" }
+        operation: { type: string, enum: [create_work, patch_work, delete_work, restore_work, purge_work, duplicate_work, create_series, patch_series, reorder_series, patch_book, add_character, delete_character, use_library_character] }
+        workId: { type: string }
+        seriesId: { type: string }
+        characterId: { type: string }
+        work: { $ref: "#/components/schemas/AdminWorkMetadata" }
+        book: { $ref: "#/components/schemas/CreatorBook" }
+        document: { $ref: "#/components/schemas/BookDocument" }
+        series: { $ref: "#/components/schemas/CreatorSeries" }
+        video: { $ref: "#/components/schemas/VideoProject" }
+        cardSet: { $ref: "#/components/schemas/CreatorCardProject" }
+        character: { $ref: "#/components/schemas/CreatedCharacter" }
+        changed: { type: boolean }
+        purged: { type: boolean }
+        updatedAt: { type: string, format: date-time, description: 原提交版本，重放不生成新时间 }
+    CreatorBook:
+      type: object
+      required: [workId, step, theme, genre, ageRange, language, perspective, wordTarget, deepThink, webSearch, personification, story, synopsis, moral, storyVersion, characters, shots, updatedAt]
+      properties: { workId: { type: string }, step: { type: integer }, theme: { type: string }, genre: { type: string }, ageRange: { type: string }, language: { type: string }, perspective: { type: string }, wordTarget: { type: integer }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean }, story: { type: string }, synopsis: { type: string }, moral: { type: string }, storyVersion: { type: integer }, characters: { type: [array, "null"], items: { $ref: "#/components/schemas/Character" } }, shots: { type: [array, "null"], items: { type: object } }, updatedAt: { type: string, format: date-time } }
+    CreatorCardProject:
+      type: object
+      required: [set, cards]
+      properties: { set: { type: object, description: 原卡牌套组完整字段 }, theme: { $ref: "#/components/schemas/CardTheme" }, cards: { type: [array, "null"], items: { $ref: "#/components/schemas/Card" } } }
+    CreatorWorkDetail:
+      type: object
+      required: [work]
+      properties: { work: { $ref: "#/components/schemas/AdminWorkMetadata" }, book: { $ref: "#/components/schemas/CreatorBook" }, document: { $ref: "#/components/schemas/BookDocument" }, video: { $ref: "#/components/schemas/VideoProject" }, cardSet: { $ref: "#/components/schemas/CreatorCardProject" }, series: { $ref: "#/components/schemas/CreatorSeries" }, plan: { type: object } }
+    OrgMemberStatusInput:
+      type: object
+      required: [status]
+      properties: { status: { type: string, enum: [active, disabled] }, expectedStatus: { type: string, enum: [active, disabled] }, requestKey: { $ref: "#/components/schemas/OrgRequestKey" } }
+    OrgMemberProfile:
+      type: object
+      additionalProperties: false
+      required: [member, user]
+      properties: { member: { $ref: "#/components/schemas/OrgMember" }, user: { $ref: "#/components/schemas/User" } }
+    OrgMember:
+      type: object
+      additionalProperties: false
+      required: [id, organizationId, userId, role, status, createdAt]
+      properties: { id: { type: string }, organizationId: { type: string }, userId: { type: string }, role: { type: string, enum: [teacher, student] }, status: { type: string, enum: [active, disabled, pending] }, classIds: { type: array, maxItems: 100, items: { type: string } }, title: { type: string }, guardianName: { type: string }, guardianPhone: { type: string }, guardianRelation: { type: string }, createdAt: { type: string, format: date-time } }
+    OrgMemberImportResult:
+      type: object
+      additionalProperties: false
+      required: [created, failed]
+      properties: { created: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/OrgMemberProfile" } }, failed: { type: array, maxItems: 100, items: { type: string, description: 含原输入行号的逐项业务失败 } } }
+    OrgClassGroup:
+      type: object
+      additionalProperties: false
+      required: [id, organizationId, name, grade, teacherId, teacherName, studentCount, courseIds, createdAt]
+      properties: { id: { type: string }, organizationId: { type: string }, name: { type: string }, grade: { type: string }, teacherId: { type: string }, teacherName: { type: string }, studentCount: { type: integer, minimum: 0 }, courseIds: { type: [array, "null"], items: { type: string }, description: 保留原输入首次去重顺序 }, createdAt: { type: string, format: date-time } }
+    InstitutionFeaturedInput:
+      type: object
+      required: [note]
+      properties: { note: { type: string, minLength: 1, maxLength: 200 }, sort: { type: integer, minimum: 0, maximum: 100000 }, requestKey: { $ref: "#/components/schemas/OrgRequestKey" } }
+    InstitutionFeaturedWork:
+      type: object
+      additionalProperties: false
+      required: [workId, organizationId, sort, featuredBy, featuredAt]
+      properties: { workId: { type: string }, organizationId: { type: string }, note: { type: string }, sort: { type: integer }, featuredBy: { type: string }, featuredAt: { type: string, format: date-time } }
     Envelope:
       type: object
       required: [code, data, message, requestId]
@@ -2877,13 +3052,13 @@ components:
     CreateWorkInput:
       type: object
       required: [type, title]
-      properties: { type: { type: string, enum: [book, video, image, card, audio] }, title: { type: string, maxLength: 80 }, subtitle: { type: string, maxLength: 160 }, theme: { type: string, maxLength: 2000 }, genre: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, language: { type: string, maxLength: 20 }, ratio: { type: string, enum: ["1:1", "16:9", "9:16", "4:3", "3:4"] }, style: { type: string, maxLength: 40 }, tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, seriesId: { type: string } }
+      properties: { type: { type: string, enum: [book, video, image, card, audio] }, title: { type: string, maxLength: 80 }, subtitle: { type: string, maxLength: 160 }, theme: { type: string, maxLength: 2000 }, genre: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, language: { type: string, maxLength: 20 }, ratio: { type: string, enum: ["1:1", "16:9", "9:16", "4:3", "3:4"] }, style: { type: string, maxLength: 40 }, tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, seriesId: { type: string }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     PatchWorkInput:
       type: object
-      properties: { title: { type: string, minLength: 1, maxLength: 80 }, subtitle: { type: string, maxLength: 160 }, coverUrl: { type: string, maxLength: 2048 }, tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, seriesId: { type: string }, style: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, expectedUpdatedAt: { type: string, format: date-time } }
+      properties: { title: { type: string, minLength: 1, maxLength: 80 }, subtitle: { type: string, maxLength: 160 }, coverUrl: { type: string, maxLength: 2048 }, tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, seriesId: { type: string }, style: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, expectedUpdatedAt: { type: string, format: date-time }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     BookPatch:
       type: object
-      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string, maxLength: 2000 }, genre: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, language: { type: string, maxLength: 20 }, perspective: { type: string, maxLength: 40 }, wordTarget: { type: integer, minimum: 100, maximum: 10000 }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean }, story: { type: string, maxLength: 100000 }, synopsis: { type: string, maxLength: 3000 }, moral: { type: string, maxLength: 1000 }, characters: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/Character" } }, shots: { type: array, maxItems: 200, items: { type: object } }, expectedUpdatedAt: { type: string, format: date-time } }
+      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string, maxLength: 2000 }, genre: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, language: { type: string, maxLength: 20 }, perspective: { type: string, maxLength: 40 }, wordTarget: { type: integer, minimum: 100, maximum: 10000 }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean }, story: { type: string, maxLength: 100000 }, synopsis: { type: string, maxLength: 3000 }, moral: { type: string, maxLength: 1000 }, characters: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/Character" } }, shots: { type: array, maxItems: 200, items: { type: object } }, expectedUpdatedAt: { type: string, format: date-time }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     VideoCreateInput:
       type: object
       required: [theme, agreementAccepted]
@@ -3227,7 +3402,7 @@ components:
       properties: { action: { type: string, enum: [approve, freeze] }, reason: { type: string, minLength: 1, maxLength: 200 } }
     SeriesPatch:
       type: object
-      properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 20 } }, coverUrl: { type: string, maxLength: 2048 }, status: { type: string, enum: [draft, published] }, workOrder: { type: array, maxItems: 10000, items: { type: string } }, expectedUpdatedAt: { type: string, format: date-time } }
+      properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string, minLength: 1, maxLength: 20 } }, coverUrl: { type: string, maxLength: 2048 }, status: { type: string, enum: [draft, published] }, workOrder: { type: array, maxItems: 10000, items: { type: string } }, expectedUpdatedAt: { type: string, format: date-time }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     CreatorSeries:
       type: object
       required: [id, ownerId, title, description, coverUrl, tags, status, featured, workCount, createdAt, updatedAt]
@@ -3428,7 +3603,7 @@ components:
     ReviewSubmissionInput:
       type: object
       required: [score, feedback]
-      properties: { score: { type: integer, minimum: 0, maximum: 100 }, feedback: { type: string, minLength: 1, maxLength: 1000 }, expectedSubmittedAt: {type: string, format: date-time, description: 原提交时间，学生重提后冲突}, expectedReviewedAt: {type: string, description: 原点评时间；空字符串表示当前尚无点评} }
+      properties: { score: { type: integer, minimum: 0, maximum: 100 }, feedback: { type: string, minLength: 1, maxLength: 1000 }, expectedSubmittedAt: {type: string, format: date-time, description: 原提交时间，学生重提后冲突}, expectedReviewedAt: {type: string, description: 原点评时间；空字符串表示当前尚无点评}, requestKey: { $ref: "#/components/schemas/OrgRequestKey" } }
     TopicInput:
       type: object
       required: [title, workIds]
@@ -4303,11 +4478,11 @@ components:
     OrgGuardianInput:
       type: object
       required: [guardianName, guardianPhone]
-      properties: { guardianName: { type: string, minLength: 1, maxLength: 30 }, guardianPhone: { type: string, pattern: "^1[0-9]{10}$" }, guardianRelation: { type: string, maxLength: 20 }, expectedGuardian: {type: object, required: [guardianName, guardianPhone, guardianRelation], properties: {guardianName: {type: string}, guardianPhone: {type: string}, guardianRelation: {type: string}}} }
+      properties: { guardianName: { type: string, minLength: 1, maxLength: 30 }, guardianPhone: { type: string, pattern: "^1[0-9]{10}$" }, guardianRelation: { type: string, maxLength: 20 }, expectedGuardian: {type: object, required: [guardianName, guardianPhone, guardianRelation], properties: {guardianName: {type: string}, guardianPhone: {type: string}, guardianRelation: {type: string}}}, requestKey: { $ref: "#/components/schemas/OrgRequestKey" } }
     OrgSettingsInput:
       type: object
       required: [name, brandColor]
-      properties: { name: { type: string, minLength: 1, maxLength: 80 }, contact: { type: string, maxLength: 30 }, phone: { type: string, maxLength: 30 }, brandColor: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }, expectedUpdatedAt: {type: string, format: date-time}, minorPolicy: { type: object, properties: { allowSelfPublish: { type: boolean }, allowVoiceClone: { type: boolean }, allowUpload: { type: boolean }, dailyGenerationLimit: { type: integer, minimum: 0, maximum: 100 } } } }
+      properties: { name: { type: string, minLength: 1, maxLength: 80 }, contact: { type: string, maxLength: 30 }, phone: { type: string, maxLength: 30 }, brandColor: { type: string, pattern: "^#[0-9A-Fa-f]{6}$" }, expectedUpdatedAt: {type: string, format: date-time}, requestKey: { $ref: "#/components/schemas/OrgRequestKey" }, minorPolicy: { type: object, properties: { allowSelfPublish: { type: boolean }, allowVoiceClone: { type: boolean }, allowUpload: { type: boolean }, dailyGenerationLimit: { type: integer, minimum: 0, maximum: 100 } } } }
     OrgRequestKey:
       type: string
       minLength: 8
@@ -4316,12 +4491,13 @@ components:
       description: 当前机构与操作者隔离的请求标识，建议 UUID；相同标识仅重放相同操作。未找到记录不代表写入未执行。
     OrgOperation:
       type: object
+      additionalProperties: false
       required: [requestKey, organizationId, actorId, kind, resourceId, status, createdAt]
       properties:
         requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
         organizationId: {type: string}
         actorId: {type: string}
-        kind: {type: string, enum: [member.create, class.create, course.create, template.create, template.use, assignment.create, exhibition.create, quota.allocate]}
+        kind: {type: string, enum: [member.create, member.status, member.guardian, class.create, course.create, template.create, template.use, assignment.create, assignment.review, featured.set, featured.remove, settings.update, exhibition.create, quota.allocate]}
         resourceId: {type: string}
         userId: {type: string}
         points: {type: integer, format: int64, minimum: 0}

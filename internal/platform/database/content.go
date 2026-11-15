@@ -203,9 +203,15 @@ func (s *StateStore) LoadWorkState(ctx context.Context, ownerID, workID string) 
 			}
 		}
 		if result.Work.Type == content.WorkTypeCard {
-			result.CardSet, err = loadCardProjectInTx(ctx, tx, ownerID, workID)
-			if err != nil {
+			var initialized bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM card_sets WHERE work_id=$1 AND owner_id=$2)`, workID, ownerID).Scan(&initialized); err != nil {
 				return err
+			}
+			if initialized {
+				result.CardSet, err = loadCardProjectInTx(ctx, tx, ownerID, workID)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if result.Work.SeriesID != "" {

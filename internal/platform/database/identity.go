@@ -29,7 +29,7 @@ const identityOrganizationJSON = `jsonb_build_object('id',id,'name',name,'code',
 const identityOrgAdminJSON = `jsonb_build_object('id',id,'organizationId',organization_id,'username',username,'displayName',display_name,'role',role,'status',status,
  'lastLoginAt',last_login_at,'createdAt',created_at)`
 const identityMemberJSON = `jsonb_build_object('id',m.id,'organizationId',m.organization_id,'userId',m.user_id,'role',m.role,'status',m.status,'title',m.title,
- 'guardianName',m.guardian_name,'guardianPhone',m.guardian_phone,'guardianRelation',m.guardian_relation,'createdAt',m.created_at,
+ 'guardianName',m.guardian_name,'guardianPhone',m.guardian_phone,'guardianRelation',m.guardian_relation,'createdAt',m.created_at,'source_timestamps',COALESCE(to_jsonb(m)->'source_timestamps','{}'::jsonb),
  'classIds',COALESCE((SELECT jsonb_agg(mc.class_id ORDER BY mc.class_id) FROM org_member_classes mc WHERE mc.member_id=m.id AND mc.organization_id=m.organization_id),'[]'::jsonb))`
 
 func setIdentityContext(ctx context.Context, tx pgx.Tx, kind, subject, organizationID string) error {
@@ -140,7 +140,7 @@ func readIdentityMember(ctx context.Context, tx pgx.Tx, userID, organizationID s
 	if err := tx.QueryRow(ctx, `SELECT `+identityMemberJSON+`,m.auth_version FROM org_members m WHERE m.user_id=$1 AND m.organization_id=$2`, userID, organizationID).Scan(&body, &version); err != nil {
 		return nil, 0, err
 	}
-	if err := json.Unmarshal(body, &member); err != nil {
+	if err := decodeIdentityJSON(body, &member); err != nil {
 		return nil, 0, err
 	}
 	return &member, version, nil
@@ -466,7 +466,7 @@ func (s *StateStore) ListOrganizationMembers(ctx context.Context, actor identity
 				rows.Close()
 				return err
 			}
-			if err := json.Unmarshal(body, &member); err != nil {
+			if err := decodeIdentityJSON(body, &member); err != nil {
 				rows.Close()
 				return err
 			}

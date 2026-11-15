@@ -437,111 +437,54 @@ func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
 	if appErr != nil {
 		return nil, appErr
 	}
-	now := time.Now().UTC()
-	workCopy := copyValue(*original)
-	workCopy.ID = idgen.New("wrk")
-	workCopy.Title = original.Title + " · 副本"
-	workCopy.Status = content.StatusDraft
-	workCopy.PublishedAt = nil
-	workCopy.LikeCount = 0
-	workCopy.FavoriteCount = 0
-	workCopy.ViewCount = 0
-	workCopy.DeletedAt = nil
-	workCopy.CreatedAt = now
-	workCopy.UpdatedAt = now
-	s.works[workCopy.ID] = &workCopy
-	result := &WorkDetail{Work: copyValue(workCopy)}
-
-	if originalBook := s.books[workID]; originalBook != nil {
-		bookCopy := copyValue(*originalBook)
-		bookCopy.WorkID = workCopy.ID
-		bookCopy.UpdatedAt = now
-		for i := range bookCopy.Characters {
-			if bookCopy.Characters[i].SourceLibraryID == "" {
-				if source := s.characters[bookCopy.Characters[i].ID]; source != nil && source.OwnerID == userID {
-					bookCopy.Characters[i].SourceLibraryID = source.ID
-				}
-			}
-			bookCopy.Characters[i].ID = idgen.New("chr")
-			bookCopy.Characters[i].CreatedAt = now
-		}
-		for i := range bookCopy.Shots {
-			bookCopy.Shots[i].ID = idgen.New("sht")
-		}
-		s.books[workCopy.ID] = &bookCopy
-		bookView := copyValue(bookCopy)
-		result.Book = &bookView
-	}
-	if originalDocument := s.documents[workID]; originalDocument != nil {
-		documentCopy := copyValue(*originalDocument)
-		documentCopy.WorkID = workCopy.ID
-		documentCopy.Revision = 1
-		documentCopy.Meta.Title = workCopy.Title
-		documentCopy.UpdatedAt = now
-		pageIDs := map[string]string{}
-		for i := range documentCopy.Pages {
-			oldID := documentCopy.Pages[i].ID
-			documentCopy.Pages[i].ID = idgen.New("pg")
-			pageIDs[oldID] = documentCopy.Pages[i].ID
-			for j := range documentCopy.Pages[i].Objects {
-				documentCopy.Pages[i].Objects[j].ID = idgen.New("obj")
-			}
-		}
-		s.documents[workCopy.ID] = &documentCopy
-		documentView := copyValue(documentCopy)
-		result.Document = &documentView
-		s.addRevisionLocked(&documentCopy, "复制作品", false)
-		if bookCopy := s.books[workCopy.ID]; bookCopy != nil {
-			for i := range bookCopy.Shots {
-				bookCopy.Shots[i].PageID = pageIDs[bookCopy.Shots[i].PageID]
-			}
-			bookView := copyValue(*bookCopy)
-			result.Book = &bookView
-		}
-	}
-	if originalVideo := s.videos[workID]; originalVideo != nil {
-		videoCopy := copyValue(*originalVideo)
-		videoCopy.WorkID = workCopy.ID
-		videoCopy.CreatedAt = now
-		videoCopy.UpdatedAt = now
-		for i := range videoCopy.Shots {
-			videoCopy.Shots[i].ID = idgen.New("vsh")
-		}
-		s.videos[workCopy.ID] = &videoCopy
-		videoView := copyValue(videoCopy)
-		result.Video = &videoView
-	}
+	source := content.WorkState{Work: *original, Book: s.books[workID], Document: s.documents[workID], Video: s.videos[workID]}
 	if originalSet := s.cardSets[workID]; originalSet != nil {
-		setCopy := copyValue(*originalSet)
-		setCopy.ID = workCopy.ID
-		setCopy.WorkID = workCopy.ID
-		setCopy.CreatedAt = now
-		setCopy.UpdatedAt = now
-		s.cardSets[workCopy.ID] = &setCopy
-		items := make([]cards.Card, 0)
+		project := &cards.Project{Set: *originalSet, Cards: []cards.Card{}}
 		for _, card := range s.cardsByID {
-			if card.SetID != workID {
-				continue
+			if card.SetID == workID {
+				project.Cards = append(project.Cards, *card)
 			}
-			cardCopy := copyValue(*card)
-			cardCopy.ID = idgen.New("crd")
-			cardCopy.SetID = workCopy.ID
-			cardCopy.OwnerID = userID
-			cardCopy.CreatedAt = now
-			cardCopy.UpdatedAt = now
-			s.cardsByID[cardCopy.ID] = &cardCopy
-			items = append(items, cardCopy)
 		}
-		if theme := s.cardThemes[setCopy.ThemeID]; theme != nil {
-			project := cards.Project{Set: setCopy, Theme: copyValue(*theme), Cards: items}
-			result.CardSet = &project
+		if theme := s.cardThemes[originalSet.ThemeID]; theme != nil {
+			project.Theme = *theme
+		}
+		source.CardSet = project
+	}
+	library := make(map[string]content.LibraryCharacter, len(s.characters))
+	for id, character := range s.characters {
+		if character.OwnerID == userID {
+			library[id] = *character
 		}
 	}
-	if workCopy.SeriesID != "" {
-		s.refreshSeriesCountLocked(workCopy.SeriesID)
+	prepared, err := content.PrepareDuplicatedWork(source, library, idgen.New("wrk"), time.Now().UTC(), idgen.New)
+	if err != nil {
+		return nil, err
+	}
+	s.works[prepared.Work.ID] = &prepared.Work
+	if prepared.Book != nil {
+		s.books[prepared.Work.ID] = prepared.Book
+	}
+	if prepared.Document != nil {
+		s.documents[prepared.Work.ID] = prepared.Document
+		s.addRevisionLocked(prepared.Document, "复制作品", false)
+	}
+	if prepared.Video != nil {
+		s.videos[prepared.Work.ID] = prepared.Video
+	}
+	if prepared.CardSet != nil {
+		s.cardSets[prepared.Work.ID] = &prepared.CardSet.Set
+		for _, card := range prepared.CardSet.Cards {
+			value := card
+			s.cardsByID[value.ID] = &value
+		}
+	}
+	if prepared.Work.SeriesID != "" {
+		s.refreshSeriesCountLocked(prepared.Work.SeriesID)
 	}
 	s.markDirtyLocked()
-	return result, nil
+	result := WorkDetail{Work: prepared.Work, Book: prepared.Book, Document: prepared.Document, Video: prepared.Video, CardSet: prepared.CardSet}
+	result = copyValue(result)
+	return &result, nil
 }
 
 func (s *Service) GetBook(userID, workID string) (*content.Book, error) {

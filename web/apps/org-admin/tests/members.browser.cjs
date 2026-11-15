@@ -103,7 +103,7 @@ test('机构成员构建：微软雅黑及14px正文、四档宽度、独立失�
 
 test('机构成员构建：未知写入只查询、原值冲突保留、启停确认互斥、教师与权限边界', { timeout: 60000 }, async t => {
   const token = randomUUID(); let rows = [member(2)];
-  const scenario = { role: 'org_admin', allowed: [...allPermissions], createdBody: null, createWrites: 0, operationFound: false, statusWrites: 0, guardianWrites: 0, holdStatus: null, releaseStatus: () => {}, markStatusStarted: () => {}, guardianConflict: true, guardianUnknown: false, operations: 0 };
+  const scenario = { role: 'org_admin', allowed: [...allPermissions], createdBody: null, createWrites: 0, operationFound: false, statusWrites: 0, guardianWrites: 0, holdStatus: null, releaseStatus: () => {}, markStatusStarted: () => {}, guardianConflict: true, guardianUnknown: false, operations: 0, memberResults: new Map() };
   t.after(() => scenario.releaseStatus());
   const app = await openApp(t, async (request, url) => {
     if (url.pathname === '/api/org/v1/auth/me') return { data: { admin: administrator(scenario.role), organization: organization(), permissions: scenario.allowed } };
@@ -119,17 +119,23 @@ test('机构成员构建：未知写入只查询、原值冲突保留、启停�
     if (url.pathname.startsWith('/api/org/v1/operations/')) {
       scenario.operations++; return scenario.operationFound ? { data: { requestKey: scenario.createdBody.requestKey, kind: 'member.create', resourceId: 'member-100', status: 'succeeded' } } : { status: 404, message: '尚未查到操作记录' };
     }
+    if (url.pathname.startsWith('/api/org/v1/member-commands/')) {
+      const key = url.pathname.split('/').pop();
+      return scenario.memberResults.has(key) ? {data: scenario.memberResults.get(key)} : {status: 404, message: '原成员操作未找到'};
+    }
     if (url.pathname === '/api/org/v1/members/member-2/status') {
-      scenario.statusWrites++; const input = request.postDataJSON(); assert.equal(input.expectedStatus, 'active'); assert.equal(input.status, 'disabled');
+      scenario.statusWrites++; const input = request.postDataJSON(); assert.equal(input.expectedStatus, 'active'); assert.equal(input.status, 'disabled'); assert.match(input.requestKey, /^[\da-f-]{36}$/);
       scenario.markStatusStarted();
       if (scenario.holdStatus) await scenario.holdStatus;
       rows = rows.map(row => row.member.id === 'member-2' ? { ...row, member: { ...row.member, status: input.status } } : row);
+      scenario.memberResults.set(input.requestKey, JSON.parse(JSON.stringify(rows.find(row => row.member.id === 'member-2'))));
       return { status: 503, code: 1504, message: '账号状态提交结果待核对' };
     }
     if (url.pathname === '/api/org/v1/members/member-2/guardian') {
-      scenario.guardianWrites++; const input = request.postDataJSON(); assert.equal(input.expectedGuardian.guardianName, ''); assert.equal(input.guardianName, '测试家长');
+      scenario.guardianWrites++; const input = request.postDataJSON(); assert.equal(input.expectedGuardian.guardianName, ''); assert.equal(input.guardianName, '测试家长'); assert.match(input.requestKey, /^[\da-f-]{36}$/);
       if (scenario.guardianConflict) return { status: 409, message: '家长原值已变化，请核对' };
       rows = rows.map(row => row.member.id === 'member-2' ? { ...row, member: { ...row.member, guardianName: input.guardianName, guardianPhone: input.guardianPhone, guardianRelation: input.guardianRelation } } : row);
+      scenario.memberResults.set(input.requestKey, JSON.parse(JSON.stringify(rows.find(row => row.member.id === 'member-2'))));
       return scenario.guardianUnknown ? { status: 503, code: 1504, message: '家长保存结果待核对' } : { data: rows.find(row => row.member.id === 'member-2') };
     }
     return { status: 404 };

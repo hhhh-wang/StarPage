@@ -1111,6 +1111,7 @@ func (s *Service) ApproveModeration(actor identity.Actor, itemID string, input A
 	asset.Status = "ready"
 	s.addNotificationLocked(item.OwnerID, "review", "素材审核通过", "《"+item.Name+"》已可用于公开作品。", "/works")
 	s.auditLocked(actor, "admin.moderation.approve", "asset", item.AssetID, "素材审核通过《"+item.Name+"》")
+	s.markDirtyLocked()
 	result := copyValue(*item)
 	return &result, nil
 }
@@ -1145,6 +1146,7 @@ func (s *Service) RejectModeration(actor identity.Actor, itemID string, input Re
 	asset.Status = "rejected"
 	s.addNotificationLocked(item.OwnerID, "review", "素材审核未通过", "《"+item.Name+"》审核未通过："+reason, "/works")
 	s.auditLocked(actor, "admin.moderation.reject", "asset", item.AssetID, "素材审核驳回《"+item.Name+"》："+reason)
+	s.markDirtyLocked()
 	result := copyValue(*item)
 	return &result, nil
 }

@@ -49,7 +49,7 @@ function mountPage(filename, api, options = {}) {
     "@starpage/ui/document-fonts": { loadDocumentFonts: () => Promise.resolve() },
     "../lib/api": { api: mediaApi, SITE_BASE_URL: "https://site.example.invalid", downloadPrivateFile: options.downloadPrivateFile || (async () => {}) },
     "../lib/jobs": { watchJob: options.watchJob || (() => ({ cancel() {} })) },
-    "../stores/session": { useSessionStore: () => ({ balance: 120, displayName: "测试创作者", refreshProfile: async () => {}, applyProfile() {}, ...options.session }) },
+    "../stores/session": { useSessionStore: () => ({ user: {id:'page-owner-test'}, balance: 120, displayName: "测试创作者", refreshProfile: async () => {}, applyProfile() {}, ...options.session }) },
     "../stores/toast": { useToastStore: () => ({ error() {}, info() {}, success() {} }) },
   };
   const mediaExports = {};
@@ -67,6 +67,12 @@ function mountPage(filename, api, options = {}) {
     sessionStorage: options.sessionStorage || { getItem: () => null, setItem() {}, removeItem() {} },
   });
   mocks['../lib/publication'] = publicationExports;
+  const contentExports = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/lib/content-operations.ts"), "utf8"), {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText, {
+    exports: contentExports, require: name => name === './api' ? mocks['../lib/api'] : mocks[name],
+    sessionStorage: options.sessionStorage || {getItem: () => null, setItem() {}, removeItem() {}},
+  });
+  mocks['../lib/content-operations'] = contentExports;
   const checkoutExports = {};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/views/billing/checkout.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
     exports: checkoutExports,
@@ -337,8 +343,8 @@ test("开始创作：空主题聚焦错误字段，重复提交被拦截，失�
 });
 
 const bookFixture = () => ({
-  work: { id: "work-test", title: "纸飞机", style: "柔光水彩" },
-  book: { step: 1, theme: "纸飞机寻找家", story: "第一版故事", synopsis: "寻找回家的路", moral: "勇敢", genre: "童话", ageRange: "3-6岁", language: "zh-CN", perspective: "第三人称", wordTarget: 600, deepThink: false, webSearch: false, personification: false, characters: [], shots: [] },
+  work: { id: "work-test", title: "纸飞机", style: "柔光水彩", updatedAt: "2026-01-01T00:00:00Z" },
+  book: { step: 1, theme: "纸飞机寻找家", story: "第一版故事", synopsis: "寻找回家的路", moral: "勇敢", genre: "童话", ageRange: "3-6岁", language: "zh-CN", perspective: "第三人称", wordTarget: 600, deepThink: false, webSearch: false, personification: false, characters: [], shots: [], updatedAt: "2026-01-01T00:00:00Z" },
 });
 const estimate = { cost: 3, balance: 100, canRun: true };
 const bookRoute = () => ({ params: { id: "work-test" } });
@@ -358,14 +364,14 @@ test("向导：保存期间继续编辑时补存新快照，退出等待最后�
   const save = page.state.saveBook(true);
   page.state.storyDraft.value = "保存中追加的内容";
   const exit = page.state.saveAndExit();
-  first.resolve({});
+  first.resolve({updatedAt: "2026-01-01T00:01:00Z"});
   await settle();
   assert.equal(navigated, false);
   assert.equal(page.state.saving.value, true);
   assert.equal(page.state.dirty.value, true);
   assert.equal(writes[0].story, "第一段修改");
   assert.equal(writes[1].story, "保存中追加的内容");
-  second.resolve({});
+  second.resolve({updatedAt: "2026-01-01T00:02:00Z"});
   await Promise.all([save, exit]);
   assert.equal(navigated, true);
   assert.equal(page.state.dirty.value, false);
@@ -373,10 +379,10 @@ test("向导：保存期间继续编辑时补存新快照，退出等待最后�
 
 test("向导：保存失败保留内容与原步骤，重试成功前不进入编辑器", async (t) => {
   let fail = true;
-  let navigated = false;
+  let navigated = false, originalInput;
   const page = mountPage("BookCreateView.vue", {
-    get: async () => bookFixture(), post: async () => estimate,
-    patch: async () => { if (fail) throw new Error("保存服务暂不可用"); return {}; },
+    get: async url => url.includes('/content-commands/') ? {requestKey: originalInput.requestKey, operation: 'patch_book', workId: 'work-test', book: {...bookFixture().book, ...originalInput, updatedAt:"2026-01-01T00:01:00Z"}, changed:true, updatedAt:"2026-01-01T00:01:00Z"} : bookFixture(), post: async () => estimate,
+    patch: async (_url, body) => { originalInput = body; if (fail) throw new Error("保存服务暂不可用"); return {updatedAt:"2026-01-01T00:02:00Z"}; },
   }, { route: bookRoute(), router: { push: async () => { navigated = true; }, replace: async () => {} }, confirm: () => false });
   t.after(page.unmount);
   await settle();
@@ -389,6 +395,7 @@ test("向导：保存失败保留内容与原步骤，重试成功前不进入�
   assert.equal(navigated, false);
   assert.equal(await page.guards.leave(), false);
   fail = false;
+  await page.state.inspectContentOperation();
   await page.state.changeStep(4);
   assert.equal(navigated, true);
   assert.equal(page.state.saveError.value, "");
@@ -455,8 +462,8 @@ test("向导：新角色创建后补存失败，重试只保存同一个角色",
   let fail = true;
   const page = mountPage("BookCreateView.vue", {
     get: async () => bookFixture(),
-    post: async (url, body) => { if (url.endsWith("estimate")) return estimate; creates += 1; return { id: "character-test", ...body }; },
-    patch: async () => { if (fail) throw new Error("补存失败"); return {}; },
+    post: async (url, body) => { if (url.endsWith("estimate")) return estimate; creates += 1; return { id: "character-test", ...body, bookUpdatedAt:"2026-01-01T00:01:00Z" }; },
+    patch: async () => { if (fail) throw new TestApiError("补存失败", 400, 1400); return {updatedAt:"2026-01-01T00:02:00Z"}; },
   }, { route: bookRoute() });
   t.after(page.unmount);
   await settle();
@@ -669,11 +676,11 @@ test("编辑器：持久化未确认时停止自动保存重试并保留本地�
 });
 
 test("向导：提交未确认后查询服务端不会覆盖本地，核对后可手动重试", async (t) => {
-  let writes = 0;
+  let writes = 0, originalInput;
   const timers = new Map(); let sequence = 0;
   const page = mountPage("BookCreateView.vue", {
-    get: async () => bookFixture(), post: async () => estimate,
-    patch: async () => { writes++; if (writes === 1) throw new TestApiError("提交未确认", 503, 1504); return {}; },
+    get: async url => url.includes('/content-commands/') ? {requestKey:originalInput.requestKey,operation:'patch_book',workId:'work-test',book:{...bookFixture().book,...originalInput,updatedAt:"2026-01-01T00:01:00Z"},changed:true,updatedAt:"2026-01-01T00:01:00Z"} : bookFixture(), post: async () => estimate,
+    patch: async (_url, body) => { originalInput=body; writes++; if (writes === 1) throw new TestApiError("提交未确认", 503, 1504); return {updatedAt:"2026-01-01T00:02:00Z"}; },
   }, { route: bookRoute(), window: {
     setTimeout: (callback) => { const id = ++sequence; timers.set(id, callback); return id; }, clearTimeout: (id) => timers.delete(id),
   } });
@@ -847,7 +854,7 @@ test("工具页：中文输入法 Enter 不发送，聊天回复通过响应式�
 
 test("工具页：刷新按保存的任务 ID 恢复，复用音频会清除旧图片结果", async (t) => {
   let writes = 0;
-  const saved = new Map([["starpage.tool-job.current.tts", "audio-job"]]);
+  const saved = new Map([["starpage.tool-job.page-owner-test.tts", "audio-job"]]);
   const audioJob = { ...task("audio-job"), input: { parameters: { tool: "tts" }, prompt: "夜晚" }, output: { audioUrl: "audio-result", text: "夜晚" } };
   const page = mountPage("ToolView.vue", toolAPI({
     get: async (url) => url.includes("/tools/") ? { ...toolFixture("tts"), capability: "tts" } : url.endsWith("/audio-job") ? audioJob : url === "/api/v1/jobs" ? list([]) : [],

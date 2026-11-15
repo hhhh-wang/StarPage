@@ -15,8 +15,8 @@ type Operation = { requestKey: string; kind: string; resourceId: string; status:
 type PendingMutation =
   | { kind: "create"; identity: string; requestKey: string; expected: MemberExpectation }
   | { kind: "import"; identity: string; expected: Array<{ line: number; requestKey: string; input: MemberExpectation }>; verified: string[] }
-  | { kind: "status"; identity: string; memberId: string; name: string; status: string }
-  | { kind: "guardian"; identity: string; memberId: string; name: string; input: GuardianInput };
+  | { kind: "status"; identity: string; requestKey: string; memberId: string; name: string; status: string }
+  | { kind: "guardian"; identity: string; requestKey: string; memberId: string; name: string; input: GuardianInput };
 
 const session = useOrgSession(), toast = useOrgToast();
 const members = ref<MemberRecord[]>([]), classes = ref<ClassGroup[]>([]);
@@ -228,7 +228,7 @@ async function confirmStatus() {
   if (!statusTarget.value || !canWrite.value || mutationLocked.value) return;
   const target = statusTarget.value, { account, version } = startMutation("status");
   statusError.value = ""; let sent = false;
-  const pending: PendingMutation = { kind: "status", identity: account, memberId: target.record.member.id, name: target.record.user.nickname, status: target.next };
+  const pending: PendingMutation = { kind: "status", identity: account, requestKey: createRequestKey(), memberId: target.record.member.id, name: target.record.user.nickname, status: target.next };
   try {
     const response = await readCurrentMember(target.record);
     if (!currentWrite(account, version)) return;
@@ -237,7 +237,7 @@ async function confirmStatus() {
     updateRecord(currentRecord);
     if (currentRecord.member.status !== target.record.member.status) throw new ApiError("账号状态已变化，请关闭确认窗并重新查看。", 409, 1409);
     sent = true;
-    const result = await api.patch<unknown>(`/api/org/v1/members/${target.record.member.id}/status`, { status: target.next, expectedStatus: target.record.member.status });
+    const result = await api.patch<unknown>(`/api/org/v1/members/${target.record.member.id}/status`, { status: target.next, expectedStatus: target.record.member.status, requestKey: pending.requestKey });
     if (!currentWrite(account, version)) return;
     const updated = scopeRows([result])[0]!;
     if (updated.member.id !== target.record.member.id || updated.member.status !== target.next) throw new Error("返回的账号状态与本次提交不一致。");
@@ -257,7 +257,7 @@ async function saveGuardian() {
   const record = detail.value, { account, version } = startMutation("guardian");
   const expectedGuardian = { guardianName: record.member.guardianName || "", guardianPhone: record.member.guardianPhone || "", guardianRelation: record.member.guardianRelation || "" };
   let sent = false;
-  const pending: PendingMutation = { kind: "guardian", identity: account, memberId: record.member.id, name: record.user.nickname, input };
+  const pending: PendingMutation = { kind: "guardian", identity: account, requestKey: createRequestKey(), memberId: record.member.id, name: record.user.nickname, input };
   try {
     const response = await readCurrentMember(record);
     if (!currentWrite(account, version)) return;
@@ -268,7 +268,7 @@ async function saveGuardian() {
       throw new ApiError("家长资料已更新。请核对上方当前资料，或重新读取成员详情后再保存。", 409, 1409);
     }
     sent = true;
-    const result = await api.patch<unknown>(`/api/org/v1/members/${record.member.id}/guardian`, { ...input, expectedGuardian });
+    const result = await api.patch<unknown>(`/api/org/v1/members/${record.member.id}/guardian`, { ...input, expectedGuardian, requestKey: pending.requestKey });
     if (!currentWrite(account, version)) return;
     const updated = scopeRows([result])[0]!;
     if (updated.member.id !== record.member.id || !sameGuardian(updated, input)) throw new Error("返回的家长资料与本次提交不一致。");
@@ -288,6 +288,15 @@ async function lookupOperation(requestKey: string) {
     return operation;
   } catch (failure) { if (failure instanceof ApiError && failure.status === 404) return null; throw failure; }
 }
+async function lookupMemberResult(requestKey: string) {
+  try {
+    const result = await api.get<unknown>(`/api/org/v1/member-commands/${encodeURIComponent(requestKey)}`);
+    return scopeRows([result])[0] || null;
+  } catch (failure) {
+    if (failure instanceof ApiError && failure.status === 404) return null;
+    throw failure;
+  }
+}
 async function reconcileMutation() {
   const pending = pendingMutation.value;
   if (!pending || saving.value || checking.value || !current(pending.identity)) return;
@@ -297,6 +306,7 @@ async function reconcileMutation() {
     let operations: Array<Operation | null> = [];
     if (pending.kind === "create") operations = [await lookupOperation(pending.requestKey)];
     if (pending.kind === "import") operations = await Promise.all(pending.expected.map(row => lookupOperation(row.requestKey)));
+    const original = pending.kind === "status" || pending.kind === "guardian" ? await lookupMemberResult(pending.requestKey) : null;
     if (!current(pending.identity) || version !== checkVersion || pendingMutation.value !== pending) return;
     const response = await api.get<unknown>("/api/org/v1/members", { role: "all" });
     if (!current(pending.identity) || version !== checkVersion || pendingMutation.value !== pending) return;
@@ -317,9 +327,10 @@ async function reconcileMutation() {
     } else {
       const row = rows.find(record => record.member.id === pending.memberId);
       if (row) updateRecord(row);
-      confirmed = !!row && (pending.kind === "status" ? row.member.status === pending.status : sameGuardian(row, pending.input));
-      checkMessage.value = confirmed ? `${pending.name} 的${pending.kind === "status" ? "账号状态" : "家长信息"}已查询核对。` : "当前成员记录与提交目标尚不一致，结果仍未确认。可以继续查询核对。";
-      if (confirmed && pending.kind === "guardian" && row && detail.value?.member.id === row.member.id) fillGuardian(row);
+      confirmed = !!original && original.member.id === pending.memberId && (pending.kind === "status" ? original.member.status === pending.status : sameGuardian(original, pending.input));
+      const currentMatches = !!row && (pending.kind === "status" ? row.member.status === pending.status : sameGuardian(row, pending.input));
+      checkMessage.value = confirmed ? `${pending.name} 的${pending.kind === "status" ? "账号状态" : "家长信息"}原操作已核对${currentMatches ? "。" : "；当前资料已有后续变更，列表显示最新状态。"}` : "尚未查到一致的原操作结果，请继续查询核对。";
+      if (confirmed && currentMatches && pending.kind === "guardian" && row && detail.value?.member.id === row.member.id) fillGuardian(row);
     }
     if (confirmed) {
       message.value = checkMessage.value; pendingMutation.value = null; checkMessage.value = "";

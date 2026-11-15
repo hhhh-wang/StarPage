@@ -19,6 +19,7 @@ type compatibilityPatch struct {
 	Append       bool
 	Prepend      bool
 	CreateParent bool
+	Delete       bool
 }
 
 // 命令更新关系表并在同一事务补丁兼容状态，不接收或重放进程缓存的整站候选快照。
@@ -77,6 +78,18 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 			return errors.New("domain compatibility patch is invalid")
 		}
 		seen[strings.Join(patch.Path, "\x00")] = true
+		if patch.Delete {
+			if patch.Value != nil || patch.Append || patch.Prepend || patch.CreateParent {
+				return errors.New("domain delete patch cannot contain a replacement or array operation")
+			}
+			args = append(args, patch.Path)
+			pathArg := fmt.Sprintf("$%d::text[]", len(args))
+			expression = `(` + expression + ` #- ` + pathArg + `)`
+			if len(patch.Path) == 2 {
+				parents[patch.Path[0]] = true
+			}
+			continue
+		}
 		body, err := json.Marshal(patch.Value)
 		if err != nil {
 			return err

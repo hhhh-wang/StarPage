@@ -92,59 +92,12 @@ func (s *StateStore) LoadAdminCourses(ctx context.Context, actor identity.Actor)
 }
 
 func (s *StateStore) readSchool(ctx context.Context, actor identity.Actor, permission string, fn func(pgx.Tx, identity.Organization, identity.OrgAdmin, *identity.OrgMember) error) error {
-	if actor.OrganizationID == "" {
-		return apperr.Forbidden("机构身份无效")
-	}
-	kind, subject := identity.PrincipalOrgAdmin, actor.AdminID
-	if subject == "" {
-		kind, subject = identity.PrincipalOrgUser, actor.UserID
-	}
-	if subject == "" {
-		return apperr.Forbidden("机构身份无效")
-	}
 	return s.readIdentity(ctx, func(tx pgx.Tx) error {
-		if err := setIdentityContext(ctx, tx, kind, subject, actor.OrganizationID); err != nil {
-			return err
-		}
-		organization, _, err := readIdentityOrganization(ctx, tx, actor.OrganizationID)
+		principal, err := authorizeOrgCommand(ctx, tx, actor, permission, false)
 		if err != nil {
 			return err
 		}
-		if organization.Status != identity.StatusActive {
-			return apperr.Forbidden("机构不可用")
-		}
-		var principal identity.OrgAdmin
-		var member *identity.OrgMember
-		if kind == identity.PrincipalOrgAdmin {
-			value, _, _, err := readIdentityOrgAdmin(ctx, tx, subject, actor.OrganizationID)
-			if err != nil {
-				return err
-			}
-			principal = *value
-			if principal.Status != identity.StatusActive || !identity.OrgRoleCanManage(principal.Role) {
-				return apperr.Forbidden("机构账号不可用")
-			}
-		} else {
-			user, _, _, err := readIdentityUser(ctx, tx, subject)
-			if err != nil {
-				return err
-			}
-			member, _, err = readIdentityMember(ctx, tx, subject, actor.OrganizationID)
-			if err != nil {
-				return err
-			}
-			if user.Status != identity.StatusActive || user.DeletedAt != nil || user.Role != identity.RoleTeacher || user.OrganizationID != actor.OrganizationID || member.Role != identity.RoleTeacher || member.Status != identity.StatusActive {
-				return apperr.Forbidden("教师身份不可用")
-			}
-			principal = identity.OrgAdmin{ID: user.ID, OrganizationID: actor.OrganizationID, Role: member.Role, DisplayName: user.Nickname, Username: user.Phone, Status: user.Status, CreatedAt: user.CreatedAt}
-		}
-		if permission != "" && !identity.HasOrgPermission(principal.Role, permission) {
-			return apperr.Forbidden("当前机构角色无此数据权限")
-		}
-		if err := verifyMediaSession(ctx, tx, actor, kind); err != nil {
-			return err
-		}
-		return fn(tx, *organization, principal, member)
+		return fn(tx, principal.Organization, principal.Principal, principal.Member)
 	})
 }
 
@@ -157,7 +110,7 @@ func (s *StateStore) LoadInstitution(ctx context.Context, actor identity.Actor, 
 		if err != nil {
 			return err
 		}
-		result.Classes, err = queryDomainRows[education.ClassGroup](ctx, tx, `SELECT to_jsonb(source)||jsonb_build_object('courseIds',COALESCE((SELECT jsonb_agg(cc.course_id ORDER BY cc.course_id) FROM class_courses cc WHERE cc.class_id=source.id),'[]'::jsonb)) FROM classes source WHERE organization_id=$1 AND (NOT $2 OR id=ANY($3::text[])) ORDER BY created_at,id`, nil, actor.OrganizationID, teacher, classIDs)
+		result.Classes, err = queryDomainRows[education.ClassGroup](ctx, tx, `SELECT to_jsonb(source)||jsonb_build_object('courseIds',COALESCE((SELECT jsonb_agg(cc.course_id ORDER BY COALESCE((to_jsonb(cc)->>'business_sort')::integer,-1),cc.course_id) FROM class_courses cc WHERE cc.class_id=source.id),'[]'::jsonb)) FROM classes source WHERE organization_id=$1 AND (NOT $2 OR id=ANY($3::text[])) ORDER BY created_at,id`, nil, actor.OrganizationID, teacher, classIDs)
 		if err != nil {
 			return err
 		}

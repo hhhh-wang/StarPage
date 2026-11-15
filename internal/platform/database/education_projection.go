@@ -37,6 +37,18 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.repository_projection','1',true)`); err != nil {
 		return err
 	}
+	orgSchema, err := orgCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
+	orgInitial := initial
+	if orgSchema {
+		var marker int
+		if err := tx.QueryRow(ctx, `SELECT org_command_projection_version FROM application_state WHERE id=$1`, applicationStateID).Scan(&marker); err != nil {
+			return err
+		}
+		orgInitial = orgInitial || marker == 0
+	}
 	for _, id := range sortedIDs(current.Courses) {
 		value := current.Courses[id]
 		if value == nil || value.ID != id || value.SchoolID != "" && current.Organizations[value.SchoolID] == nil {
@@ -105,6 +117,11 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 				return err
 			}
 		}
+		if orgSchema && orgInitial && !initial {
+			if err := validateIdentityInitial(ctx, tx, "classes", id, fields, map[string]any{"teacher_name": "", "student_count": 0}, false); err != nil {
+				return err
+			}
+		}
 		if err := upsertDomainFields(ctx, tx, "classes", "id", fields); err != nil {
 			return err
 		}
@@ -116,8 +133,13 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 			}
 			wanted[courseID] = true
 		}
-		if err := syncEducationLinks(ctx, tx, "class_courses", "class_id", id, "course_id", wanted, initial); err != nil {
+		if err := syncEducationLinks(ctx, tx, "class_courses", "class_id", id, "course_id", wanted, orgInitial); err != nil {
 			return err
+		}
+		if orgSchema {
+			if err := setClassCourseOrder(ctx, tx, id, value.CourseIDs, orgInitial); err != nil {
+				return err
+			}
 		}
 	}
 	for _, id := range sortedIDs(current.Members) {
@@ -361,7 +383,7 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE application_state SET education_projection_version=1 WHERE id=$1`, applicationStateID)
+	_, err = tx.Exec(ctx, `UPDATE application_state SET education_projection_version=1 WHERE id=$1`, applicationStateID)
 	return err
 }
 

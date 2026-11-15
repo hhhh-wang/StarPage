@@ -62,9 +62,11 @@ func PrepareBookPatch(book Book, patch BookPatch, now time.Time, newID func(stri
 			return book, errors.New("星页角色超出允许数量")
 		}
 		body, err := json.Marshal(*patch.Characters)
-		if err != nil || json.Unmarshal(body, &next.Characters) != nil {
+		var characters []Character
+		if err != nil || json.Unmarshal(body, &characters) != nil {
 			return book, errors.New("角色包含不可保存的数据")
 		}
+		next.Characters = characters
 		seen := map[string]bool{}
 		existing := map[string]Character{}
 		for _, character := range book.Characters {

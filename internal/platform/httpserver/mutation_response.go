@@ -18,7 +18,7 @@ var errMutationResponseTooLarge = errors.New("mutation response exceeds buffer l
 
 // 写接口响应有限缓冲到持久化确认后；GET 下载与 SSE 始终使用原 ResponseWriter。
 // 503 表示提交结果未知，不能声称内存变更、外部副作用或后续重试已经回滚。
-func persistBeforeResponse(next http.Handler, persist func(context.Context) error, logger *slog.Logger) http.Handler {
+func persistBeforeResponse(next http.Handler, persist func(context.Context) error, logger *slog.Logger, failedPersist ...func(context.Context) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -34,7 +34,11 @@ func persistBeforeResponse(next http.Handler, persist func(context.Context) erro
 		// 即使客户端断开，也完成有界的提交尝试；保留请求链路上下文。
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
-		err := persist(ctx)
+		commit := persist
+		if pending.status >= http.StatusBadRequest && len(failedPersist) > 0 && failedPersist[0] != nil {
+			commit = failedPersist[0]
+		}
+		err := commit(ctx)
 		if err != nil {
 			logger.Error("application state commit unconfirmed", "error", err, "requestId", requestID(r))
 		}

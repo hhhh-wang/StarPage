@@ -76,6 +76,13 @@ func TestPostgresHTTPMediaAccessUploadApprovalPublicationAndUnpublish(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	var assetStatus, accessStatus, moderationStatus, moderationReason string
+	var reviewed bool
+	if err := connection.QueryRow(ctx, `SELECT a.status,r.status,m.status,m.reason,m.reviewed_at IS NOT NULL
+ FROM assets a JOIN media_access_resources r ON r.kind='asset' AND r.id=a.id
+ JOIN asset_moderation_items m ON m.asset_id=a.id AND m.id=$2 WHERE a.id=$1`, asset.ID, moderationID).Scan(&assetStatus, &accessStatus, &moderationStatus, &moderationReason, &reviewed); err != nil || assetStatus != "ready" || accessStatus != "ready" || moderationStatus != "approved" || moderationReason != "隔离图片审核" || !reviewed {
+		t.Fatal("素材审核没有提交真实ready状态、原审核说明和审核时间")
+	}
 	first.request(t, http.MethodGet, publicPath, "", nil, http.StatusNotFound)
 	work := cmsHTTPData[app.WorkDetail](t, first.request(t, http.MethodPost, "/api/v1/works", author.AccessToken, content.CreateWorkInput{Type: "book", Title: "公开媒体路由验证", Ratio: "4:3"}, http.StatusCreated))
 	workPath := "/api/v1/works/" + work.Work.ID

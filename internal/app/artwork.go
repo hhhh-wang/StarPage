@@ -31,6 +31,18 @@ var artPalettes = []artPalette{
 
 // createArtworkLocked is called by workflows that already hold Service.mu.
 func (s *Service) createArtwork(prompt, style, ratio string, owners ...string) string {
+	id, body := createArtworkSVG(prompt, style, ratio)
+	s.artworks[id] = &generatedArtwork{ID: id, MimeType: "image/svg+xml", Body: body, CreatedAt: time.Now().UTC()}
+	if len(owners) > 0 {
+		s.artworks[id].OwnerID = owners[0]
+		if user := s.users[owners[0]]; user != nil {
+			s.artworks[id].OrganizationID = user.OrganizationID
+		}
+	}
+	return s.generatedURL(id)
+}
+
+func createArtworkSVG(prompt, style, ratio string) (string, []byte) {
 	sum := sha256.Sum256([]byte(prompt + "|" + style + "|" + ratio))
 	index := int(sum[0]) % len(artPalettes)
 	nextIndex := (index + 1 + int(sum[1])%3) % len(artPalettes)
@@ -137,19 +149,7 @@ func (s *Service) createArtwork(prompt, style, ratio string, owners ...string) s
 		24, height-28, first.Paper, hashPrefix[:6],
 	)
 
-	s.artworks[id] = &generatedArtwork{
-		ID:        id,
-		MimeType:  "image/svg+xml",
-		Body:      []byte(svg),
-		CreatedAt: time.Now().UTC(),
-	}
-	if len(owners) > 0 {
-		s.artworks[id].OwnerID = owners[0]
-		if user := s.users[owners[0]]; user != nil {
-			s.artworks[id].OrganizationID = user.OrganizationID
-		}
-	}
-	return s.generatedURL(id)
+	return id, []byte(svg)
 }
 
 func artworkDimensions(ratio string) (int, int) {

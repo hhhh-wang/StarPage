@@ -258,6 +258,15 @@ func upsertIdentityFields(ctx context.Context, tx pgx.Tx, table string, fields m
 		return errors.New("unsupported identity table")
 	}
 	addSourceTimestamps(table, fields)
+	if table == "org_members" {
+		available, err := orgCommandSchema(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !available {
+			delete(fields, "source_timestamps")
+		}
+	}
 	columns := sortedIDs(fields)
 	names, values, updates := []string{}, []string{}, []string{}
 	args := []any{}

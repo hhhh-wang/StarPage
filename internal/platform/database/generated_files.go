@@ -58,6 +58,21 @@ func (s *StateStore) PrepareGeneratedFiles(ctx context.Context, files []media.Ge
 		var size int64
 		err := tx.QueryRow(ctx, `SELECT sha256,status,kind,resource_id,owner_id,resource_url,size_bytes FROM generated_file_intents WHERE storage_key=$1 FOR UPDATE`, file.StorageKey).Scan(&hash, &status, &kind, &resource, &owner, &url, &size)
 		if err == nil {
+			if owner == "" && file.Kind == "artwork" && file.OwnerID != "" && hash == file.Hash && kind == file.Kind && resource == file.ResourceID && url == file.URL && size == file.Size && status == "committed" {
+				var verified bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM media_access_resources WHERE kind='artwork' AND id=$1 AND owner_id=$2 AND metadata->>'hash'=$3 AND (metadata->>'size')::bigint=$4)`, file.ResourceID, file.OwnerID, file.Hash, file.Size).Scan(&verified); err != nil {
+					return nil, err
+				}
+				if verified {
+					if _, err := tx.Exec(ctx, `SELECT set_config('app.generated_file_owner_backfill','1',true)`); err != nil {
+						return nil, err
+					}
+					if _, err := tx.Exec(ctx, `UPDATE generated_file_intents SET owner_id=$2 WHERE storage_key=$1 AND owner_id=''`, file.StorageKey, file.OwnerID); err != nil {
+						return nil, err
+					}
+					owner = file.OwnerID
+				}
+			}
 			if hash != file.Hash || kind != file.Kind || resource != file.ResourceID || owner != file.OwnerID || url != file.URL || size != file.Size {
 				return nil, errors.New("generated file content cannot be overwritten")
 			}

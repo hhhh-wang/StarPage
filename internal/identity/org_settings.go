@@ -16,6 +16,7 @@ type OrgSettingsInput struct {
 	BrandColor        string       `json:"brandColor"`
 	MinorPolicy       *MinorPolicy `json:"minorPolicy"`
 	ExpectedUpdatedAt *time.Time   `json:"expectedUpdatedAt,omitempty"`
+	RequestKey        string       `json:"requestKey,omitempty"`
 }
 
 func PrepareOrgSettings(current Organization, input OrgSettingsInput, now time.Time) (Organization, error) {

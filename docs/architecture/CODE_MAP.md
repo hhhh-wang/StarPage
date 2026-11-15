@@ -81,6 +81,20 @@ Admin的 `views/LoginView.vue`、`views/SecurityView.vue` 与 `components/AdminM
 
 共享 `web/packages/api-client/src/index.ts` 仅对精确的管理员MFA begin/disable POST将401视为本人重新验证失败，不自动刷新、重放或退出合法会话；Security清空本次凭据后要求显式只读核对。GET验证状态和普通业务401保留原会话刷新策略，端点/方法范围及无自动写入的回归位于 `api-client/tests/request-trace.test.cjs` 和Admin专项测试。
 
+## 机构成员、教学与内容直接命令
+
+`identity.OrgMemberCommands` / `OrgMemberCommandResults` 定义成员创建、逐行导入、状态、监护资料和原结果读取。`identity/org_member_commands.go` 保留原用户/成员字段、初始密码更改要求、原状态和监护三字段条件；`database/org_member_commands{,_state}.go` 同事务写用户、密码哈希、全局用户/教师机构登录别名、零账户、`org_members`、`org_member_classes`与`class_members`、有效人数、会话撤销、审计及原回执。创建原请求读取当前SQL原资源且不重置密码；状态/监护请求冻结原`MemberProfile`，后续修改不会使旧请求再次执行。批量业务4xx以保存点保留行号，SQL失败整体回滚。HTTP和无上下文兼容入口均优先当前领域命令，不能只在页面路径接入。
+
+`education.InstitutionCommands` 位于 `education/institution_commands.go`，由 `database/org_class_commands.go`、`org_education_commands.go`、`org_learning_commands.go` 和 `org_featured_commands.go` 实现班级创建、作业创建、课时完成/取消、学生提交、教师点评、机构精选和设置。班级保留原`createdAt`与课程顺序，不新增班级PATCH/修改版本。作业省略期限仅首次按当前时间加7天，原请求保留原期限；点评保留零分、提交/点评条件时间和冻结原结果。学生进度/提交使用用户会话、真实学生班级以及同目标状态/同内容和原版本幂等，机构凭据不会扩展到用户学习接口。精选/设置只改目标字段，不改作者草稿或公开审核。
+
+共享 `database/org_command_scope.go` 在调用方事务重验机构、当前操作员或教师、登记会话和授权版本；教师任课同时遵守成员班级及`classes.teacher_id`关系，旧回执也重新检查当前可访问班级。`org_command_receipts.go` 维护主体隔离原输入摘要、冻结结果与机构审计；`org_command_projection.go` 保护一次性源时间和原回执回填，普通兼容保存不能丢弃或改写结果。迁移 `000071_institution_commands.sql` 复用已有`org_operation_requests`并新增可选结果/原时间、班级课程顺序和初始化标记；旧迁移缺列通过能力检测保持兼容，初次差异/额外SQL证据及有损降级拒绝。应用入口在 `app/institution_commands{,_memory}.go`，HTTP为机构处理器及`handlers_content_commands.go`的原成员结果读取。
+
+`content.CommandRepository` 在 `content/commands.go` 定义准备、直接执行和原结果读取；操作精确为创建/修改/删除/恢复/彻底删除/复制作品、创建/修改/重排系列、保存创作设定、新增/删除/复用角色，共13种。`content/{work_commands,character_commands}.go`及原书本规则负责规范化，`database/content_commands*.go`、`book_commands.go`读取锁定当前SQL作品、文档、角色、系列和权益，写目标结构、原作者字体、不可变历史、引用、审计及回执；不接收缓存整站候选。新封面通过受保护生成文件登记准备，提交后才能关联；失败文件按既有清理意图处理。合法彻底删除检查任务/实体订单/存证/作业/投稿/展映引用，并清理目标及相关原回执，不删除无关业务。
+
+`000072_content_commands.sql` 保存按主体/原请求唯一的`content_command_receipts`、输入摘要、资源清理索引和冻结结构结果，强制RLS及不可变保护；`contentCommands`兼容字段须完整保存，初次额外证据/差异或有损降级拒绝，合法作品/主体清理才删除相关结果。`app/content_commands{,_memory}.go` 接入当前请求事务；`handlers_works.go`复用原typed路由并接受可选requestKey/原版本，无body删除入口兼容。`GET /api/v1/content-commands/{requestKey}`只返回当前用户原结果或null，不返回内部主体/摘要；`GET /api/org/v1/member-commands/{requestKey}`在当前members.write下返回创建资源或冻结成员结果，`GET /operations`继续只返元信息。两类读取成功响应private/no-store，缺失不证明原写入没执行，失败不回退旧缓存。
+
+Studio `lib/content-operations.ts` 与 `components/ContentRecovery.vue` 供作品页和 `BookCreateView.vue` 查询原请求；sessionStorage仅保存用户隔离的键、操作、路径、目标、条件版本和字段名，不存正文。GET成功返回null后才开放同键/原版本显式重试，刷新用普通表单重填，重试409/429保留标识，放弃仅清除本地恢复。向导创建/角色未知时阻断新写入，保存保留串行flight和后续输入；原回执先核对，再读当前版本，显式保存新稿。账号和会话世代变化清空旧输入、列表与封面资料并隔离迟到回复。机构成员页面逐原键查询结果，保留原目标/条件，不自动重放导入或状态。专项证据入口为 `database/org_*commands*_test.go`、`org_command_backfill_test.go`、`content_commands_test.go`、应用/HTTP本组测试、Studio内容/向导/重试测试及机构成员当前构建测试；整仓Go、386项页面回归和96项实际浏览器已通过，证据登记第四十五组。其他领域直接命令和平台内容审核/编排入口、真实外部渠道仍在后续范围。
+
 ## 1. 顶层结构
 
 ```text
@@ -345,6 +359,7 @@ orgadmin  <- education / billing / content
 |---|---|
 | 身份 | `users`, `identities`, `sessions`, `roles`, `user_roles`, `organizations`, `org_members` |
 | 管理员认证 | `admin_users`, `sessions`, `admin_mfa_factors`, `admin_mfa_enrollments`, `admin_authentication_receipts`, `admin_mfa_command_receipts` |
+| 原领域命令 | `org_operation_requests`, `content_command_receipts` |
 | 内容 | `works`, `books`, `book_pages`, `book_characters`, `series`, `series_items` |
 | 编辑器 | `editor_documents`, `editor_revisions`, `page_audio`, `canvas_snapshots` |
 | 视频 | `video_projects`, `video_shots`, `video_exports` |

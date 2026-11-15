@@ -72,6 +72,9 @@ func (s *Service) OrgOperation(actor identity.Actor, key string) (*orgadmin.Oper
 	if permission == "" || !identity.HasOrgPermission(actor.Role, permission) {
 		return nil, apperr.Forbidden("当前角色无此操作记录权限")
 	}
+	if err := s.verifyInstitutionMemoryReceiptLocked(actor, stored); err != nil {
+		return nil, err
+	}
 	result := copyValue(stored.Operation)
 	return &result, nil
 }

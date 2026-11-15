@@ -52,6 +52,10 @@ func (s *Service) PersistStateMutation(ctx context.Context) error {
 	return s.Persist(ctx)
 }
 
+func (s *Service) PersistFailedStateMutation(ctx context.Context) error {
+	return s.Persist(ctx)
+}
+
 // 请求与后台提交共用入口，等待期间仍响应请求取消，刷新不覆盖正在执行的写入。
 func (s *Service) acquireStateMutation(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
@@ -94,7 +98,11 @@ func (s *Service) runStateStepContext(ctx context.Context, change func(context.C
 	}
 	defer release()
 	changeErr := change(mutation)
-	if err := s.PersistStateMutation(mutation); err != nil {
+	commit := s.PersistStateMutation
+	if changeErr != nil {
+		commit = s.PersistFailedStateMutation
+	}
+	if err := commit(mutation); err != nil {
 		return err
 	}
 	return changeErr

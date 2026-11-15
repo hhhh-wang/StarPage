@@ -121,33 +121,32 @@ func TestOrgLearningExportMatchesOverviewAndPreservesAuditTrace(t *testing.T) {
 func TestOrgLogoutRevokesOnlyBoundAccessAndRefresh(t *testing.T) {
 	s := orgEntryServiceFixture(t)
 	s.orgAdmins["other-admin"] = &identity.OrgAdmin{ID: "other-admin", OrganizationID: "org-other", Role: "org_admin", Status: identity.StatusActive}
-	issue := func(subject, kind, organization string) string {
+	issue := func(subject, organization string) identity.TokenPair {
 		t.Helper()
-		token, _, err := s.orgTokens.Issue(subject, kind, "org_admin", organization, time.Hour)
+		tokens, err := s.issuePrincipalSessionLocked(identity.PrincipalOrgAdmin, subject, "org_admin", organization, 0, sessionMeta{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return token
+		return tokens
 	}
-	access := issue("org-admin", "org", "org-test")
-	foreignRefresh := issue("other-admin", "org-refresh", "org-other")
-	actor, err := s.VerifyOrgToken(access)
-	if err != nil || s.LogoutOrg(actor, foreignRefresh) != nil {
+	current := issue("org-admin", "org-test")
+	foreign := issue("other-admin", "org-other")
+	actor, err := s.VerifyOrgToken(current.AccessToken)
+	if err != nil || s.LogoutOrg(actor, foreign.RefreshToken) != nil {
 		t.Fatal("机构退出失败")
 	}
-	if _, err := s.VerifyOrgToken(access); err == nil {
+	if _, err := s.VerifyOrgToken(current.AccessToken); err == nil {
 		t.Fatal("已退出的机构访问令牌仍有效")
 	}
-	if _, err := s.RefreshOrgSession(foreignRefresh); err != nil {
+	if _, err := s.RefreshOrgSession(foreign.RefreshToken); err != nil {
 		t.Fatal("退出误撤销其他机构的刷新令牌")
 	}
-	access = issue("org-admin", "org", "org-test")
-	refresh := issue("org-admin", "org-refresh", "org-test")
-	actor, _ = s.VerifyOrgToken(access)
-	if err := s.LogoutOrg(actor, refresh); err != nil {
+	current = issue("org-admin", "org-test")
+	actor, _ = s.VerifyOrgToken(current.AccessToken)
+	if err := s.LogoutOrg(actor, current.RefreshToken); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.RefreshOrgSession(refresh)
+	_, err = s.RefreshOrgSession(current.RefreshToken)
 	var appErr *apperr.Error
 	if !errors.As(err, &appErr) || appErr.Status != http.StatusUnauthorized {
 		t.Fatal("已退出的同账号刷新令牌仍有效")

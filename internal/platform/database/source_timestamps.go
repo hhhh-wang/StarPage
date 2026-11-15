@@ -22,7 +22,7 @@ func hasSourceTimestamps(table string) bool {
 		"courses", "submissions", "org_templates", "org_exhibitions", "feature_flags", "notification_templates", "notification_broadcasts",
 		"publications", "comments", "reports", "publication_reviews", "publication_reading_progress",
 		"works", "series", "video_projects", "card_themes", "card_theme_versions", "card_sets", "cards", "notary_records", "print_addresses", "print_orders",
-		"generation_jobs", "point_ledger", "user_activity_events", "audit_logs", "orders", "course_lesson_progress", "ai_providers", "tool_presets", "admin_tags", "asset_moderation_items", "account_deletion_requests", "guardian_consents", "daily_point_grants":
+		"generation_jobs", "point_ledger", "user_activity_events", "audit_logs", "orders", "course_lesson_progress", "ai_providers", "tool_presets", "admin_tags", "asset_moderation_items", "account_deletion_requests", "guardian_consents", "daily_point_grants", "classes", "org_members", "org_operation_requests":
 		return true
 	}
 	return false

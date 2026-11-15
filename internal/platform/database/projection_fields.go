@@ -22,6 +22,15 @@ func upsertDomainFields(ctx context.Context, tx pgx.Tx, table, key string, field
 		return errors.New("unsupported domain projection table")
 	}
 	addSourceTimestamps(table, fields)
+	if table == "classes" {
+		available, err := orgCommandSchema(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !available {
+			delete(fields, "source_timestamps")
+		}
+	}
 	columns := sortedIDs(fields)
 	names, values, updates := []string{}, []string{}, []string{}
 	args := []any{}

@@ -168,16 +168,16 @@ test('CSV导入：连接丢失后逐行查询操作，部分确认继续锁定�
 });
 test('账号启停：确认互斥、原状态提交校验、冲突后不写入，未知结果查询核对', async t => {
   let rows = [member(1)], writes = 0, body; const pending = deferred();
-  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : clone(rows), patch: (url, input) => { writes++; body = clone(input); return pending.promise; } }); t.after(page.unmount); await settle();
+  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : url.includes('/member-commands/') ? member(1, {member: {status: body.status}}) : clone(rows), patch: (url, input) => { writes++; body = clone(input); return pending.promise; } }); t.after(page.unmount); await settle();
   page.state.openStatus(page.state.members.value[0]); const first = page.state.confirmStatus(); await settle(); await page.state.confirmStatus(); page.state.closeStatus();
-  assert.equal(writes, 1); assert.equal(page.state.statusOpen.value, true); assert.equal(body.expectedStatus, 'active');
+  assert.equal(writes, 1); assert.equal(page.state.statusOpen.value, true); assert.equal(body.expectedStatus, 'active'); assert.match(body.requestKey, /^[\da-f-]{36}$/);
   rows = [member(1, { member: { status: 'disabled' } })]; pending.reject(new ApiError('结果尚未确认', 503, 1504)); await first;
   assert.equal(page.state.pendingMutation.value.kind, 'status'); await page.state.reconcileMutation(); assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.statusOpen.value, false);
   page.state.openStatus(page.state.members.value[0]); rows = [member(1)]; await page.state.confirmStatus(); assert.equal(writes, 1); assert.match(page.state.statusError.value, /状态已变化/);
 });
 test('家长维护：原字段提交、禁止并发、失败保留编辑且查询不会串入其他成员详情', async t => {
   let rows = [member(1), member(2)], body, writes = 0; const pending = deferred();
-  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : clone(rows), patch: (url, input) => { body = clone(input); writes++; return pending.promise; } }); t.after(page.unmount); await settle();
+  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : url.includes('/member-commands/') ? member(1, {member: {...body}}) : clone(rows), patch: (url, input) => { body = clone(input); writes++; return pending.promise; } }); t.after(page.unmount); await settle();
   page.state.openDetail(page.state.members.value[0]); Object.assign(page.state.guardianForm, { guardianName: '测试监护人', guardianPhone: phone(8), guardianRelation: 'guardian' });
   const save = page.state.saveGuardian(); await settle(); await page.state.saveGuardian(); page.state.openDetail(page.state.members.value.find(row => row.member.id === 'member-2')); page.state.closeDetail();
   assert.equal(writes, 1); assert.equal(page.state.detail.value.member.id, 'member-1'); assert.equal(page.state.detailOpen.value, true);
@@ -187,10 +187,23 @@ test('家长维护：原字段提交、禁止并发、失败保留编辑且查�
 });
 test('家长维护：未知结果核对不覆盖后来打开的其他学生表单', async t => {
   let rows = [member(1), member(2)], body;
-  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : clone(rows), patch: async (url, input) => { body = clone(input); throw new ApiError('结果待核对', 503, 1504); } }); t.after(page.unmount); await settle();
+  const page = mount({ get: async url => url.endsWith('/classes') ? [classGroup()] : url.includes('/member-commands/') ? member(1, {member: {...body}}) : clone(rows), patch: async (url, input) => { body = clone(input); throw new ApiError('结果待核对', 503, 1504); } }); t.after(page.unmount); await settle();
   page.state.openDetail(page.state.members.value[0]); Object.assign(page.state.guardianForm, { guardianName: '测试甲家长', guardianPhone: phone(8), guardianRelation: 'parent' }); await page.state.saveGuardian();
   page.state.closeDetail(); page.state.openDetail(page.state.members.value.find(row => row.member.id === 'member-2')); rows = [member(1, { member: { ...body } }), member(2)]; await page.state.reconcileMutation();
   assert.equal(page.state.detail.value.member.id, 'member-2'); assert.equal(page.state.guardianForm.guardianName, ''); assert.equal(page.state.pendingMutation.value, null);
+});
+test('成员原结果：当前状态相同也不能替代原回执，后续状态变化不阻止核对原操作', async t => {
+  let rows = [member(1)], writes = 0, body, receipt = false;
+  const page = mount({ get: async url => {
+    if (url.endsWith('/classes')) return [classGroup()];
+    if (url.includes('/member-commands/')) { if (!receipt) throw new ApiError('原请求未找到', 404, 1404); return member(1, {member: {status: body.status}}); }
+    return clone(rows);
+  }, patch: async (url, input) => { writes++; body = clone(input); throw new ApiError('结果未确认', 503, 1504); } }); t.after(page.unmount); await settle();
+  page.state.openStatus(page.state.members.value[0]); await page.state.confirmStatus();
+  rows = [member(1, {member: {status: 'disabled'}})]; await page.state.reconcileMutation();
+  assert.ok(page.state.pendingMutation.value); await page.state.confirmStatus(); assert.equal(writes, 1);
+  receipt = true; rows = [member(1)]; await page.state.reconcileMutation();
+  assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.members.value[0].member.status, 'active'); assert.match(page.state.message.value, /后续变更/); assert.equal(writes, 1);
 });
 test('家长维护：服务端原值冲突保留编辑，当前资料更新可重新读取，无写权限或教师成员不能保存', async t => {
   let rows = [member(1)], writes = 0;

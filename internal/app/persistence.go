@@ -105,6 +105,7 @@ type persistedState struct {
 	Publications        map[string]*editor.Publication                `json:"publications"`
 	PublicationCommands map[string]community.StoredPublicationCommand `json:"publicationCommands,omitempty"`
 	ModerationCommands  map[string]community.StoredModerationCommand  `json:"moderationCommands,omitempty"`
+	ContentCommands     map[string]content.StoredCommand              `json:"contentCommands,omitempty"`
 	Videos              map[string]*video.Project                     `json:"videos"`
 	VideoExports        map[string][]time.Time                        `json:"videoExports"`
 	CardThemes          map[string]*cards.Theme                       `json:"cardThemes"`
@@ -658,6 +659,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		Publications:          s.publications,
 		PublicationCommands:   s.publicationCommands,
 		ModerationCommands:    s.moderationCommands,
+		ContentCommands:       s.contentCommands,
 		Videos:                s.videos,
 		VideoExports:          s.videoExports,
 		CardThemes:            s.cardThemes,
@@ -791,6 +793,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.publications = ensureMap(state.Publications)
 	s.publicationCommands = ensureMap(state.PublicationCommands)
 	s.moderationCommands = ensureMap(state.ModerationCommands)
+	s.contentCommands = ensureMap(state.ContentCommands)
 	s.videos = ensureMap(state.Videos)
 	s.videoExports = ensureMap(state.VideoExports)
 	s.cardThemes = ensureMap(state.CardThemes)
@@ -939,7 +942,7 @@ func (s *Service) writeStateBodies(ctx context.Context, artworks, artifacts map[
 		}
 		digest := sha256.Sum256(body)
 		key := filepath.ToSlash(filepath.Join("state", "artworks", id+".svg"))
-		record := media.GeneratedFile{StorageKey: key, Kind: "artwork", ResourceID: id, URL: s.generatedURL(id), Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
+		record := media.GeneratedFile{StorageKey: key, Kind: "artwork", ResourceID: id, OwnerID: state.Artworks[id].OwnerID, URL: s.generatedURL(id), Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
 		if err := s.writeGeneratedFile(ctx, record, s.stateBodyPath("artworks", id, ".svg"), body); err != nil {
 			return fmt.Errorf("save artwork %s: %w", id, err)
 		}

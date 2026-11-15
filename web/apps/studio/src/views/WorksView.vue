@@ -6,6 +6,7 @@ import { ApiError, formatApiError } from "@starpage/api-client";
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import PublicationRecovery from "../components/PublicationRecovery.vue";
+import ContentRecovery from "../components/ContentRecovery.vue";
 import { api, downloadPrivateFile } from "../lib/api";
 import { useToastStore } from "../stores/toast";
 import { useSessionStore } from "../stores/session";
@@ -13,6 +14,7 @@ import type { Artifact, Asset, NotaryRecord, NotaryVerification, Series, Work, W
 import CoverCropModal from "./works/CoverCropModal.vue";
 import { usePrintOrder } from "./works/print-order";
 import { usePublicationActions } from "../lib/publication";
+import { useContentOperations } from "../lib/content-operations";
 
 const router = useRouter();
 const toast = useToastStore();
@@ -22,6 +24,11 @@ const loading = ref(true);
 const works = ref<Work[]>([]);
 const publicationAction = reactive(usePublicationActions({ userID: () => session.user?.id, generation: () => session.generation, confirmed: next => { works.value = works.value.map(work => work.id === next.id ? next : work); } }));
 const series = ref<Series[]>([]);
+const contentAction = reactive(useContentOperations({ userID: () => session.user?.id, generation: () => session.generation, storageID: 'works' }));
+const contentReentry = ref(false), contentRetryError = ref('');
+const contentRetryFields = ref<string[]>([]);
+const contentRetryForm = reactive({title:'',description:'',tags:'',seriesId:'',coverUrl:'',status:'draft',workOrder:''});
+const contentRetryOptions = computed(() => contentAction.pending?.operation === 'patch_work' ? [{key:'seriesId',label:'所属系列'},{key:'coverUrl',label:'封面地址'}] : [{key:'title',label:'名称'},{key:'description',label:'简介'},{key:'tags',label:'标签'},{key:'status',label:'发布状态'},{key:'workOrder',label:'作品顺序'}]);
 const total = ref(0);
 const page = ref(1);
 const pageSize = 24;
@@ -119,6 +126,7 @@ function setType(type: string) {
 async function load() {
   if (searchTimer) window.clearTimeout(searchTimer);
   const version = ++loadVersion;
+  const owner = session.user?.id, generation = session.generation;
   loading.value = true;
   loadError.value = "";
   menuOpen.value = "";
@@ -133,7 +141,7 @@ async function load() {
       page: page.value,
       pageSize,
     });
-    if (version !== loadVersion) return;
+    if (version !== loadVersion || owner !== session.user?.id || generation !== session.generation) return;
     const lastPage = Math.max(1, Math.ceil(response.total / pageSize));
     if (page.value > lastPage) {
       page.value = lastPage;
@@ -144,7 +152,7 @@ async function load() {
     series.value = response.series;
     total.value = response.total;
   } catch (error) {
-    if (version === loadVersion) loadError.value = formatApiError(error);
+    if (version === loadVersion && owner === session.user?.id && generation === session.generation) loadError.value = formatApiError(error);
   } finally {
     if (version === loadVersion) loading.value = false;
   }
@@ -171,24 +179,20 @@ function toggleRecycle() {
 }
 
 async function restoreWork(work: Work) {
-  try {
-    await api.post(`/api/v1/works/${work.id}/restore`);
+  if (contentAction.blocked || publicationAction.blocked) return;
+  if (await contentAction.start({ operation: 'restore_work', path: `/api/v1/works/${work.id}/restore`, method: 'POST', workId: work.id, expectedUpdatedAt: work.updatedAt }, {expectedUpdatedAt: work.updatedAt})) {
     toast.success("作品已恢复到草稿");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 async function purgeWork(work: Work) {
+  if (contentAction.blocked || publicationAction.blocked) return;
   if (!window.confirm(`彻底删除《${work.title}》？此操作不可撤销。`)) return;
-  try {
-    await api.delete(`/api/v1/works/${work.id}/purge`);
+  if (await contentAction.start({ operation: 'purge_work', path: `/api/v1/works/${work.id}/purge`, method: 'DELETE', workId: work.id, expectedUpdatedAt: work.updatedAt }, {expectedUpdatedAt: work.updatedAt})) {
     toast.success("作品已彻底删除");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 function onSearchInput() {
@@ -262,31 +266,26 @@ async function createWork() {
 }
 
 async function duplicateWork(work: Work) {
-	if (publicationAction.blocked) return;
+	if (publicationAction.blocked || contentAction.blocked) return;
   menuOpen.value = "";
-  try {
-    await api.post(`/api/v1/works/${work.id}/duplicate`);
+  if (await contentAction.start({ operation: 'duplicate_work', path: `/api/v1/works/${work.id}/duplicate`, method: 'POST', workId: work.id, expectedUpdatedAt: work.updatedAt }, {expectedUpdatedAt: work.updatedAt})) {
     toast.success("副本已创建");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 async function removeWork(work: Work) {
-	if (publicationAction.blocked) return;
+	if (publicationAction.blocked || contentAction.blocked) return;
   menuOpen.value = "";
   if (!window.confirm(`确定要把《${work.title}》移入回收站吗？`)) return;
-  try {
-    await api.delete(`/api/v1/works/${work.id}`);
+  if (await contentAction.start({ operation: 'delete_work', path: `/api/v1/works/${work.id}`, method: 'DELETE', workId: work.id, expectedUpdatedAt: work.updatedAt }, {expectedUpdatedAt: work.updatedAt})) {
     toast.success("作品已移入回收站");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 async function togglePublish(work: Work) {
+  if (contentAction.blocked) return;
   menuOpen.value = "";
   const operation = work.status === 'published' || work.status === 'pending' ? 'unpublish' : 'publish';
   if (await publicationAction.start(work.id, operation, { expectedUpdatedAt: work.updatedAt })) { toast.success(operation === 'publish' ? '已提交审核' : '已取消发布'); await load(); }
@@ -389,6 +388,7 @@ function money(cents: number) {
 }
 
 function openSeriesDialog() {
+  if (contentAction.blocked || publicationAction.blocked) return;
   seriesTitle.value = "";
   seriesDescription.value = "";
   seriesTags.value = "";
@@ -396,26 +396,24 @@ function openSeriesDialog() {
 }
 
 async function createSeries() {
+  if (contentAction.blocked || publicationAction.blocked) return;
   if (!seriesTitle.value.trim()) {
     toast.info("请填写系列名称");
     return;
   }
-  try {
-    await api.post("/api/v1/series", {
+  if (await contentAction.start({operation:'create_series',path:'/api/v1/series',method:'POST'}, {
       title: seriesTitle.value.trim(),
       description: seriesDescription.value.trim(),
       tags: seriesTags.value.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-    });
+    })) {
     seriesOpen.value = false;
     toast.success("系列已创建");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 async function openSeriesEdit(item: Series) {
-  if (seriesSaving.value) return;
+  if (seriesSaving.value || contentAction.blocked || publicationAction.blocked) return;
   seriesDetailVersion += 1;
   seriesOrderLoading.value = false;
   seriesOrderError.value = "";
@@ -436,11 +434,12 @@ async function loadSeriesDetails(checkOnly = false) {
   const target = editingSeries.value;
   if (!target || seriesOrderLoading.value) return;
   const version = ++seriesDetailVersion;
+  const owner=session.user?.id,generation=session.generation;
   seriesOrderLoading.value = true;
   seriesOrderError.value = "";
   try {
     const result = await api.get<{ series: Series; works: Work[] }>(`/api/v1/series/${target.id}`);
-    if (version !== seriesDetailVersion || editingSeries.value?.id !== target.id) return;
+    if (version !== seriesDetailVersion || editingSeries.value?.id !== target.id || owner!==session.user?.id || generation!==session.generation) return;
     if (result.series.id !== target.id) throw new Error("未能读取当前系列，请重新查询。");
     editingSeries.value = result.series;
     seriesWorks.value = result.works;
@@ -489,7 +488,7 @@ function moveSeriesWork(index: number, offset: number) {
 }
 
 async function saveSeriesEdit() {
-  if (!editingSeries.value || seriesSaving.value || seriesOrderLoading.value || seriesOrderError.value || seriesNeedsCheck.value) return;
+  if (!editingSeries.value || seriesSaving.value || seriesOrderLoading.value || seriesOrderError.value || seriesNeedsCheck.value || contentAction.blocked) return;
   const target = editingSeries.value;
   const input = {
     title: seriesTitle.value.trim(),
@@ -501,7 +500,12 @@ async function saveSeriesEdit() {
   seriesSaving.value = true;
   seriesSaveError.value = "";
   try {
-    await api.patch<Series>(`/api/v1/series/${target.id}`, input);
+    const result = await contentAction.start({operation:'patch_series',path:`/api/v1/series/${target.id}`,method:'PATCH',seriesId:target.id,expectedUpdatedAt:target.updatedAt},input);
+    if (!result) {
+      seriesSaveError.value = contentAction.error;
+      if (!contentAction.needsCheck && contentAction.failedStatus === 409) seriesNeedsCheck.value = true;
+      return;
+    }
     toast.success("系列已更新");
     seriesEditOpen.value = false;
     await load();
@@ -514,18 +518,17 @@ async function saveSeriesEdit() {
 }
 
 async function toggleSeriesPublish(item: Series) {
+  if (contentAction.blocked || publicationAction.blocked) return;
   const next = item.status === "published" ? "draft" : "published";
   if (next === "published" && !window.confirm(`确认发布系列《${item.title}》？发布后可在公共站系列页展示。`)) return;
-  try {
-    await api.patch(`/api/v1/series/${item.id}`, { status: next, expectedUpdatedAt: item.updatedAt });
+  if (await contentAction.start({operation:'patch_series',path:`/api/v1/series/${item.id}`,method:'PATCH',seriesId:item.id,expectedUpdatedAt:item.updatedAt}, { status: next, expectedUpdatedAt: item.updatedAt })) {
     toast.success(next === "published" ? "系列已发布" : "系列已转为草稿");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 function openAssignSeries(work: Work) {
+  if (contentAction.blocked || publicationAction.blocked) return;
   menuOpen.value = "";
   assignWork.value = work;
   assignSeriesID.value = work.seriesId || series.value[0]?.id || "";
@@ -533,37 +536,42 @@ function openAssignSeries(work: Work) {
 }
 
 async function assignSeries() {
-  if (!assignWork.value || !assignSeriesID.value) return;
-  try {
-    await api.patch(`/api/v1/works/${assignWork.value.id}`, { seriesId: assignSeriesID.value, expectedUpdatedAt: assignWork.value.updatedAt });
+  if (!assignWork.value || !assignSeriesID.value || contentAction.blocked) return;
+  const work=assignWork.value;
+  if (await contentAction.start({operation:'patch_work',path:`/api/v1/works/${work.id}`,method:'PATCH',workId:work.id,expectedUpdatedAt:work.updatedAt}, { seriesId: assignSeriesID.value, expectedUpdatedAt: work.updatedAt })) {
     assignOpen.value = false;
     toast.success("作品已加入系列");
     await load();
-  } catch (error) {
-    toast.error(formatApiError(error));
-  }
+  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
 }
 
 function openCoverEditor(work: Work) {
+  if (contentAction.blocked || publicationAction.blocked) return;
   menuOpen.value = "";
   coverWork.value = work;
   coverEditOpen.value = true;
 }
 
 async function saveCover(file: File) {
-  if (!coverWork.value || coverSaving.value) return;
+  if (!coverWork.value || coverSaving.value || contentAction.blocked) return;
   coverSaving.value = true;
+  const work = coverWork.value, owner=session.user?.id,generation=session.generation;
   try {
     const asset = await api.upload<Asset>("/api/v1/media/uploads", file);
-    await api.patch<Work>(`/api/v1/works/${coverWork.value.id}`, { coverUrl: asset.url, expectedUpdatedAt: coverWork.value.updatedAt });
+    if (owner!==session.user?.id || generation!==session.generation || coverWork.value?.id!==work.id) return;
+    if (!await contentAction.start({operation:'patch_work',path:`/api/v1/works/${work.id}`,method:'PATCH',workId:work.id,expectedUpdatedAt:work.updatedAt}, { coverUrl: asset.url, expectedUpdatedAt: work.updatedAt })) {
+      if (!contentAction.needsCheck) toast.error(contentAction.error);
+      return;
+    }
+    if (owner!==session.user?.id || generation!==session.generation || coverWork.value?.id!==work.id) return;
     toast.success("作品封面已更新");
     coverEditOpen.value = false;
     coverWork.value = null;
     await load();
   } catch (error) {
-    toast.error(formatApiError(error));
+    if (owner===session.user?.id && generation===session.generation) toast.error(formatApiError(error));
   } finally {
-    coverSaving.value = false;
+    if (owner===session.user?.id && generation===session.generation) coverSaving.value = false;
   }
 }
 
@@ -573,17 +581,76 @@ function closeCoverEditor() {
   coverWork.value = null;
 }
 
+async function inspectContentOperation() {
+  const original=contentAction.pending;
+  if (!original || !await contentAction.inspect()) return;
+  seriesOpen.value=false; assignOpen.value=false; coverEditOpen.value=false;
+  if (seriesEditOpen.value && original.seriesId===editingSeries.value?.id) await loadSeriesDetails(true);
+  toast.success('原内容操作已核对，正在读取当前资料');
+  await load();
+}
+
+async function finishRetriedContent(receipt: unknown) {
+  if (!receipt) return;
+  contentReentry.value=false;contentRetryFields.value=[];contentRetryError.value='';
+  seriesOpen.value=false;assignOpen.value=false;coverEditOpen.value=false;
+  await load();toast.success('原内容操作已确认，当前资料已重新读取');
+}
+
+async function retryContentOperation() {
+  if (!contentAction.canRetry || !contentAction.hasOriginalBody) return;
+  await finishRetriedContent(await contentAction.retryOriginal());
+}
+
+function reenterContentInput() {
+  if (!contentAction.canRetry) return;
+  contentReentry.value=true;contentRetryError.value='';
+  const original=contentAction.pending;
+  contentRetryFields.value=original?.operation==='create_series' ? ['title','description','tags'] : original?.operation==='patch_work' ? ['seriesId'] : original?.operation==='patch_series' ? ['title','description','tags','workOrder'] : [];
+  if (original?.fields) contentRetryFields.value=[...original.fields];
+  Object.assign(contentRetryForm,{title:seriesTitle.value,description:seriesDescription.value,tags:seriesTags.value,seriesId:'',coverUrl:'',status:'draft',workOrder:seriesOrder.value.join('\n')});
+}
+
+async function retryEnteredContent() {
+  if (!contentAction.canRetry || contentAction.submitting || contentAction.checking) return;
+  const input: Record<string,unknown>={};
+  for (const field of contentRetryFields.value) {
+    if (field==='tags') input.tags=contentRetryForm.tags.split(/[、,，]/).map(value=>value.trim()).filter(Boolean);
+    else if (field==='workOrder') input.workOrder=contentRetryForm.workOrder.split(/\r?\n|[、,，]/).map(value=>value.trim()).filter(Boolean);
+    else if (Object.prototype.hasOwnProperty.call(contentRetryForm,field)) input[field]=contentRetryForm[field as keyof typeof contentRetryForm].trim();
+  }
+  if (contentAction.pending?.operation==='create_series' && !String(input.title||'').trim()) {contentRetryError.value='请填写原系列名称。';return;}
+  contentReentry.value=false;
+  await finishRetriedContent(await contentAction.retryOriginal(input));
+}
+
+function abandonContentRecovery() {
+  if (!contentAction.canAbandon || !window.confirm('只清除本页的恢复标识，服务器已提交的操作不会被取消。确认放弃本地恢复吗？')) return;
+  if (contentAction.abandon()) {contentReentry.value=false;contentRetryFields.value=[];contentRetryError.value='';void load();}
+}
+
 watch([activeType, statusFilter, activeSeries, sortOrder, recycleView], () => {
   page.value = 1;
   void load();
 });
 watch(search, onSearchInput);
 watch(viewMode, (mode) => localStorage.setItem("starpage.studio.worksView", mode));
-onBeforeRouteLeave(() => session.signedIn === false || !printing.busy && !notaryCreating.value && !publicationAction.blocked);
+onBeforeRouteLeave(() => session.signedIn === false || !printing.busy && !notaryCreating.value && !publicationAction.blocked && !contentAction.blocked);
 watch([() => session.user?.id, () => session.generation], () => publicationAction.restore());
+watch([() => session.user?.id, () => session.generation], () => {
+  contentAction.restore(); loadVersion++; seriesDetailVersion++;
+  contentReentry.value=false;contentRetryFields.value=[];contentRetryError.value='';
+  Object.assign(contentRetryForm,{title:'',description:'',tags:'',seriesId:'',coverUrl:'',status:'draft',workOrder:''});
+  works.value=[];series.value=[];total.value=0;loadError.value='';menuOpen.value='';page.value=1;
+  coverWork.value=null;coverEditOpen.value=false;coverSaving.value=false;
+  assignWork.value=null;assignOpen.value=false;assignSeriesID.value='';
+  editingSeries.value=null;seriesEditOpen.value=false;seriesOpen.value=false;seriesSaving.value=false;seriesWorks.value=[];seriesOrder.value=[];seriesTitle.value='';seriesDescription.value='';seriesTags.value='';seriesOrderLoading.value=false;seriesSaveError.value='';
+  if (session.signedIn !== false) void load();
+});
 watch(() => session.user?.id, () => { notaryVersion++; notaryOpen.value=false; notaryWork.value=null; notaryRecord.value=null; notaryVerification.value=null; notaryLoading.value=false; notaryChecking.value=false; notaryCreating.value=false; notaryDownloading.value=false; });
 onMounted(() => {
 	publicationAction.restore();
+	contentAction.restore();
   window.addEventListener("pointerdown", onPointerDown);
   const saved = localStorage.getItem("starpage.studio.worksView");
   if (saved === "list" || saved === "grid") viewMode.value = saved;
@@ -591,6 +658,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
 	publicationAction.reset();
+	contentAction.reset();
   notaryVersion++;
   seriesDetailVersion += 1;
   loadVersion += 1;
@@ -601,6 +669,24 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="works-view">
+    <ContentRecovery :open="contentAction.needsCheck && !contentAction.submitting && !contentReentry" :busy="contentAction.checking" :error="contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" :retry-busy="contentAction.submitting" @inspect="inspectContentOperation" @retry="retryContentOperation" @edit="reenterContentInput" @abandon="abandonContentRecovery" />
+    <AppModal :open="contentReentry" title="重新填写原内容操作" width="600px" @close="contentReentry = false">
+      <p class="muted-label">原输入已在刷新后清除。请重新填写当时提交的资料；原操作目标和版本保持不变。</p>
+      <p v-if="contentRetryError" role="alert">{{ contentRetryError }}</p>
+      <div v-if="contentAction.pending && ['create_series','patch_series','patch_work'].includes(contentAction.pending.operation)">
+        <p class="muted-label">选择原来修改的资料，再填写相同内容。</p>
+        <label v-for="option in contentRetryOptions" :key="option.key"><input v-model="contentRetryFields" type="checkbox" :value="option.key" />{{ option.label }}</label>
+        <label v-if="contentRetryFields.includes('title')" class="field"><span>原名称</span><input v-model="contentRetryForm.title" maxlength="40" /></label>
+        <label v-if="contentRetryFields.includes('description')" class="field"><span>原简介</span><textarea v-model="contentRetryForm.description" rows="3" maxlength="300" /></label>
+        <label v-if="contentRetryFields.includes('tags')" class="field"><span>原标签</span><input v-model="contentRetryForm.tags" placeholder="用逗号分隔" /></label>
+        <label v-if="contentRetryFields.includes('seriesId')" class="field"><span>原所属系列</span><select v-model="contentRetryForm.seriesId"><option value="">不加入系列</option><option v-for="item in series" :key="item.id" :value="item.id">{{ item.title }}</option></select></label>
+        <label v-if="contentRetryFields.includes('coverUrl')" class="field"><span>原封面地址</span><input v-model="contentRetryForm.coverUrl" placeholder="填写原来选用的素材地址" /></label>
+        <label v-if="contentRetryFields.includes('status')" class="field"><span>原发布状态</span><select v-model="contentRetryForm.status"><option value="draft">草稿</option><option value="published">已发布</option></select></label>
+        <label v-if="contentRetryFields.includes('workOrder')" class="field"><span>原作品顺序</span><textarea v-model="contentRetryForm.workOrder" rows="4" placeholder="每行填写一部原作品的编号，按当时的顺序排列" /></label>
+      </div>
+      <p v-else class="muted-label">恢复、复制和删除使用原操作目标，无需补充创作资料。再次提交前请确认这仍是你希望完成的操作。</p>
+      <template #footer><button class="secondary-button" @click="contentReentry = false">返回查询</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting || contentAction.checking" @click="retryEnteredContent">使用原请求重试</button></template>
+    </AppModal>
     <div class="page-heading works-heading">
       <div><p class="eyebrow">创作管理</p><h2>{{ recycleView ? "回收站" : "我的作品" }}</h2><p>{{ recycleView ? "恢复误删的作品，或确认后彻底删除。" : "继续编辑、整理系列，或将准备好的作品发布给读者。" }}</p></div>
       <div class="heading-actions">
@@ -661,7 +747,7 @@ onBeforeUnmount(() => {
             <button v-if="work.type === 'book' || work.type === 'video' || work.type === 'card'" class="cover-action soft" @click.stop="editStory(work)"><AppIcon name="sparkles" :size="15" /> {{ work.type === "video" ? "四步视频" : work.type === "card" ? "卡牌工坊" : "四步" }}</button>
           </div>
           <div v-if="!recycleView" class="work-metrics"><span><AppIcon name="heart" :size="12" /> {{ work.likeCount }}</span><span><AppIcon name="eye" :size="12" /> {{ work.viewCount }}</span></div>
-          <div v-else class="recycle-actions"><button class="cover-action soft" @click.stop="restoreWork(work)"><AppIcon name="refresh" :size="14" /> 恢复</button><button class="cover-action danger" @click.stop="purgeWork(work)"><AppIcon name="trash" :size="14" /> 彻底删除</button></div>
+          <div v-else class="recycle-actions"><button class="cover-action soft" :disabled="contentAction.blocked || publicationAction.blocked" @click.stop="restoreWork(work)"><AppIcon name="refresh" :size="14" /> 恢复</button><button class="cover-action danger" :disabled="contentAction.blocked || publicationAction.blocked" @click.stop="purgeWork(work)"><AppIcon name="trash" :size="14" /> 彻底删除</button></div>
         </div>
         <div class="work-tile-body">
           <div class="work-title-row">
@@ -674,11 +760,11 @@ onBeforeUnmount(() => {
                   <button v-if="work.type !== 'audio'" @click="openCoverEditor(work)"><AppIcon name="image" :size="14" /> 裁剪封面</button>
                   <button v-if="work.type === 'book'" @click="editStory(work)"><AppIcon name="sparkles" :size="14" /> 四步创作</button>
                   <button v-if="work.type === 'book'" @click="openAssignSeries(work)"><AppIcon name="layers" :size="14" /> 加入系列</button>
-                  <button @click="duplicateWork(work)"><AppIcon name="copy" :size="14" /> 创建副本</button>
-                  <button @click="togglePublish(work)"><AppIcon :name="work.status === 'published' ? 'eye-off' : 'upload'" :size="14" /> {{ work.status === "published" || work.status === "pending" ? "取消发布" : "提交发布" }}</button>
+                  <button :disabled="contentAction.blocked || publicationAction.blocked" @click="duplicateWork(work)"><AppIcon name="copy" :size="14" /> 创建副本</button>
+                  <button :disabled="contentAction.blocked || publicationAction.blocked" @click="togglePublish(work)"><AppIcon :name="work.status === 'published' ? 'eye-off' : 'upload'" :size="14" /> {{ work.status === "published" || work.status === "pending" ? "取消发布" : "提交发布" }}</button>
                   <button v-if="work.status === 'published'" @click="openNotary(work)"><AppIcon name="shield" :size="14" /> 数字存证</button>
                   <button v-if="work.type === 'book' && work.status === 'published'" @click="openPrint(work)"><AppIcon name="book" :size="14" /> 制作实体书</button>
-                  <button v-if="!recycleView" class="danger" @click="removeWork(work)"><AppIcon name="trash" :size="14" /> 移入回收站</button>
+                  <button v-if="!recycleView" class="danger" :disabled="contentAction.blocked || publicationAction.blocked" @click="removeWork(work)"><AppIcon name="trash" :size="14" /> 移入回收站</button>
                 </div>
               </Transition>
             </div>

@@ -161,6 +161,7 @@ type Service struct {
 	publications        map[string]*editor.Publication
 	publicationCommands map[string]community.StoredPublicationCommand
 	moderationCommands  map[string]community.StoredModerationCommand
+	contentCommands     map[string]content.StoredCommand
 	videos              map[string]*video.Project
 	videoExports        map[string][]time.Time
 	cardThemes          map[string]*cards.Theme
@@ -300,6 +301,7 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		publications:          map[string]*editor.Publication{},
 		publicationCommands:   map[string]community.StoredPublicationCommand{},
 		moderationCommands:    map[string]community.StoredModerationCommand{},
+		contentCommands:       map[string]content.StoredCommand{},
 		videos:                map[string]*video.Project{},
 		videoExports:          map[string][]time.Time{},
 		cardThemes:            map[string]*cards.Theme{},

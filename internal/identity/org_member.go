@@ -24,6 +24,7 @@ type OrgGuardianInput struct {
 	GuardianPhone    string               `json:"guardianPhone"`
 	GuardianRelation string               `json:"guardianRelation"`
 	ExpectedGuardian *OrgGuardianSnapshot `json:"expectedGuardian,omitempty"`
+	RequestKey       string               `json:"requestKey,omitempty"`
 }
 
 type OrgGuardianSnapshot struct {
