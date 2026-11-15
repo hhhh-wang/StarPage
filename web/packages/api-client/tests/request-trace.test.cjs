@@ -44,6 +44,38 @@ test('登录失败：错误凭据不触发当前会话刷新或退出', async()=
   assert.equal(refreshes,0);assert.equal(signouts,0);
 });
 
+test('管理员重新验证：精确begin/disable POST的401不刷新、重放或退出合法会话', async () => {
+  const randomUUID = require('node:crypto').randomUUID;
+  for (const endpoint of ['/api/admin/v1/auth/mfa/begin', '/api/admin/v1/auth/mfa/disable', '/api/admin/v1/auth/mfa/begin?from=security']) {
+    const token = randomUUID(); let calls = 0, refreshes = 0, signouts = 0;
+    const client = createApiClient({ getToken: () => token, refreshToken: async () => { refreshes++; return token; }, onUnauthorized: () => signouts++, fetcher: async (_url, init) => { calls++; assert.equal(init.headers.get('Authorization'), `Bearer ${token}`); return json(401, { code: 1002, message: '当前密码或动态验证码不正确' }); } });
+    await assert.rejects(client.post(endpoint, { password: randomUUID(), code: '0'.repeat(6) }), error => error.status === 401 && error.code === 1002 && !error.commitUnconfirmed);
+    assert.equal(calls, 1); assert.equal(refreshes, 0); assert.equal(signouts, 0);
+  }
+});
+
+test('管理员重新验证例外范围：GET状态、其他方法和相邻业务路径仍按401刷新策略处理', async () => {
+  const randomUUID = require('node:crypto').randomUUID;
+  for (const [endpoint, method] of [
+    ['/api/admin/v1/auth/mfa/status', 'GET'],
+    ['/api/admin/v1/auth/mfa/begin', 'GET'],
+    ['/api/admin/v1/auth/mfa/disable', 'PATCH'],
+    ['/api/admin/v1/auth/mfa/begin/extra', 'POST'],
+    ['/api/v1/auth/mfa/begin', 'POST'],
+    ['/api/org/v1/auth/mfa/disable', 'POST'],
+    ['/api/admin/v1/jobs', 'POST'],
+  ]) {
+    let token = randomUUID(), calls = 0, refreshes = 0, signouts = 0;
+    const client = createApiClient({ getToken: () => token, refreshToken: async () => { refreshes++; token = randomUUID(); return token; }, onUnauthorized: () => signouts++, fetcher: async () => ++calls === 1 ? json(401, { code: 1002 }) : json(200, { code: 0, data: { current: true } }) });
+    assert.equal((await client.request(endpoint, { method, body: method === 'GET' ? undefined : {} })).current, true);
+    assert.equal(calls, 2); assert.equal(refreshes, 1); assert.equal(signouts, 0);
+  }
+  let refreshes = 0, signouts = 0;
+  const expired = createApiClient({ refreshToken: async () => { refreshes++; return null; }, onUnauthorized: () => signouts++, fetcher: async () => json(401, { code: 1002 }) });
+  await assert.rejects(expired.get('/api/admin/v1/auth/mfa/status'), error => error.status === 401);
+  assert.equal(refreshes, 1); assert.equal(signouts, 1);
+});
+
 test('写请求：认证刷新保留原请求标识和原正文，输入后续编辑不被重放', async () => {
   const payload = { prompt: '原输入', parameters: { style: '原风格' } };
   const requests = [];

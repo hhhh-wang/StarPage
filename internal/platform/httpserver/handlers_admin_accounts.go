@@ -7,6 +7,7 @@ import (
 )
 
 func (s *server) adminRefresh(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
 	input, err := decodeJSON[struct {
 		RefreshToken string `json:"refreshToken"`
 	}](w, r)

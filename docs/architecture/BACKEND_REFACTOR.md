@@ -72,6 +72,20 @@
 
 其他直接领域命令、身份/TOTP、正式视频音轨/产物、发票/归档外部副作用及真实供应商费用/完整尝试历史继续迁移；当前阶段不表示全目标完成。隔离数据库和协议回归不证明生产升级、真实模型/资金/短信/税务联调。
 
+## 管理员动态验证与身份直接命令进展
+
+- `identity.AdminAuthenticationCommands` 承接管理员登录、刷新、退出、本人资料和验证器生命周期。`admin_auth_policy.go` 将当前身份/因子、原绑定、时间及原请求校验放入领域；`totp.go` 使用6位SHA1 TOTP、30秒步长及相邻±1窗口，持久保存已消费窗口。设备因子以账号绑定的AES-GCM加密保存，原输入使用独立派生HMAC摘要，密码、动态码及明文密钥不进入回执或审计。
+- `database/admin_auth_*`、`admin_mfa_*` 在当前关系事务核对账号、登记会话、授权版本和验证要求，直接提交因子、计数、绑定、原回执、会话和审计，并补丁维护兼容字段，不接收整站候选。刷新成对撤销原访问/刷新会话并登记新会话；退出核对当次主体后撤销本会话。读取失败不回退旧缓存，提交未知沿用内部事务回执核对，HTTP不重复提交兼容快照。
+- 绑定有效期10分钟；前4次错误动态码返回401且保存失败次数，第5次返回429并取消绑定。成功冻结本次`consumed`状态、清除临时密钥、替换因子及消费窗口，递增会话版本并撤销全部旧会话。原输入回执先核对请求归属/绑定和HMAC；相同请求返回原结果，跨输入或操作复用拒绝，不能借原凭据再次绑定或签发普通会话。
+- 普通登录保留原`AdminSession`结构；需要绑定时JSON严格只有`mfaSetup`，没有空的后台令牌、账号或权限字段。独立`admin-mfa-enrollment`凭据只接受本次绑定GET/confirm，不能访问后台、刷新或本人资料；状态GET不返回密钥/token，只在有效期内核对本次结果。既有legacy配置码仅用于原账号受限迁移，新账号不继承；生产没有默认配置码，启动要求独立`ADMIN_MFA_ENCRYPTION_KEY`（至少32字节）和持久`RequireAdminMFA`，未绑定旧账号不能沿用旧后台会话。
+- 初始超级管理员密码通过服务端显式`ADMIN_BOOTSTRAP_PASSWORD`初始化，仅首次seed创建时使用，不修改现存数据库账号、不改变MFA门禁。新seed明确为`enrollment`模式及`required=true`、`legacy=false`因子，首次登录直接进入动态绑定，不要求共享迁移码；仅真正旧快照空模式回填标记legacy。此项不作为普通用户登录流程。
+- `000070` 增加`admin_users.two_factor_mode`、`admin_mfa_factors`、`admin_mfa_enrollments`、登录/因子命令不可变回执及强制RLS，初次投影与兼容`adminMfaFactors`/`adminMfaEnrollments`/`adminAuthReceipts`/`adminMfaCommands`核对；额外SQL证据或因子差异拒绝覆盖。因子和消费窗口变更需明确命令上下文，原回执禁止改写/删除；存在验证要求、已加密因子、绑定或回执时拒绝有损降级。账号资料编辑不能以`twoFactor=false`绕过本人关闭流程。
+- Admin本人路由`/security`及登录绑定页只在组件内存保留绑定密钥、token、密码和验证码。Confirm的401/429及未知503先GET原绑定；pending才允许显式输入下一码和新请求标识，canceled结束，GET401才清理失效凭据。共享请求层对精确begin/disable POST的401不自动刷新、重放或退出合法会话，先清空码并显式GET本人状态；状态GET及普通业务保留原刷新策略。退出未确认绑定要求重新登录核对，刷新不自动确认。认证成功/错误响应统一private/no-store，浏览器截图先遮盖密钥并清空密码/码。
+
+文件：`identity/{admin_mfa,admin_auth_policy,totp,mfa_cipher}.go`、`app/admin_authentication.go`及身份/会话入口接线、`database/admin_auth_*`与`admin_mfa_*`、HTTP认证及`handlers_admin_mfa.go`/路由/缓存中间件、迁移`000070`，Admin登录/本人安全/绑定组件与专项回归、OpenAPI及校验、功能清单、代码地图和数据库说明。隔离PostgreSQL、HTTP、迁移/RLS、跨实例、原请求、COMMIT故障和当前构建浏览器已通过，覆盖登录/绑定/轮换/关闭及失败核对；本轮命令结果和安全截图证据见`UI_OPTIMIZATION.md`第四十四组。
+
+补充范围：新seed显式初始密码、无legacy迁移码首次绑定和初次回填专项已通过，证据见`UI_OPTIMIZATION.md`第四十四组；旧内存pending绑定的授权纪元与SQL不匹配时拒绝继续原确认，须重新开始绑定。主加密密钥版本轮换和账号恢复尚未完成；其他领域直接写命令、正式视频音轨/产物、发票/归档外部副作用、真实供应商费用/完整尝试历史仍需继续，隔离验证不证明生产升级或真实账户联调，全后端目标仍在进行。
+
 ## 配置、账本、邀请与审核目录进展
 
 - `ai.ConfigurationRepository` 读取当前供应商/模型、音色/音乐/画风和官方/个人预设。原业务类型移入 `ai/catalog.go`，应用保留兼容别名和现有 JSON 字段；后台读取包括停用配置，用户只读取启用目录及本人/官方预设。供应商查询仅选择业务字段，不序列化私有配置；预设和供应商运行时间保留可追溯原精度。

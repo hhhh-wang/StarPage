@@ -456,6 +456,9 @@ func (s *Service) seedUser(phone, password, nickname, role string, points int64,
 }
 
 func (s *Service) seedAdmin(username, password, displayName, role, dataScope string, createdAt time.Time) {
+	if role == "super_admin" && s.cfg.BootstrapAdminPassword != "" {
+		password = s.cfg.BootstrapAdminPassword
+	}
 	adminUser := &identity.Admin{
 		ID:             idgen.New("adm"),
 		Username:       username,
@@ -463,11 +466,13 @@ func (s *Service) seedAdmin(username, password, displayName, role, dataScope str
 		Role:           role,
 		Status:         identity.StatusActive,
 		TwoFactor:      true,
+		TwoFactorMode:  "enrollment",
 		CreatedAt:      createdAt,
 		Permissions:    identity.AdminPermissions(role),
 		AllowDataScope: dataScope,
 	}
 	s.admins[adminUser.ID] = adminUser
+	s.adminMFAFactors[adminUser.ID] = identity.AdminMFAFactor{AdminID: adminUser.ID, LastCounter: -1, Required: true, UpdatedAt: createdAt}
 	s.adminCredentials[adminUser.ID] = credential{Hash: mustPasswordHash(password)}
 }
 

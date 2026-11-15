@@ -176,12 +176,8 @@ func TestPostgresIdentitySensitiveChangesDoNotReviveOldSessions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var adminSession *AdminSession
-	if err := s.runStateStep(ctx, func() error {
-		var err error
-		adminSession, err = s.AdminLogin(AdminLoginInput{Username: admin.Username, Password: adminPassword})
-		return err
-	}); err != nil {
+	adminSession, err := s.AdminLoginContext(ctx, AdminLoginInput{Username: admin.Username, Password: adminPassword})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := replica.VerifyAdminToken(adminSession.AccessToken); err != nil {

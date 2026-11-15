@@ -280,9 +280,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
     if (token) headers.set("Authorization", `Bearer ${token}`);
     headers.set("Accept", "application/json");
 
-    const writing = ["POST", "PUT", "PATCH", "DELETE"].includes((requestOptions.method || "GET").toUpperCase());
+    const method = (requestOptions.method || "GET").toUpperCase();
+    const writing = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
     const traceID = headers.get("X-Request-ID") || undefined;
-    const sessionEndpoint = /\/auth\/(?:login|register|refresh|logout|sms(?:\/|$)|password(?:\/|$))/.test(path);
+    const adminReauthentication = method === "POST" && /^\/api\/admin\/v1\/auth\/mfa\/(?:begin|disable)$/.test(path.split(/[?#]/, 1)[0] || "");
+    const sessionEndpoint = adminReauthentication || /\/auth\/(?:login|register|refresh|logout|sms(?:\/|$)|password(?:\/|$))/.test(path);
     const assertCurrentSession = () => {
       if (originalSession !== sessionGeneration) throw new ApiError("登录账号已变化，请重新查询当前状态", 0, writing ? 1504 : 1002, traceID);
     };

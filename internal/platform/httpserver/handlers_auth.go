@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5/middleware"
+
 	"github.com/hhhh-wang/starpage/internal/app"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
@@ -242,12 +244,14 @@ func (s *server) submitFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminLogin(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
 	input, err := decodeJSON[app.AdminLoginInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	input.IP = clientIP(r)
+	input.RequestID = middleware.GetReqID(r.Context())
 	session, err := s.service.AdminLoginContext(r.Context(), input)
 	if err != nil {
 		writeError(w, r, err)
@@ -257,7 +261,8 @@ func (s *server) adminLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminMe(w http.ResponseWriter, r *http.Request) {
-	adminUser, err := s.service.AdminProfile(actorFrom(r).AdminID)
+	adminAuthenticationHeaders(w)
+	adminUser, err := s.service.AdminProfileContext(r.Context(), actorFrom(r))
 	if err != nil {
 		writeError(w, r, err)
 		return

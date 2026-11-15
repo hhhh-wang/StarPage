@@ -15,5 +15,6 @@ export function adminLanding(can: (permission: string) => boolean) { return admi
 export function adminRedirect(value: unknown, can: (permission: string) => boolean) {
   if (typeof value !== 'string' || !/^\/(?!\/)/.test(value) || /[\\\u0000-\u001f]/.test(value)) return adminLanding(can);
   const path = value.split(/[?#]/)[0];
+  if (path === '/security') return value;
   return adminNavigation.some(item => path === item.to && can(item.permission)) ? value : adminLanding(can);
 }

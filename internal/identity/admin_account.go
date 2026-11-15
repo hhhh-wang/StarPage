@@ -94,6 +94,9 @@ func PrepareAdminAccount(current Admin, patch AdminAccountPatch) (Admin, error) 
 		next.Status = strings.TrimSpace(*patch.Status)
 	}
 	if patch.TwoFactor != nil {
+		if !*patch.TwoFactor && current.TwoFactor {
+			return current, errors.New("账号编辑不能关闭动态验证，请由本人在账号安全中验证后操作")
+		}
 		next.TwoFactor = *patch.TwoFactor
 	}
 	if patch.Password != nil {

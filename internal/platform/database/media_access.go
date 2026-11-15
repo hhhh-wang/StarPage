@@ -86,6 +86,15 @@ func (s *StateStore) readMediaAccess(ctx context.Context, principal media.Access
 }
 
 func verifyMediaSession(ctx context.Context, tx pgx.Tx, actor identity.Actor, kind string) error {
+	if kind == identity.PrincipalAdmin {
+		admin, _, _, err := readIdentityAdmin(ctx, tx, actor.AdminID)
+		if err != nil {
+			return err
+		}
+		if err := requireAdminMFAComplete(ctx, tx, *admin); err != nil {
+			return err
+		}
+	}
 	if actor.TokenID == "" {
 		return nil
 	}

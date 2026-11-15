@@ -58,6 +58,29 @@ Admin `DashboardView.vue` 按 `d1Ready` / `d7Ready` 和 `durationSamples` 展示
 
 `cms.Repository → database/activity_participation.go` 读取本人报名及公开赛事/本人投稿，视图类型为 `cms/competition.go`；公开榜单只读仍可公开的同作者发布快照与未删除作品，零分保留，私有说明及逐评委点评只返回本人。当前会话与数据在同一事务核对，读取失败延续1507。应用入口在 `commerce_repository.go`、`identity_repository.go`、`cms_repository.go`，HTTP入口为配额、账号隐私、监护及公开活动处理器；关联验证为 `billing/reconciliation_test.go`、`database/account_reads_test.go` 和 `httpserver/account_reads_postgres_test.go`。
 
+## 管理员动态验证与身份直接命令
+
+`identity.AdminAuthenticationCommands` 定义登录、刷新、退出、本人资料、验证状态及绑定/确认/关闭端口。`identity/admin_auth_policy.go` 规范化原请求并校验当前账号、原绑定和设备验证；`totp.go` 实现6位SHA1 TOTP、30秒步长及相邻±1窗口，已消费时间窗口不得再次使用；`mfa_cipher.go` 以账号ID绑定AES-GCM认证加密，并为原输入回执派生独立HMAC密钥。`app/admin_authentication.go` 将应用入口接入领域端口，受限登录的自定义JSON严格只输出 `{mfaSetup}`，普通会话保留原结构。
+
+`database/admin_auth_{commands,receipts,sessions,write}.go` 与 `admin_mfa_{access,commands,reads,receipts,state}.go` 在当前SQL身份事务中维护因子、消费记录、绑定失败次数、原输入回执、会话撤销和审计，并以精确字段补丁维护兼容快照。刷新/退出成对撤销同一登记会话；绑定成功递增会话版本并撤销全部旧登录，原绑定凭据只允许核对本次状态，不能进入后台或刷新。`000070_admin_mfa_commands.sql` 新增强制RLS的因子、绑定和两类不可变回执；初次回填核对已有SQL证据，有损降级拒绝。既有legacy配置码仅使原账号进入受限迁移，新账号不继承该码或他人因子。
+
+生产配置由 `platform/config/config.go` 校验独立的 `ADMIN_MFA_ENCRYPTION_KEY`（至少32字节、不同于三端签名密钥），启动通过 `RequireAdminMFA` 保存强制要求；未绑定账号不能沿用旧后台会话。`ADMIN_2FA_CODE` 只用于显式legacy迁移，生产没有默认码。`httpserver/handlers_admin_mfa.go`、认证处理器及 `router.go` 暴露独立路径，认证响应在鉴权、限流和事务错误之前设置private/no-store；绑定token仅用于下表中的原绑定读取和确认。
+
+初始超级管理员密码由服务端显式`ADMIN_BOOTSTRAP_PASSWORD`配置（`Config.BootstrapAdminPassword`），仅首次seed创建账号时使用，不修改已有数据库账号或改变MFA门禁。新seed明确写入`enrollment`模式及`required=true`、`legacy=false`因子，首次登录直接进入本人动态绑定，不要求已弃用共享码；真正旧快照的空模式回填才按legacy迁移处理。这是服务初始化配置，不属于普通用户流程。
+
+| API | 凭据与用途 | 返回数据 |
+|---|---|---|
+| `/api/admin/v1/auth/login` | 密码与适用验证码，原请求按账号隔离 | 普通会话或严格仅有`mfaSetup` |
+| `/api/admin/v1/auth/refresh`、`/api/admin/v1/auth/logout`、`/api/admin/v1/auth/me` | 普通登记管理员刷新/访问凭据 | 会话、退出结果或当前本人资料 |
+| `/api/admin/v1/auth/mfa/status`、`/api/admin/v1/auth/mfa/begin`、`/api/admin/v1/auth/mfa/disable` | 当前本人访问凭据；写操作重新验证密码及适用动态码 | 状态或受限`mfaSetup` |
+| `/api/admin/v1/auth/mfa/enrollments/{enrollmentID}`、`/api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm` | 独立原绑定凭据，仅限该ID | 无密钥的原绑定状态 |
+
+Admin的 `views/LoginView.vue`、`views/SecurityView.vue` 与 `components/AdminMfaEnrollment.vue` 提供受限首次绑定、本人设备轮换及可选关闭；独立应用路由 `/security` 对所有已登录管理员开放，不借用`admins.write`。`lib/admin-mfa.ts` 使用共享API Client的短期内存实例，密钥/token/密码/验证码不进入持久存储或日志。Confirm的401/429及未知提交先GET原绑定核对，pending后才允许显式输入下一码和新请求标识；canceled结束，GET401才清理失效凭据，刷新不自动确认。状态和当前构建浏览器回归在 `tests/mfa-console{,.browser}.test.cjs`，截图先清空密码/码并遮盖密钥。隔离数据库、HTTP、迁移/RLS及当前构建浏览器已通过，本轮证据见 `UI_OPTIMIZATION.md` 第四十四组；其他领域直接命令仍在迁移，不据此宣布全后端重构或生产升级完成。
+
+新seed显式初始密码、无legacy迁移码首次绑定及初次回填补充专项已通过，证据见`UI_OPTIMIZATION.md`第四十四组；旧内存pending绑定的授权纪元与SQL不匹配时拒绝继续原确认，须重新开始绑定。主加密密钥版本轮换和账号恢复尚未完成，全后端目标继续进行。
+
+共享 `web/packages/api-client/src/index.ts` 仅对精确的管理员MFA begin/disable POST将401视为本人重新验证失败，不自动刷新、重放或退出合法会话；Security清空本次凭据后要求显式只读核对。GET验证状态和普通业务401保留原会话刷新策略，端点/方法范围及无自动写入的回归位于 `api-client/tests/request-trace.test.cjs` 和Admin专项测试。
+
 ## 1. 顶层结构
 
 ```text
@@ -141,7 +164,7 @@ starpage/
 
 后台概览 HTTP 通过 `internal/admin/dashboard.go` 的 `DashboardView` 按财务/任务/审计权限省略字段。用户处置的原因及注销账号状态校验位于 `internal/identity/administration.go`；应用服务仍在 `internal/app/admin.go`、`billing.go` 中实施角色检查、会话撤销、账本及审计。`internal/platform/httpserver/admin_console_test.go` 使用真实路由、隔离内存服务及临时目录验证权限和处置。`admin/tests/console.test.cjs` 覆盖 Vue 状态回归，`tests/browser.test.cjs` 通过 `playwright-core` 驱动本地 Chrome/Edge 加载构建文件和模拟 API，不启动服务器。执行 `pnpm --filter @starpage/admin test:browser` 会先构建；可用 `STARPAGE_BROWSER_EXECUTABLE` 指定浏览器、`STARPAGE_BROWSER_OUTPUT` 保存测试截图。当前数据库持久化方式未改变。
 
-管理员账号页 `admin/src/views/AdminsView.vue` + `views/admins/accounts.css` 提供搜索/角色/状态筛选、分页、权限详情、创建、资料编辑和独立密码重置；未知结果或版本冲突后只查询核对，提交与未保存内容阻止意外离开。资料输入模型和完整校验位于 `internal/identity/admin_account.go`；`app/admin_accounts.go` 在当前操作者权限、超管保留及版本检查后提交独立副本，审计只记录资料前后值及密码是否重置。`identity/token.go` 为管理员签发包含会话版本的访问/刷新令牌；`app/admin.go`、`service.go` 对照当前版本验证。模型、OpenAPI、前端类型与迁移 `000033_admin_session_version.sql` 同步，实际数据仍在应用快照中。相关测试为 `identity/admin_account_test.go`、`app/admin_accounts_test.go`、HTTP 后台测试及前端后台测试。
+管理员账号页 `admin/src/views/AdminsView.vue` + `views/admins/accounts.css` 提供搜索/角色/状态筛选、分页、权限详情、创建、资料编辑和独立密码重置；未知结果或版本冲突后只查询核对，提交与未保存内容阻止意外离开。资料输入模型和完整校验位于 `internal/identity/admin_account.go`；`app/admin_accounts.go` 在当前操作者权限、超管保留及版本检查后提交独立副本，审计只记录资料前后值及密码是否重置。已要求或已绑定的动态验证不能通过资料`twoFactor=false`关闭，需本人重新验证；资料写命令仍经兼容事务协调，当前身份及因子读取以关系仓储为准，因子变更使用上述直接命令。`identity/token.go` 为管理员签发包含会话版本的访问/刷新令牌，`000033`及`000070`分别维护原会话版本和动态验证模式。相关测试为 `identity/admin_account_test.go`、`app/admin_accounts_test.go`、HTTP后台及MFA专项测试。
 
 作品与审核入口为 `admin/src/views/WorksView.vue`、`ReviewsView.vue`，共享私有样式 `views/content/operations.css` 与 `components/ContentPreview.vue` 的结构化页面预览。后台新增 `/api/admin/v1/publications/{publicationID}`，按 `works.preview` 读取准确快照；作品详情在 `works.read` 下返回资料，额外内容按预览权限裁剪。举报读写分别使用 `reports.read` / `reports.write`，不再借用发布审核写权限。
 
@@ -321,6 +344,7 @@ orgadmin  <- education / billing / content
 | 分组 | 表 |
 |---|---|
 | 身份 | `users`, `identities`, `sessions`, `roles`, `user_roles`, `organizations`, `org_members` |
+| 管理员认证 | `admin_users`, `sessions`, `admin_mfa_factors`, `admin_mfa_enrollments`, `admin_authentication_receipts`, `admin_mfa_command_receipts` |
 | 内容 | `works`, `books`, `book_pages`, `book_characters`, `series`, `series_items` |
 | 编辑器 | `editor_documents`, `editor_revisions`, `page_audio`, `canvas_snapshots` |
 | 视频 | `video_projects`, `video_shots`, `video_exports` |
@@ -342,6 +366,7 @@ orgadmin  <- education / billing / content
 | 路由 | 页面 | 所属 API |
 |---|---|---|
 | `/admin/login` | 管理员登录/2FA | `/api/admin/v1/auth/*` |
+| `/admin/security` | 本人账号安全（独立Admin应用内为`/security`） | `/api/admin/v1/auth/mfa/*` |
 | `/admin/dashboard` | 运营仪表盘 | `/api/admin/v1/dashboard` |
 | `/admin/users` | 用户与会员 | `/api/admin/v1/users/*` |
 | `/admin/works` | 作品与审核 | `/api/admin/v1/works/*` |

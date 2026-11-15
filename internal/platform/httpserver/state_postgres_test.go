@@ -67,13 +67,15 @@ func postgresHTTPService(t *testing.T) (*cmsHTTPFixture, config.Config, *pgx.Con
 	if _, err := connection.Exec(ctx, "SET search_path TO "+quoted+",public"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{Environment: "test", DatabaseURL: url, DatabaseSchema: schema, UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: postgresHTTPSecret(t), AdminSessionSecret: postgresHTTPSecret(t), OrgSessionSecret: postgresHTTPSecret(t)}
+	cfg := config.Config{Environment: "test", DatabaseURL: url, DatabaseSchema: schema, UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: postgresHTTPSecret(t), AdminSessionSecret: postgresHTTPSecret(t), OrgSessionSecret: postgresHTTPSecret(t), AdminMFAEncryptionKey: postgresHTTPSecret(t), AdminTwoFactorCode: postgresHTTPSecret(t)[:6]}
 	service, err := app.Open(ctx, cfg, commitTestLogger())
 	if err != nil {
 		t.Fatal("isolated HTTP service failed to open", err)
 	}
 	t.Cleanup(service.Close)
-	return &cmsHTTPFixture{service: service, handler: NewRouterWithService(cfg, commitTestLogger(), service)}, cfg, connection
+	fixture := &cmsHTTPFixture{service: service, handler: NewRouterWithService(cfg, commitTestLogger(), service)}
+	preparePostgresHTTPAdminMFAFixture(t, fixture, cfg, connection)
+	return fixture, cfg, connection
 }
 
 func TestPostgresHTTPDocumentSaveConflictRollbackAndReplicaRecovery(t *testing.T) {

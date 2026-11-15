@@ -23,19 +23,15 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type AdminLoginInput struct {
-	Username      string `json:"username"`
-	Password      string `json:"password"`
-	TwoFactorCode string `json:"twoFactorCode"`
-	IP            string `json:"ip"`
-}
+type AdminLoginInput = identity.AdminAuthenticationInput
 
 type AdminSession struct {
-	AccessToken  string         `json:"accessToken"`
-	RefreshToken string         `json:"refreshToken"`
-	ExpiresAt    time.Time      `json:"expiresAt"`
-	Admin        identity.Admin `json:"admin"`
-	Permissions  []string       `json:"permissions"`
+	AccessToken  string                  `json:"accessToken"`
+	RefreshToken string                  `json:"refreshToken"`
+	ExpiresAt    time.Time               `json:"expiresAt"`
+	Admin        identity.Admin          `json:"admin"`
+	Permissions  []string                `json:"permissions"`
+	MFASetup     *identity.AdminMFASetup `json:"mfaSetup,omitempty"`
 }
 
 type OrgLoginInput struct {
@@ -218,81 +214,7 @@ func (s *Service) AdminLogin(input AdminLoginInput) (*AdminSession, error) {
 }
 
 func (s *Service) AdminLoginContext(ctx context.Context, input AdminLoginInput) (*AdminSession, error) {
-	username := strings.ToLower(strings.TrimSpace(input.Username))
-	var principal *identity.LoginPrincipal
-	if repository := s.identityRepository(); repository != nil {
-		var err error
-		principal, err = repository.FindLogin(ctx, identity.PrincipalAdmin, username, "")
-		if err != nil {
-			return nil, identityRepositoryError(err)
-		}
-		if principal == nil || principal.Admin == nil {
-			s.mu.Lock()
-			s.recordAdminFailureLocked(username, time.Now().UTC())
-			s.mu.Unlock()
-			return nil, apperr.Unauthorized("账号、密码或动态验证码不正确")
-		}
-		if principal.Admin.Status != identity.StatusActive {
-			return nil, apperr.Forbidden("管理员账号已停用")
-		}
-	}
-	now := time.Now().UTC()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	failure := s.loginFailures["admin:"+username]
-	if failure.LockedAt.After(now) {
-		return nil, apperr.Forbidden("登录失败次数过多，请 15 分钟后再试")
-	}
-	var adminUser *identity.Admin
-	for _, candidate := range s.admins {
-		if principal != nil && candidate.ID != principal.Admin.ID {
-			continue
-		}
-		if strings.EqualFold(candidate.Username, username) {
-			adminUser = candidate
-			break
-		}
-	}
-	if adminUser == nil {
-		s.recordAdminFailureLocked(username, now)
-		return nil, apperr.Unauthorized("账号、密码或动态验证码不正确")
-	}
-	if principal != nil && (s.adminCredentials[adminUser.ID].Hash != principal.PasswordHash || adminUser.SessionVersion != principal.Admin.SessionVersion || adminUser.Role != principal.Admin.Role || adminUser.TwoFactor != principal.Admin.TwoFactor) {
-		return nil, apperr.New(503, 1506, "管理员状态已改变，请重新读取后登录")
-	}
-	credential, ok := s.adminCredentials[adminUser.ID]
-	if !ok || !identity.VerifyPassword(credential.Hash, input.Password) {
-		s.recordAdminFailureLocked(username, now)
-		return nil, apperr.Unauthorized("账号、密码或动态验证码不正确")
-	}
-	if adminUser.TwoFactor && strings.TrimSpace(input.TwoFactorCode) != s.cfg.AdminTwoFactorCode {
-		s.recordAdminFailureLocked(username, now)
-		return nil, apperr.Unauthorized("动态验证码不正确")
-	}
-	if adminUser.Status != identity.StatusActive {
-		return nil, apperr.Forbidden("管理员账号已停用")
-	}
-	delete(s.loginFailures, "admin:"+username)
-	tokens, err := s.issuePrincipalSessionLocked(identity.PrincipalAdmin, adminUser.ID, adminUser.Role, "", adminUser.SessionVersion, sessionMeta{IP: input.IP})
-	if err != nil {
-		return nil, apperr.Internal("签发管理员会话失败")
-	}
-	adminUser.LastLoginAt = &now
-	adminUser.LastLoginIP = input.IP
-	s.auditLocked(identity.Actor{
-		AdminID:     adminUser.ID,
-		Role:        adminUser.Role,
-		DisplayName: adminUser.DisplayName,
-	}, "admin.login", "admin", adminUser.ID, "管理员登录")
-	resultAdmin := copyValue(*adminUser)
-	resultAdmin.Permissions = identity.AdminPermissions(adminUser.Role)
-	return &AdminSession{
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		ExpiresAt:    tokens.ExpiresAt,
-		Admin:        resultAdmin,
-		Permissions:  identity.AdminPermissions(adminUser.Role),
-	}, nil
+	return s.authenticateAdminContext(ctx, input)
 }
 
 // RefreshAdminSession rotates an admin refresh token. Revoked JTIs are recorded
@@ -305,6 +227,19 @@ func (s *Service) RefreshAdminSessionContext(ctx context.Context, refreshToken s
 	claims, err := s.adminTokens.Parse(strings.TrimSpace(refreshToken))
 	if err != nil || claims.Type != "admin-refresh" {
 		return nil, apperr.Unauthorized("管理员刷新令牌无效")
+	}
+	if repository := s.adminAuthenticationCommands(); repository != nil {
+		runtime, err := s.adminAuthenticationRuntime()
+		if err != nil {
+			return nil, err
+		}
+		result, err := runDomainCommand(s, ctx, "管理员会话刷新暂时未完成，请重新登录核对", func() (*identity.AdminAuthenticationResult, error) {
+			return repository.RefreshAdminAuthentication(ctx, claims, runtime)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return s.adminAuthenticationSession(ctx, result, runtime)
 	}
 	if repository := s.identityRepository(); repository != nil {
 		if _, err := repository.Authorize(ctx, claims); err != nil {
@@ -325,6 +260,9 @@ func (s *Service) RefreshAdminSessionContext(ctx context.Context, refreshToken s
 	}
 	if claims.SessionVersion != adminUser.SessionVersion {
 		return nil, apperr.Unauthorized("管理员会话已失效，请重新登录")
+	}
+	if s.adminMFAEnrollmentRequiredLocked(*adminUser) {
+		return nil, apperr.Unauthorized("请先登录并完成管理员动态验证绑定")
 	}
 	s.revokedTokens[claims.JTI] = time.Unix(claims.ExpiresAt, 0).UTC()
 	meta := sessionMeta{}

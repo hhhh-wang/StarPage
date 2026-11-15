@@ -1192,18 +1192,71 @@ paths:
       tags: [Admin]
       operationId: adminLogin
       security: []
-      description: 使用独立管理员凭据及登记会话；数据库模式通过精确登录别名读取账号，现有配置式二次验证码保持原契约。
+      description: 使用独立管理员凭据。已绑定账号验证6位SHA1 TOTP（30秒、相邻±1窗口）并原子消费时间窗口；连续登录失败按账号锁定。可携带requestKey，以账号和原输入HMAC回执复用原登录结果，异输入复用返回409；省略时服务端生成标识。需要首次绑定或迁移时，data严格只含mfaSetup，不返回accessToken/refreshToken/admin/permissions，绑定凭据不开放后台或刷新权限。既有legacy配置码仅用于已有账号进入受限迁移，不能签发普通后台会话；生产不提供默认配置码。响应private,no-store；503/code1504或网络中断不自动重发，先核对原请求或重新登录当前验证方式。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminLoginInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/AdminLoginResult" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "409": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
   /api/admin/v1/auth/refresh:
     post:
       tags: [Admin]
       operationId: adminRefresh
       security: []
-      description: 管理员登记会话轮换；提交后旧访问和刷新令牌同时失效。账号停用、凭据、角色或授权版本改变后不能刷新，未登记的历史管理员令牌须重新登录。
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
-  /api/admin/v1/auth/me: { get: { tags: [Admin], operationId: getAdminMe, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+      description: 当前登记管理员会话在直接身份事务中轮换；原访问/刷新凭据成对撤销、新会话及审计一起提交。当前账号、授权版本、有效登记会话和动态验证要求在事务内重验，停用、版本变化或未完成绑定的账号不能刷新。仅接受admin-refresh凭据，AdminMFAEnrollmentBearerAuth不能刷新；响应private,no-store，提交未知时先重新登录核对，不自动重放刷新请求。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [refreshToken], properties: { refreshToken: { type: string, writeOnly: true } } } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminSession" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/me:
+    get:
+      tags: [Admin]
+      operationId: getAdminMe
+      security: [{ AdminBearerAuth: [] }]
+      description: 只返回当前管理员资料。请求上下文和本次身份进入同一只读事务，重新检查当前账号、登记会话、授权版本和动态验证要求，不回退旧缓存；绑定凭据不能访问。响应private,no-store，不含密码、动态码、密钥或绑定token。
+      responses: { "200": { $ref: "#/components/responses/AdminProfile" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/logout:
+    post:
+      tags: [Admin]
+      operationId: adminLogout
+      security: [{ AdminBearerAuth: [] }]
+      description: 在直接身份事务中核对当前管理员和登记会话，成对撤销本会话的访问/刷新凭据，并提交退出审计；重复已撤销会话不新增审计。响应private,no-store；提交未知时本地可退出，后续重新登录核对，不能用绑定凭据调用。
+      responses: { "200": { $ref: "#/components/responses/AdminSignedOut" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/mfa/status:
+    get:
+      tags: [Admin]
+      operationId: getAdminMFAStatus
+      security: [{ AdminBearerAuth: [] }]
+      description: 当前登录管理员可查看本人验证器状态，不需要管理员账号管理权限。当前账号、登记会话和授权版本在同一只读事务核对，返回enabled/required/needsMigration及最近绑定状态；不返回密钥、绑定token或内部摘要。required为true时不能自行关闭。响应private,no-store，读取失败不回退旧状态。
+      responses: { "200": { $ref: "#/components/responses/AdminMFAStatus" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/mfa/begin:
+    post:
+      tags: [Admin]
+      operationId: beginAdminMFA
+      security: [{ AdminBearerAuth: [] }]
+      description: 本人绑定或轮换验证器，必须核对当前密码；已有因子时还需验证并消费当前设备的动态码。新绑定、旧pending取消、失败计数、审计与原输入HMAC回执在直接身份事务中提交。绑定有效期10分钟，完成前当前设备保持有效；成功响应data严格只有mfaSetup，密钥和绑定token仅在login/begin返回，客户端仅在当前页面内存保留。POST401不自动刷新、重放或清理合法会话，清空本次验证码后显式GET本人状态，再由用户重填；状态GET保留正常会话刷新策略。503/code1504后只读取当前验证状态；若不能取回页面内凭据，须核对后重新登录或显式重新开始，不自动提交。响应private,no-store。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminMFABeginInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminMFASetup" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "409": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/mfa/enrollments/{enrollmentID}:
+    parameters: [{ $ref: "#/components/parameters/AdminMFAEnrollmentID" }]
+    get:
+      tags: [Admin]
+      operationId: getAdminMFAEnrollment
+      security: [{ AdminMFAEnrollmentBearerAuth: [] }]
+      description: 仅原绑定凭据可只读核对此绑定的pending/consumed/canceled/expired状态。账号和原凭据/ID必须一致且未过期；consumed可在凭据有效期内核对本次成功结果，不授予当前后台权限或返回当前账号。仅返回状态，不能取回secret/token或内部HMAC摘要。Confirm的401/429或503后先GET核对；pending才允许显式输入下一次动态码和新requestKey重试，canceled结束流程，GET401表示凭据失效。响应private,no-store，查询不自动重发Confirm。
+      responses: { "200": { $ref: "#/components/responses/AdminMFAStatus" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "404": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm:
+    parameters: [{ $ref: "#/components/parameters/AdminMFAEnrollmentID" }]
+    post:
+      tags: [Admin]
+      operationId: confirmAdminMFA
+      security: [{ AdminMFAEnrollmentBearerAuth: [] }]
+      description: 只接受与路径绑定ID对应的受限凭据和新设备6位动态码。每次失败的计数及原输入HMAC回执也提交；前4次错误返回401且仍为pending，第5次返回429并变为canceled。成功原子启用/轮换账号因子、消费时间窗口、置consumed、清除临时密钥、递增授权会话版本并撤销全部旧访问/刷新会话，审计及兼容补丁一起提交。同一原输入重放返回原状态，不再次消费；异输入/绑定复用requestKey返回409。成功不签发普通会话，需等待下一动态码重新登录。401/429或提交未知后只GET原绑定核对，不自动重发；仅enabled=true且enrollmentStatus=consumed证明本次确认成功。响应private,no-store。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminMFAConfirmInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminMFAStatus" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "409": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
+  /api/admin/v1/auth/mfa/disable:
+    post:
+      tags: [Admin]
+      operationId: disableAdminMFA
+      security: [{ AdminBearerAuth: [] }]
+      description: 本人关闭可选因子，必须核对当前密码、当前动态码和1–200字原因；required或生产强制验证时返回403，不能通过账号资料twoFactor=false绕过。关闭因子、取消pending、递增会话版本、成对撤销全部旧会话、审计和原输入HMAC回执在直接身份事务中提交。成功只返回状态，需要重新登录；POST401不自动刷新、重放或清理合法会话，清空本次验证码后显式GET本人状态，再由用户重填；状态GET保留正常会话刷新策略。429按当前身份失败反馈，503/code1504后先查询本人验证状态或重新登录核对，不自动重复关闭。响应private,no-store。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminMFADisableInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/AdminMFAStatus" }, "400": { $ref: "#/components/responses/AdminAuthenticationError" }, "401": { $ref: "#/components/responses/AdminAuthenticationError" }, "403": { $ref: "#/components/responses/AdminAuthenticationError" }, "409": { $ref: "#/components/responses/AdminAuthenticationError" }, "429": { $ref: "#/components/responses/AdminAuthenticationError" }, "503": { $ref: "#/components/responses/AdminAuthenticationError" } }
   /api/admin/v1/dashboard:
     get:
       tags: [Admin]
@@ -1313,7 +1366,7 @@ paths:
       tags: [Admin]
       operationId: adminCreateAccount
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效账号的 admins.write。只有超级管理员可创建超级管理员。用户名忽略大小写且唯一；原因去除首尾空白后为 1–200 字符。写入审计，密码不会返回；503/code 1504 时先按用户名查询和核对审计，不自动重放。twoFactor 使用当前服务端配置验证码，并非 TOTP。
+      description: 需要当前有效账号的 admins.write。只有超级管理员可创建超级管理员。用户名忽略大小写且唯一；原因去除首尾空白后为1–200字符。写入审计，密码不会返回；503/code1504时先按用户名查询和核对审计，不自动重放。twoFactor=true要求本人首次登录完成动态验证器绑定；生产始终要求绑定，新账号不继承legacy配置码或他人密钥。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountInput" } } } }
       responses:
         "201":
@@ -1329,7 +1382,7 @@ paths:
       tags: [Admin]
       operationId: adminUpdateAccount
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效账号的 admins.write。只有超级管理员能修改超级管理员的任意字段；不能修改自身角色/状态，始终保留一个启用超管。所有字段校验通过后一次性更新；可携带 expectedUpdatedAt 拒绝过期修改。角色、状态、验证码设置变化及密码重置均递增 sessionVersion，使旧访问/刷新令牌失效。原因及前后资料写审计，密码仅记录是否重置。503/code 1504 或 409 后先查询核对，密码结果需结合审计或重新登录，不自动重放。
+      description: 需要当前有效账号的 admins.write。只有超级管理员能修改超级管理员的任意字段；不能修改自身角色/状态，始终保留一个启用超管。所有字段校验通过后一次性更新；可携带expectedUpdatedAt拒绝过期修改。角色、状态、验证要求变化及密码重置均递增sessionVersion，使旧访问/刷新令牌失效。已要求或已绑定的动态验证不能通过twoFactor=false关闭，必须由本人在账号安全中重新验证；生产不能关闭。原因及前后资料写审计，密码仅记录是否重置。503/code1504或409后先查询核对，密码结果需结合审计或重新登录，不自动重放。
       parameters: [{ name: adminID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountPatch" } } } }
       responses:
@@ -2588,8 +2641,10 @@ components:
   securitySchemes:
     BearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
     AdminBearerAuth: { type: http, scheme: bearer, bearerFormat: JWT, description: 平台管理员独立令牌 }
+    AdminMFAEnrollmentBearerAuth: { type: http, scheme: bearer, bearerFormat: JWT, description: 类型admin-mfa-enrollment的短期绑定凭据，只能访问本次绑定GET/confirm；无管理员角色或机构范围，不能访问后台、刷新、退出或本人资料，禁止写入URL、存储或日志 }
     OrgBearerAuth: { type: http, scheme: bearer, bearerFormat: JWT, description: 机构独立令牌，organization_id 只从令牌读取 }
   parameters:
+    AdminMFAEnrollmentID: { name: enrollmentID, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 200 }, description: 必须与受限绑定凭据中的原ID一致 }
     WorkID: { name: workID, in: path, required: true, schema: { type: string } }
     PageID: { name: pageID, in: path, required: true, schema: { type: string } }
     CharacterID: { name: characterID, in: path, required: true, schema: { type: string } }
@@ -2614,6 +2669,34 @@ components:
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
   responses:
+    AdminLoginResult:
+      description: 普通管理员会话，或严格仅含mfaSetup的受限绑定结果
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminLoginResult" } } }] } } }
+    AdminSession:
+      description: 当前登记的普通管理员访问及刷新会话
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminSession" } } }] } } }
+    AdminProfile:
+      description: 当前管理员公开资料，不含验证密钥或内部凭据
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminAccount" } } }] } } }
+    AdminSignedOut:
+      description: 当前管理员会话已退出
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: object, additionalProperties: false, required: [signedOut], properties: { signedOut: { const: true } } } } }] } } }
+    AdminMFASetup:
+      description: 当前页面内使用的受限绑定资料，仅login/begin返回
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminMFASetupResponse" } } }] } } }
+    AdminMFAStatus:
+      description: 本人当前状态或原绑定只读结果，不含密钥、token、摘要或普通会话
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminMFAStatus" } } }] } } }
+    AdminAuthenticationError:
+      description: 管理员认证业务错误；401/code1002包括动态码错误或凭据失效，429/code1006为频控/失败次数限制，409/code1005为原请求复用冲突，503/code1504为提交未确认。Confirm错误需GET原绑定核对，不能按401直接断言绑定凭据失效或重发。
+      headers: { Cache-Control: { schema: { type: string, const: "private, no-store" } }, Pragma: { schema: { type: string, const: "no-cache" } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
     PublishResult:
       description: 已冻结的待审快照、审核记录及可选自动审核任务
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/PublishResult" } } }] } } }
@@ -4107,7 +4190,86 @@ components:
     AdminLoginInput:
       type: object
       required: [username, password]
-      properties: { username: { type: string }, password: { type: string }, twoFactorCode: { type: string, description: 账号启用验证码时必填，使用当前平台配置的 6 位验证码 } }
+      properties:
+        username: { type: string, minLength: 1, maxLength: 32, pattern: "^[A-Za-z0-9_-]+$", description: 忽略大小写且去除首尾空白 }
+        password: { type: string, maxLength: 1024, writeOnly: true }
+        twoFactorCode: { anyOf: [{ const: "" }, { $ref: "#/components/schemas/AdminMFACode" }], description: 已绑定账号必须使用当前动态码；未绑定新账号可省略。已有legacy账号须使用显式配置码进入受限迁移，配置码不能获得普通后台权限 }
+        requestKey: { $ref: "#/components/schemas/AdminMFARequestKey" }
+    AdminSession:
+      type: object
+      additionalProperties: false
+      required: [accessToken, refreshToken, expiresAt, admin, permissions]
+      properties:
+        accessToken: { type: string, readOnly: true }
+        refreshToken: { type: string, readOnly: true }
+        expiresAt: { type: string, format: date-time }
+        admin: { $ref: "#/components/schemas/AdminAccount" }
+        permissions: { type: array, items: { type: string } }
+    AdminLoginResult:
+      oneOf: [{ $ref: "#/components/schemas/AdminSession" }, { $ref: "#/components/schemas/AdminMFASetupResponse" }]
+    AdminMFASetupResponse:
+      type: object
+      additionalProperties: false
+      required: [mfaSetup]
+      properties: { mfaSetup: { $ref: "#/components/schemas/AdminMFASetup" } }
+    AdminMFASetup:
+      type: object
+      additionalProperties: false
+      required: [enrollmentId, token, secret, account, issuer, expiresAt]
+      x-totp: { algorithm: SHA1, digits: 6, periodSeconds: 30, windowSteps: 1, enrollmentTtlSeconds: 600, maxFailedAttempts: 5 }
+      properties:
+        enrollmentId: { type: string, readOnly: true }
+        token: { type: string, readOnly: true, description: 仅当前绑定GET/confirm可用，10分钟到期，不是普通管理员令牌；仅保存在组件内存 }
+        secret: { type: string, minLength: 32, maxLength: 128, pattern: "^[A-Z2-7]+$", readOnly: true, description: 大写无填充Base32密钥，仅本次login/begin返回；禁止存储、URL、日志或测试快照 }
+        account: { type: string, readOnly: true }
+        issuer: { type: string, const: 星页, readOnly: true }
+        expiresAt: { type: string, format: date-time, readOnly: true }
+    AdminMFAStatus:
+      type: object
+      additionalProperties: false
+      required: [enabled, required, needsMigration]
+      properties:
+        enabled: { type: boolean, description: 本人状态为当前因子是否已绑定；原绑定查询只表示本次绑定是否已consumed }
+        required: { type: boolean, description: 该查询适用的验证要求；为true时不能自行关闭 }
+        needsMigration: { type: boolean, description: 当前账号要求验证但尚无动态因子；原绑定查询不返回当前账号详情 }
+        enrolledAt: { type: string, format: date-time }
+        enrollmentId: { type: string }
+        enrollmentStatus: { type: string, enum: [pending, consumed, canceled, expired] }
+        expiresAt: { type: string, format: date-time }
+    AdminMFARequestKey:
+      type: string
+      minLength: 0
+      maxLength: 100
+      pattern: "^[A-Za-z0-9_.:-]*$"
+      description: 可选原请求标识，按账号/当前主体隔离并绑定原输入HMAC；省略或空白由服务端生成。同原输入复用原结果，异输入、绑定或操作复用返回409；显式再次验证码尝试使用新的标识，不自动重发未知提交。
+    AdminMFACode:
+      type: string
+      minLength: 6
+      maxLength: 6
+      pattern: "^[0-9]{6}$"
+      writeOnly: true
+      description: 6位SHA1 TOTP，30秒步长、相邻±1窗口；已消费时间窗口不能重用，等待下一次动态码。
+    AdminMFABeginInput:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, minLength: 1, maxLength: 1024, writeOnly: true }
+        code: { anyOf: [{ const: "" }, { $ref: "#/components/schemas/AdminMFACode" }], description: 已有因子时必填当前设备动态码 }
+        requestKey: { $ref: "#/components/schemas/AdminMFARequestKey" }
+    AdminMFAConfirmInput:
+      type: object
+      required: [code]
+      properties:
+        code: { $ref: "#/components/schemas/AdminMFACode" }
+        requestKey: { $ref: "#/components/schemas/AdminMFARequestKey" }
+    AdminMFADisableInput:
+      type: object
+      required: [password, code, reason]
+      properties:
+        password: { type: string, minLength: 1, maxLength: 1024, writeOnly: true }
+        code: { $ref: "#/components/schemas/AdminMFACode" }
+        reason: { type: string, minLength: 1, maxLength: 200, description: 去除首尾空白后按字符数校验 }
+        requestKey: { $ref: "#/components/schemas/AdminMFARequestKey" }
     AdminAccount:
       type: object
       required: [id, username, displayName, role, status, twoFactor, createdAt, updatedAt, permissions, dataScope]
@@ -4118,6 +4280,7 @@ components:
         role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }
         status: { type: string, enum: [active, disabled] }
         twoFactor: { type: boolean }
+        twoFactorMode: { type: string, enum: ["off", enrollment, totp], description: 当前验证模式；enrollment只能受限绑定，totp表示已绑定动态因子，旧空模式字段可能省略 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time, description: 旧快照没有修改时间时为 0001-01-01T00:00:00Z；原样传回 expectedUpdatedAt，不截断精度 }
         lastLoginAt: { type: string, format: date-time }

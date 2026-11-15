@@ -49,6 +49,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
 	router.Use(middleware.Recoverer)
+	router.Use(adminAuthenticationNoStore)
 	router.Use(s.globalAPIRateLimit)
 	router.Use(s.requestLogger)
 	router.Use(securityHeaders)
@@ -322,6 +323,8 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		r.Get("/healthz", healthHandler(cfg, "admin-api"))
 		r.With(s.rateLimited(12, time.Minute, "admin-auth")).Post("/auth/login", s.adminLogin)
 		r.With(s.rateLimited(30, time.Minute, "admin-refresh")).Post("/auth/refresh", s.adminRefresh)
+		r.With(s.rateLimited(30, time.Minute, "admin-mfa-enrollment")).Get("/auth/mfa/enrollments/{enrollmentID}", s.adminMFAEnrollment)
+		r.With(s.rateLimited(20, time.Minute, "admin-mfa-confirm")).Post("/auth/mfa/enrollments/{enrollmentID}/confirm", s.adminMFAConfirm)
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin(""))
 			r.Get("/media/assets/{assetID}/content", s.assetContent)
@@ -331,7 +334,10 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Get("/media/artworks/{filename}", s.artwork)
 			r.Head("/media/artworks/{filename}", s.artwork)
 			r.Get("/auth/me", s.adminMe)
-			r.Post("/auth/logout", s.logout)
+			r.Post("/auth/logout", s.adminLogout)
+			r.Get("/auth/mfa/status", s.adminMFAStatus)
+			r.With(s.rateLimitedActor(10, time.Minute, "admin-mfa-begin")).Post("/auth/mfa/begin", s.adminMFABegin)
+			r.With(s.rateLimitedActor(10, time.Minute, "admin-mfa-disable")).Post("/auth/mfa/disable", s.adminMFADisable)
 		})
 
 		r.Group(func(r chi.Router) {

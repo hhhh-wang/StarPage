@@ -38,17 +38,11 @@ func newCMSHTTPFixture(t *testing.T) *cmsHTTPFixture {
 		}
 		return hex.EncodeToString(value)
 	}
-	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret()}
+	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret(), AdminMFAEncryptionKey: secret(), BootstrapAdminPassword: secret(), AdminTwoFactorCode: adminMFAHTTPFixtureCode(t)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := app.New(cfg, logger)
 	t.Cleanup(service.Close)
-	fixture := &cmsHTTPFixture{service: service, handler: NewRouterWithService(cfg, logger, service), tokens: map[string]string{}, root: identity.Actor{Role: "super_admin"}}
-	for _, row := range service.AdminAccounts() {
-		if row.Admin.Role == "super_admin" {
-			fixture.root.AdminID = row.Admin.ID
-			break
-		}
-	}
+	fixture := &cmsHTTPFixture{service: service, handler: NewRouterWithService(cfg, logger, service), tokens: map[string]string{}, root: bindHTTPFixtureAdmin(t, service, cfg)}
 	for _, role := range []string{"operator", "reviewer", "auditor", "super_admin"} {
 		password := secret()
 		_, err := service.CreateAdminAccount(fixture.root, app.AdminAccountInput{Username: "cms-http-" + role, DisplayName: "测试管理员", Role: role, Password: password, Reason: "创建隔离 CMS 测试账号"})

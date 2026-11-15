@@ -25,18 +25,12 @@ func TestOrgEntryHTTPIndependentTokensScopeExportAndLogout(t *testing.T) {
 		}
 		return hex.EncodeToString(value)
 	}
-	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret()}
+	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret(), AdminMFAEncryptionKey: secret(), BootstrapAdminPassword: secret(), AdminTwoFactorCode: adminMFAHTTPFixtureCode(t)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := app.New(cfg, logger)
 	t.Cleanup(service.Close)
 	handler := NewRouterWithService(cfg, logger, service)
-	super := identity.Actor{Role: "super_admin"}
-	for _, account := range service.AdminAccounts() {
-		if account.Admin.Role == "super_admin" {
-			super.AdminID = account.Admin.ID
-			break
-		}
-	}
+	super := bindHTTPFixtureAdmin(t, service, cfg)
 	createOrganization := func(code string) (*identity.Organization, *app.OrgSession) {
 		t.Helper()
 		password := secret()

@@ -249,4 +249,68 @@ assert schemas["ContentModerationCommandResult"]["additionalProperties"] is Fals
 assert {"requestKey", "operation", "targetIds", "updatedAt"} == set(schemas["ContentModerationCommandResult"]["required"])
 assert not {"digest", "inputHash", "actorId", "subjectIds", "workIds"} & set(schemas["ContentModerationCommandResult"]["properties"])
 assert {"400", "401", "403", "503"} <= set(paths["/api/admin/v1/moderation-commands/{requestKey}"]["get"]["responses"])
-print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True}))
+auth_boundaries = [
+    ("/api/admin/v1/auth/login", "post", None, "AdminLoginResult"),
+    ("/api/admin/v1/auth/refresh", "post", None, "AdminSession"),
+    ("/api/admin/v1/auth/me", "get", "AdminBearerAuth", "AdminProfile"),
+    ("/api/admin/v1/auth/logout", "post", "AdminBearerAuth", "AdminSignedOut"),
+    ("/api/admin/v1/auth/mfa/status", "get", "AdminBearerAuth", "AdminMFAStatus"),
+    ("/api/admin/v1/auth/mfa/begin", "post", "AdminBearerAuth", "AdminMFASetup"),
+    ("/api/admin/v1/auth/mfa/disable", "post", "AdminBearerAuth", "AdminMFAStatus"),
+    ("/api/admin/v1/auth/mfa/enrollments/{enrollmentID}", "get", "AdminMFAEnrollmentBearerAuth", "AdminMFAStatus"),
+    ("/api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm", "post", "AdminMFAEnrollmentBearerAuth", "AdminMFAStatus"),
+]
+for path, method, auth, response_name in auth_boundaries:
+    operation = paths[path][method]
+    assert operation["security"] == ([{auth: []}] if auth else []), path
+    assert {"200", "401", "503"} <= set(operation["responses"]), path
+    assert operation["responses"]["200"]["$ref"].endswith("/" + response_name), path
+    for response in operation["responses"].values():
+        reference = response["$ref"].split("/")[-1]
+        headers = document["components"]["responses"][reference]["headers"]
+        assert headers["Cache-Control"]["schema"]["const"] == "private, no-store", path
+        assert headers["Pragma"]["schema"]["const"] == "no-cache", path
+
+enrollment_usage = set()
+for path, item in paths.items():
+    for method in ["get", "post", "put", "patch", "delete", "head", "options"]:
+        for requirement in item.get(method, {}).get("security", []):
+            if "AdminMFAEnrollmentBearerAuth" in requirement:
+                enrollment_usage.add((path, method))
+assert enrollment_usage == {
+    ("/api/admin/v1/auth/mfa/enrollments/{enrollmentID}", "get"),
+    ("/api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm", "post"),
+}
+scheme = document["components"]["securitySchemes"]["AdminMFAEnrollmentBearerAuth"]
+assert scheme["type"] == "http" and scheme["scheme"] == "bearer" and scheme["bearerFormat"] == "JWT"
+assert "admin-mfa-enrollment" in scheme["description"]
+assert schemas["AdminLoginResult"]["oneOf"] == [
+    {"$ref": "#/components/schemas/AdminSession"},
+    {"$ref": "#/components/schemas/AdminMFASetupResponse"},
+]
+assert schemas["AdminMFASetupResponse"]["additionalProperties"] is False
+assert set(schemas["AdminMFASetupResponse"]["required"]) == {"mfaSetup"}
+assert set(schemas["AdminMFASetupResponse"]["properties"]) == {"mfaSetup"}
+assert schemas["AdminSession"]["additionalProperties"] is False
+assert set(schemas["AdminSession"]["required"]) == {"accessToken", "refreshToken", "expiresAt", "admin", "permissions"}
+assert "mfaSetup" not in schemas["AdminSession"]["properties"]
+assert schemas["AdminMFASetup"]["additionalProperties"] is False
+assert set(schemas["AdminMFASetup"]["required"]) == {"enrollmentId", "token", "secret", "account", "issuer", "expiresAt"}
+assert set(schemas["AdminMFASetup"]["properties"]) == set(schemas["AdminMFASetup"]["required"])
+assert schemas["AdminMFASetup"]["x-totp"] == {"algorithm": "SHA1", "digits": 6, "periodSeconds": 30, "windowSteps": 1, "enrollmentTtlSeconds": 600, "maxFailedAttempts": 5}
+assert schemas["AdminMFASetup"]["properties"]["secret"]["readOnly"] is True
+assert schemas["AdminMFASetup"]["properties"]["secret"]["minLength"] == 32
+assert schemas["AdminMFAStatus"]["additionalProperties"] is False
+assert set(schemas["AdminMFAStatus"]["required"]) == {"enabled", "required", "needsMigration"}
+assert schemas["AdminMFAStatus"]["properties"]["enrollmentStatus"]["enum"] == ["pending", "consumed", "canceled", "expired"]
+assert not {"secret", "token", "ciphertext", "password", "code", "digest", "inputHash", "requestHash", "tokenHash", "accessToken", "refreshToken", "admin", "permissions"} & set(schemas["AdminMFAStatus"]["properties"])
+assert schemas["AdminAccount"]["properties"]["twoFactorMode"]["enum"] == ["off", "enrollment", "totp"]
+assert "requestKey" in schemas["AdminLoginInput"]["properties"] and "requestKey" not in schemas["AdminLoginInput"]["required"]
+assert schemas["AdminMFARequestKey"]["maxLength"] == 100
+assert schemas["AdminMFACode"]["pattern"] == "^[0-9]{6}$" and schemas["AdminMFACode"]["writeOnly"] is True
+assert schemas["AdminMFAConfirmInput"]["required"] == ["code"]
+assert {"password", "code", "reason"} == set(schemas["AdminMFADisableInput"]["required"])
+assert schemas["AdminMFADisableInput"]["properties"]["reason"]["maxLength"] == 200
+assert {"400", "401", "409", "429", "503"} <= set(paths["/api/admin/v1/auth/mfa/enrollments/{enrollmentID}/confirm"]["post"]["responses"])
+assert {"400", "401", "403", "409", "429", "503"} <= set(paths["/api/admin/v1/auth/mfa/disable"]["post"]["responses"])
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True, "admin_mfa_contracts": True, "admin_authentication_boundaries": True}))

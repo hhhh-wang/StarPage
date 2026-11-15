@@ -15,6 +15,9 @@ func (s *Service) contentAdminActorLocked(actor identity.Actor, permission strin
 	if account == nil || account.Status != identity.StatusActive || !identity.HasAdminPermission(account.Role, permission) {
 		return actor, apperr.Forbidden("当前管理员无此内容操作权限")
 	}
+	if _, err := s.currentAdminMFALocked(actor); err != nil {
+		return actor, err
+	}
 	actor.Role, actor.DisplayName = account.Role, account.DisplayName
 	return actor, nil
 }

@@ -25,18 +25,12 @@ func TestAdminConsoleHTTPPermissionsAndUserActions(t *testing.T) {
 		}
 		return hex.EncodeToString(value)
 	}
-	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret()}
+	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret(), AdminMFAEncryptionKey: secret(), BootstrapAdminPassword: secret(), AdminTwoFactorCode: adminMFAHTTPFixtureCode(t)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := app.New(cfg, logger)
 	t.Cleanup(service.Close)
 	handler := NewRouterWithService(cfg, logger, service)
-	operator := identity.Actor{Role: "super_admin"}
-	for _, row := range service.AdminAccounts() {
-		if row.Admin.Role == "super_admin" {
-			operator.AdminID = row.Admin.ID
-			break
-		}
-	}
+	operator := bindHTTPFixtureAdmin(t, service, cfg)
 	login := func(role string) string {
 		password := secret()
 		_, err := service.CreateAdminAccount(operator, app.AdminAccountInput{Username: "console-" + role, DisplayName: "测试管理员", Role: role, Password: password, Reason: "初始化隔离测试账号"})

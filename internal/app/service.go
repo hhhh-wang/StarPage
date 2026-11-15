@@ -137,6 +137,10 @@ type Service struct {
 	smsCodes              map[string]verificationCode
 	admins                map[string]*identity.Admin
 	adminCredentials      map[string]credential
+	adminMFAFactors       map[string]identity.AdminMFAFactor
+	adminMFAEnrollments   map[string]identity.AdminMFAEnrollment
+	adminAuthReceipts     map[string]identity.StoredAdminAuthentication
+	adminMFACommands      map[string]identity.AdminMFACommandReceipt
 	loginFailures         map[string]loginFailure
 	organizations         map[string]*identity.Organization
 	orgAdmins             map[string]*identity.OrgAdmin
@@ -272,6 +276,10 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		smsCodes:              map[string]verificationCode{},
 		admins:                map[string]*identity.Admin{},
 		adminCredentials:      map[string]credential{},
+		adminMFAFactors:       map[string]identity.AdminMFAFactor{},
+		adminMFAEnrollments:   map[string]identity.AdminMFAEnrollment{},
+		adminAuthReceipts:     map[string]identity.StoredAdminAuthentication{},
+		adminMFACommands:      map[string]identity.AdminMFACommandReceipt{},
 		loginFailures:         map[string]loginFailure{},
 		organizations:         map[string]*identity.Organization{},
 		orgAdmins:             map[string]*identity.OrgAdmin{},
@@ -527,6 +535,9 @@ func (s *Service) VerifyAdminTokenContext(ctx context.Context, token string) (id
 	}
 	if claims.SessionVersion != adminUser.SessionVersion {
 		return identity.Actor{}, apperr.Unauthorized("管理员会话已失效，请重新登录")
+	}
+	if s.adminMFAEnrollmentRequiredLocked(*adminUser) {
+		return identity.Actor{}, apperr.Unauthorized("请先登录并完成管理员动态验证绑定")
 	}
 	return identity.Actor{
 		AdminID:     adminUser.ID,

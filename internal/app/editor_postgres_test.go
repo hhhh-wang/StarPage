@@ -55,12 +55,13 @@ func postgresServiceFixture(t *testing.T) (*Service, config.Config, *pgx.Conn) {
 			t.Error("isolated app schema cleanup failed")
 		}
 	})
-	cfg := config.Config{Environment: "test", DatabaseURL: url, DatabaseSchema: schema, UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: orgTestSecret(t), AdminSessionSecret: orgTestSecret(t), OrgSessionSecret: orgTestSecret(t)}
+	cfg := config.Config{Environment: "test", DatabaseURL: url, DatabaseSchema: schema, UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: orgTestSecret(t), AdminSessionSecret: orgTestSecret(t), OrgSessionSecret: orgTestSecret(t), AdminMFAEncryptionKey: orgTestSecret(t), AdminTwoFactorCode: orgTestSecret(t)[:6]}
 	service, err := Open(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal("isolated application repository startup failed", err)
 	}
 	t.Cleanup(service.Close)
+	preparePostgresAdminMFAFixture(t, service)
 	return service, cfg, connection
 }
 

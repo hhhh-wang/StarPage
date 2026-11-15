@@ -67,27 +67,31 @@ type persistedState struct {
 	SchemaVersion int       `json:"schemaVersion"`
 	SavedAt       time.Time `json:"savedAt"`
 
-	Users                 map[string]*identity.User                `json:"users"`
-	UserSecurity          map[string]persistedUserSecurity         `json:"userSecurity,omitempty"`
-	UserCredentials       map[string]credential                    `json:"userCredentials"`
-	Notifications         map[string]*identity.Notification        `json:"notifications"`
-	Broadcasts            []*NotificationBroadcast                 `json:"broadcasts"`
-	NotificationTemplates map[string]*NotificationTemplate         `json:"notificationTemplates"`
-	PaymentEvents         map[string]bool                          `json:"paymentEvents"`
-	Settings              *SiteSettings                            `json:"settings"`
-	RevokedTokens         map[string]time.Time                     `json:"revokedTokens"`
-	SessionsByID          map[string]*identity.SessionRecord       `json:"sessionsById"`
-	Admins                map[string]*identity.Admin               `json:"admins"`
-	AdminCredentials      map[string]credential                    `json:"adminCredentials"`
-	LoginFailures         map[string]loginFailure                  `json:"loginFailures"`
-	Organizations         map[string]*identity.Organization        `json:"organizations"`
-	OrgAdmins             map[string]*identity.OrgAdmin            `json:"orgAdmins"`
-	OrgCredentials        map[string]credential                    `json:"orgCredentials"`
-	OrgMembers            map[string]*identity.OrgMember           `json:"orgMembers"`
-	DeletionRequests      map[string]*identity.DeletionRequest     `json:"deletionRequests"`
-	GuardianConsents      map[string][]*identity.GuardianConsent   `json:"guardianConsents"`
-	OutboundNotifications map[string]cms.OutboundNotification      `json:"outboundNotifications,omitempty"`
-	OutboundDeliveryState map[string]cms.NotificationDeliveryState `json:"outboundDeliveryState,omitempty"`
+	Users                 map[string]*identity.User                     `json:"users"`
+	UserSecurity          map[string]persistedUserSecurity              `json:"userSecurity,omitempty"`
+	UserCredentials       map[string]credential                         `json:"userCredentials"`
+	Notifications         map[string]*identity.Notification             `json:"notifications"`
+	Broadcasts            []*NotificationBroadcast                      `json:"broadcasts"`
+	NotificationTemplates map[string]*NotificationTemplate              `json:"notificationTemplates"`
+	PaymentEvents         map[string]bool                               `json:"paymentEvents"`
+	Settings              *SiteSettings                                 `json:"settings"`
+	RevokedTokens         map[string]time.Time                          `json:"revokedTokens"`
+	SessionsByID          map[string]*identity.SessionRecord            `json:"sessionsById"`
+	Admins                map[string]*identity.Admin                    `json:"admins"`
+	AdminCredentials      map[string]credential                         `json:"adminCredentials"`
+	AdminMFAFactors       map[string]identity.AdminMFAFactor            `json:"adminMfaFactors,omitempty"`
+	AdminMFAEnrollments   map[string]identity.AdminMFAEnrollment        `json:"adminMfaEnrollments,omitempty"`
+	AdminAuthReceipts     map[string]identity.StoredAdminAuthentication `json:"adminAuthReceipts,omitempty"`
+	AdminMFACommands      map[string]identity.AdminMFACommandReceipt    `json:"adminMfaCommands,omitempty"`
+	LoginFailures         map[string]loginFailure                       `json:"loginFailures"`
+	Organizations         map[string]*identity.Organization             `json:"organizations"`
+	OrgAdmins             map[string]*identity.OrgAdmin                 `json:"orgAdmins"`
+	OrgCredentials        map[string]credential                         `json:"orgCredentials"`
+	OrgMembers            map[string]*identity.OrgMember                `json:"orgMembers"`
+	DeletionRequests      map[string]*identity.DeletionRequest          `json:"deletionRequests"`
+	GuardianConsents      map[string][]*identity.GuardianConsent        `json:"guardianConsents"`
+	OutboundNotifications map[string]cms.OutboundNotification           `json:"outboundNotifications,omitempty"`
+	OutboundDeliveryState map[string]cms.NotificationDeliveryState      `json:"outboundDeliveryState,omitempty"`
 
 	Works               map[string]*content.Work                      `json:"works"`
 	Books               map[string]*content.Book                      `json:"books"`
@@ -203,8 +207,19 @@ func New(cfg config.Config, logger *slog.Logger) *Service {
 }
 
 func (s *Service) bootstrap(ctx context.Context, strict bool) error {
+	if _, err := s.adminAuthenticationRuntime(); err != nil {
+		return err
+	}
+	if s.cfg.BootstrapAdminPassword != "" {
+		if err := identity.ValidateAdminPassword(s.cfg.BootstrapAdminPassword); err != nil {
+			return errors.New("初始管理员密码配置必须符合管理员密码要求")
+		}
+	}
 	if strings.TrimSpace(s.cfg.DatabaseURL) == "" {
 		s.seed()
+		if err := s.prepareAdminAuthentication(ctx); err != nil {
+			return err
+		}
 		s.startRuntime()
 		return nil
 	}
@@ -268,9 +283,15 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 				if err := store.InitializeEditorProjection(ctx, loadedVersion, loadedPayload); err != nil {
 					return s.bootstrapFallbackAfterSeed(strict, err)
 				}
+				if err := s.prepareAdminAuthentication(ctx); err != nil {
+					return s.bootstrapFallbackAfterSeed(strict, err)
+				}
 				s.startRuntime()
 				return nil
 			}
+			return s.bootstrapFallbackAfterSeed(strict, err)
+		}
+		if err := s.prepareAdminAuthentication(ctx); err != nil {
 			return s.bootstrapFallbackAfterSeed(strict, err)
 		}
 		s.startRuntime()
@@ -299,6 +320,9 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 	}
 	if missing {
 		s.MarkDirty()
+	}
+	if err := s.prepareAdminAuthentication(ctx); err != nil {
+		return s.bootstrapFallback(strict, err)
 	}
 	s.startRuntime()
 	s.logger.Info("application state restored", "schemaVersion", state.SchemaVersion, "savedAt", state.SavedAt)
@@ -609,6 +633,10 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		SessionsByID:          s.sessionsByID,
 		Admins:                s.admins,
 		AdminCredentials:      s.adminCredentials,
+		AdminMFAFactors:       s.adminMFAFactors,
+		AdminMFAEnrollments:   s.adminMFAEnrollments,
+		AdminAuthReceipts:     s.adminAuthReceipts,
+		AdminMFACommands:      s.adminMFACommands,
 		LoginFailures:         s.loginFailures,
 		Organizations:         s.organizations,
 		OrgAdmins:             s.orgAdmins,
@@ -733,6 +761,10 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.sessionsByID = ensureMap(state.SessionsByID)
 	s.admins = ensureMap(state.Admins)
 	s.adminCredentials = ensureMap(state.AdminCredentials)
+	s.adminMFAFactors = ensureMap(state.AdminMFAFactors)
+	s.adminMFAEnrollments = ensureMap(state.AdminMFAEnrollments)
+	s.adminAuthReceipts = ensureMap(state.AdminAuthReceipts)
+	s.adminMFACommands = ensureMap(state.AdminMFACommands)
 	s.loginFailures = ensureMap(state.LoginFailures)
 	s.organizations = ensureMap(state.Organizations)
 	s.orgAdmins = ensureMap(state.OrgAdmins)

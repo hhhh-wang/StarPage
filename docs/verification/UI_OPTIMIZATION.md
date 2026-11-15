@@ -10,6 +10,26 @@
 - 现有功能清单要求保持可用，页面数据来自真实 API。
 - 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
 
+## 第四十四组：管理员TOTP、受限绑定与身份直接事务
+
+- 管理员登录校验账号独立的6位SHA1 TOTP，30秒步长与相邻窗口允许时钟偏差，已消费窗口不能重复使用。设备密钥按账号绑定的AES-GCM保存，原请求使用独立派生HMAC摘要；密码、动态码和明文密钥不进入SQL回执、审计或截图。已有旧配置码账号只能进入受限迁移，不能取得普通后台权限；新账号直接进入首次绑定。
+- 登录、绑定、确认、设备轮换、关闭、刷新与退出接入直接身份事务。当前账号、登记会话、版本和验证要求与因子、原结果、会话撤销及审计一起提交；兼容状态只维护精确JSONB补丁。原请求重放不重复消费或签发，失败回滚全部写入；COMMIT回复丢失后先核对原结果。普通后台、私有媒体与相邻领域仓储均拒绝尚未完成绑定的旧会话。
+- 绑定凭据只可读取或确认本次绑定，10分钟有效，5次错误后取消。成功后保留`consumed`原状态、清除临时密钥并撤销全部旧平台会话；原token在有效期内仍可只读核对终态，不能借此再绑定、刷新或访问本人资料。当前账号资料编辑不能直接关闭已要求或已绑定的因子。
+- 生产要求独立`ADMIN_MFA_ENCRYPTION_KEY`及持久强制验证；首次超级管理员可使用显式`ADMIN_BOOTSTRAP_PASSWORD`初始化，不修改已有账号密码。读取与初始化拒绝SQL/兼容因子差异或额外原证据，迁移拒绝有损降级。认证成功及错误响应均为private/no-store，登录与确认审计关联实际requestId。
+- Admin登录与`/security`只在组件内存保留绑定资料和本次凭据。Confirm的401/429、未知503先查询原绑定；pending后才允许用户显式输入下一码和新请求标识。begin/disable POST的重新验证401不触发共享客户端自动刷新、重放或清除合法会话，先只读核对本人状态。刷新、账号变化和迟到回复不能恢复旧绑定密钥。
+
+文件：`identity/{admin_mfa,admin_auth_policy,totp,mfa_cipher}.go`及领域回归；`app/{admin_authentication,admin_mfa_memory,admin,admin_accounts,admin_publications,persistence,service,seed}.go`；`database/admin_auth_*`、`admin_mfa_*`、身份/媒体会话校验及投影；HTTP认证、`handlers_admin_mfa.go`、路由与缓存中间件；迁移`000070`、配置示例；Admin登录、会话、本人安全、绑定组件、状态/浏览器回归，共享API Client；功能清单、代码地图、重构、数据库与OpenAPI/校验同步。
+
+验证通过：独立PostgreSQL16的`go test ./... -p=2 -count=1 -timeout=600s`、`go vet ./...`；`go test -race ./internal/identity ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestAdminMFA|^TestPostgresAdminMFA|^TestPostgresHTTPAdminMFA|^TestAdminAuth' -count=1 -timeout=300s`。四端`pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages`共363项（54/129/116/64），共享Client另12项通过。13个当前构建浏览器入口共89项验证通过，0取消/0跳过。OpenAPI唯一键及1794个本地引用、`docker compose config --quiet`、gofmt与`git diff --check`通过。
+
+真实数据库与HTTP覆盖同码并发仅一次成功、跨账号/实例、受限token拒绝后台/刷新、轮换和关闭、5次失败及共享重新验证锁定、会话成对撤销、原结果、逐步骤回滚、COMMIT回复丢失、当前权限、真实非超级用户RLS、原时间精度、回填冲突、安全降级、令牌到期和原凭据哈希损坏。旧测试夹具先随机化初始密码并完成真实绑定，再执行原管理业务断言；普通会话初始数量与LastLoginAt不改变。最后内存摘要与SQL操作格式已统一，相关内存专项通过。
+
+实际浏览器覆盖登录受限绑定、原结果核对、账号切换与刷新清理、设备轮换/关闭、required边界及三类401失败恢复。截图`admin-mfa-binding-mobile.png`、`admin-mfa-security-desktop.png`、`admin-mfa-status-mobile.png`已核对，密钥以等长占位符遮盖，密码/验证码清空，390px布局与主要操作可读。两个首次浏览器失败来自URL等待通配符无法匹配查询中的`/security`；改用精确pathname/notice/redirect判断并保留原10秒超时，复验对应两项全部通过，业务断言未削弱。
+
+完整检查后补充的新鲜生产初始化专项已通过：生产Open与全部迁移、空旧验证码配置和随机初始密码可进入首次受限绑定；确认不创建普通会话，已有账号不受后续初始密码配置影响，弱初始密码拒绝启动且不回填业务数据。该专项只验证MFA启动与密码边界，不代表外部支付等生产配置已联调。memory→SQL原请求回填专项也已通过：两次密码重置与一次绑定后，已消费确认及当前登录原回执保留原结果、时间、会话与计数；未确认旧内存授权纪元不得静默取得SQL当前确认权限，需要重新开始绑定，原payload与源时间完整保留。新安装及相邻应用/HTTP集合复验通过，不因旧夹具绕过新绑定边界。
+
+所有数据库回归仅使用随机隔离schema与临时目录；未升级已有业务schema、启动开发服务器或发送真实消息。其余直接领域写命令、正式视频音轨/产物、发票/归档外部副作用及供应商费用/完整尝试历史继续迁移，全目标保持进行中；设备轮换不证明主加密密钥版本轮换或账号恢复已完成。
+
 ## 第四十三组：后台公开状态、举报处置与原结果恢复
 
 - 单作品下架/恢复、单举报受理/解决/驳回/核实下架及批量处置接入社区直接命令，HTTP共用可取消请求入口。当前SQL管理员/登记会话、作品/快照及举报同事务核对；恢复重查作者、监护/机构策略、素材及原机器任务绑定，原正文/字体和创作草稿保留。

@@ -67,6 +67,7 @@ type Admin struct {
 	Role           string     `json:"role"`
 	Status         string     `json:"status"`
 	TwoFactor      bool       `json:"twoFactor"`
+	TwoFactorMode  string     `json:"twoFactorMode,omitempty"`
 	LastLoginAt    *time.Time `json:"lastLoginAt,omitempty"`
 	LastLoginIP    string     `json:"lastLoginIp,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`

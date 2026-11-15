@@ -56,6 +56,10 @@ func (m *TokenManager) IssuePair(subject, actorType, role, organizationID string
 }
 
 func (m *TokenManager) IssueSessionPair(subject, actorType, role, organizationID, sessionID string, sessionVersion int64) (TokenPair, Claims, error) {
+	return m.IssueSessionPairAt(subject, actorType, role, organizationID, sessionID, sessionVersion, time.Now().UTC())
+}
+
+func (m *TokenManager) IssueSessionPairAt(subject, actorType, role, organizationID, sessionID string, sessionVersion int64, now time.Time) (TokenPair, Claims, error) {
 	accessType, refreshType := "access", "refresh"
 	switch actorType {
 	case "", "user", "access":
@@ -66,7 +70,6 @@ func (m *TokenManager) IssueSessionPair(subject, actorType, role, organizationID
 	default:
 		return TokenPair{}, Claims{}, ErrInvalidToken
 	}
-	now := time.Now().UTC()
 	access := Claims{
 		Subject:        subject,
 		Type:           accessType,

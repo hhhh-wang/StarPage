@@ -8,7 +8,7 @@ import { adminNavigation } from '../lib/navigation';
 import { api, SITE_BASE_URL } from '../lib/api';
 const route = useRoute(), router = useRouter(), session = useAdminSession();
 const navOpen = ref(false), signingOut = ref(false), environment = ref('');
-const nav = computed(() => adminNavigation.filter(item => session.can(item.permission)));
+const nav = computed(() => [...adminNavigation.filter(item => session.can(item.permission)), { to: '/security', label: '本人账号安全', icon: 'lock' }]);
 const pageTitle = computed(() => String(route.meta.title || '平台后台'));
 let disposed = false;
 async function logout() { if (signingOut.value) return; signingOut.value = true; try { await session.logout(); await router.push('/login'); } finally { signingOut.value = false; } }

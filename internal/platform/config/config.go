@@ -25,6 +25,8 @@ type Config struct {
 	AdminSessionSecret         string
 	OrgSessionSecret           string
 	AdminTwoFactorCode         string
+	AdminMFAEncryptionKey      string
+	BootstrapAdminPassword     string
 	NotarySigningKey           string
 	PaymentWebhookKey          string
 	TTSProviderURL             string
@@ -84,6 +86,10 @@ type Config struct {
 
 func Load() Config {
 	environment := valueOrDefault("APP_ENV", "development")
+	legacyAdminCode := "246810"
+	if strings.EqualFold(strings.TrimSpace(environment), "production") {
+		legacyAdminCode = ""
+	}
 	return Config{
 		Environment:                environment,
 		HTTPAddr:                   valueOrDefault("HTTP_ADDR", ":8080"),
@@ -95,7 +101,9 @@ func Load() Config {
 		SessionSecret:              valueOrDefault("SESSION_SECRET", "starpage-local-session-secret"),
 		AdminSessionSecret:         valueOrDefault("ADMIN_SESSION_SECRET", "starpage-local-admin-session-secret"),
 		OrgSessionSecret:           valueOrDefault("ORG_SESSION_SECRET", "starpage-local-org-session-secret"),
-		AdminTwoFactorCode:         valueOrDefault("ADMIN_2FA_CODE", "246810"),
+		AdminTwoFactorCode:         valueOrDefault("ADMIN_2FA_CODE", legacyAdminCode),
+		AdminMFAEncryptionKey:      os.Getenv("ADMIN_MFA_ENCRYPTION_KEY"),
+		BootstrapAdminPassword:     os.Getenv("ADMIN_BOOTSTRAP_PASSWORD"),
 		NotarySigningKey:           valueOrDefault("NOTARY_SIGNING_KEY", "starpage-local-notary-signing-key"),
 		PaymentWebhookKey:          valueOrDefault("PAYMENT_WEBHOOK_KEY", "starpage-local-payment-webhook-key"),
 		TTSProviderURL:             strings.TrimRight(valueOrDefault("TTS_PROVIDER_URL", ""), "/"),
@@ -221,8 +229,14 @@ func (c Config) Validate() error {
 	if c.SessionSecret == c.AdminSessionSecret || c.AdminSessionSecret == c.OrgSessionSecret || c.SessionSecret == c.OrgSessionSecret {
 		return fmt.Errorf("user, admin and organization session secrets must be different")
 	}
-	if len(c.AdminTwoFactorCode) != 6 || c.AdminTwoFactorCode == "246810" {
-		return fmt.Errorf("ADMIN_2FA_CODE must not use the local demo value in production")
+	if len(c.AdminMFAEncryptionKey) < 32 || strings.Contains(strings.ToLower(c.AdminMFAEncryptionKey), "local") || strings.Contains(strings.ToLower(c.AdminMFAEncryptionKey), "replace-with") {
+		return fmt.Errorf("ADMIN_MFA_ENCRYPTION_KEY must be an independent production secret of at least 32 bytes")
+	}
+	if c.AdminMFAEncryptionKey == c.AdminSessionSecret || c.AdminMFAEncryptionKey == c.SessionSecret || c.AdminMFAEncryptionKey == c.OrgSessionSecret {
+		return fmt.Errorf("ADMIN_MFA_ENCRYPTION_KEY must differ from session signing secrets")
+	}
+	if c.AdminTwoFactorCode != "" && (len(c.AdminTwoFactorCode) != 6 || c.AdminTwoFactorCode == "246810" || strings.IndexFunc(c.AdminTwoFactorCode, func(r rune) bool { return r < '0' || r > '9' }) >= 0) {
+		return fmt.Errorf("ADMIN_2FA_CODE may only contain the explicit original migration code in production")
 	}
 	if len([]rune(c.NotarySigningKey)) < 32 || strings.Contains(strings.ToLower(c.NotarySigningKey), "local") {
 		return fmt.Errorf("NOTARY_SIGNING_KEY must be a production-grade secret of at least 32 characters")

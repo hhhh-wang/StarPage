@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
-import { ApiError, formatApiError } from '@starpage/api-client';
+import { ApiError, createRequestKey, formatApiError } from '@starpage/api-client';
 
-import type { AdminProfile, AdminSession } from "../types";
+import type { AdminLoginResult, AdminProfile, AdminSession } from "../types";
 import { api, REFRESH_KEY, TOKEN_KEY } from "../lib/api";
 const hydrations = new WeakMap<object, Promise<boolean>>();
 
@@ -43,6 +43,7 @@ export const useAdminSession = defineStore("admin-session", {
       this.generation++; hydrations.delete(this); this.loadError = '';
       localStorage.setItem(TOKEN_KEY, session.accessToken);
       if (session.refreshToken) localStorage.setItem(REFRESH_KEY, session.refreshToken);
+      else localStorage.removeItem(REFRESH_KEY);
       api.resetSession?.();
       this.token = session.accessToken;
       this.signedIn = true;
@@ -52,13 +53,24 @@ export const useAdminSession = defineStore("admin-session", {
     },
     async login(username: string, password: string, twoFactorCode: string) {
       const generation = ++this.generation; hydrations.delete(this);
-      const session = await api.post<AdminSession>("/api/admin/v1/auth/login", {
+      const result = await api.post<AdminLoginResult>("/api/admin/v1/auth/login", {
         username,
         password,
         twoFactorCode,
+        requestKey: createRequestKey(),
       });
       if (generation !== this.generation) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
-      this.applySession(session);
+      if ('mfaSetup' in result) {
+        this.clear();
+        const setup = result.mfaSetup;
+        if (!setup || typeof setup.enrollmentId !== 'string' || !setup.enrollmentId || typeof setup.token !== 'string' || !setup.token || typeof setup.secret !== 'string' || !/^[A-Z2-7]{16,128}$/.test(setup.secret) || typeof setup.account !== 'string' || !setup.account || typeof setup.issuer !== 'string' || !setup.issuer || !Number.isFinite(Date.parse(setup.expiresAt))) {
+          throw new ApiError('绑定响应暂时无法确认，请重新登录。', 0, 1504);
+        }
+        return { enrollmentId: setup.enrollmentId, token: setup.token, secret: setup.secret, account: setup.account, issuer: setup.issuer, expiresAt: setup.expiresAt };
+      }
+      if (typeof result.accessToken !== 'string' || !result.accessToken || !result.admin || !Array.isArray(result.permissions)) throw new ApiError('登录响应暂时无法确认，请重新登录。', 0, 1504);
+      this.applySession(result);
+      return null;
     },
     async hydrate() {
       const existing = hydrations.get(this); if (existing) return existing;

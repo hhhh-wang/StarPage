@@ -26,6 +26,7 @@ const router = createRouter({
       redirect: "/dashboard",
       children: [
         { path: 'access', name: 'access', component: () => import('../views/AccessView.vue'), meta: { title: '访问权限' } },
+        { path: 'security', name: 'security', component: () => import('../views/SecurityView.vue'), meta: { title: '本人账号安全' } },
         { path: "dashboard", name: "dashboard", component: DashboardView, meta: { title: "运营概览", permission: "dashboard.view" } },
         { path: "users", name: "users", component: UsersView, meta: { title: "用户管理", permission: "users.read" } },
         { path: "admins", name: "admins", component: AdminsView, meta: { title: "管理员账号", permission: "admins.read" } },

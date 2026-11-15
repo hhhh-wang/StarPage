@@ -20,6 +20,7 @@ const identityUserJSON = `jsonb_build_object('id',id,'phone',phone,'email',COALE
  'preferredContentLanguage',preferred_content_language,'exportWatermark',export_watermark,'rateLimitedUntil',rate_limited_until,'rateLimitReason',rate_limit_reason,
  'organizationId',COALESCE(organization_id,''),'createdAt',created_at,'updatedAt',updated_at,'lastLoginAt',last_login_at,'source_timestamps',source_timestamps)`
 const identityAdminJSON = `jsonb_build_object('id',id,'username',username,'displayName',display_name,'role',role,'status',status,'twoFactor',two_factor_enabled,
+ 'twoFactorMode',COALESCE(to_jsonb(admin_users)->>'two_factor_mode',''),
  'dataScope',data_scope,'sessionVersion',session_version,'lastLoginAt',last_login_at,'lastLoginIp',CASE WHEN last_login_ip_text<>'' THEN last_login_ip_text ELSE COALESCE(host(last_login_ip),'') END,
  'createdAt',created_at,'updatedAt',updated_at,'source_timestamps',source_timestamps)`
 const identityOrganizationJSON = `jsonb_build_object('id',id,'name',name,'code',code,'contact',contact,'phone',phone,'brandColor',brand_color,'status',status,
@@ -255,6 +256,9 @@ func (s *StateStore) Authorize(ctx context.Context, claims identity.Claims) (ide
 			}
 			if admin.Status != identity.StatusActive {
 				return apperr.Forbidden("管理员账号不可用")
+			}
+			if err := requireAdminMFAComplete(ctx, tx, *admin); err != nil {
+				return err
 			}
 			if admin.SessionVersion != claims.SessionVersion {
 				return apperr.Unauthorized("管理员会话已失效，请重新登录")

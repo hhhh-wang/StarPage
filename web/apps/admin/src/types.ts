@@ -5,6 +5,7 @@ export type AdminProfile = {
   role: string;
   status: string;
   twoFactor: boolean;
+  twoFactorMode?: 'off' | 'enrollment' | 'totp';
   lastLoginAt?: string;
   lastLoginIp?: string;
   createdAt: string;
@@ -21,6 +22,28 @@ export type AdminSession = {
   admin: AdminProfile;
   permissions: string[];
 };
+
+export type AdminMFAStatus = {
+  enabled: boolean;
+  required: boolean;
+  needsMigration: boolean;
+  enrolledAt?: string;
+  enrollmentId?: string;
+  enrollmentStatus?: 'pending' | 'consumed' | 'canceled' | 'expired';
+  expiresAt?: string;
+};
+
+export type AdminMFASetup = {
+  enrollmentId: string;
+  token: string;
+  secret: string;
+  account: string;
+  issuer: string;
+  expiresAt: string;
+};
+
+export type AdminMFASetupResponse = { mfaSetup: AdminMFASetup };
+export type AdminLoginResult = AdminSession | AdminMFASetupResponse;
 
 export type AdminAccountRow = {
   admin: AdminProfile;

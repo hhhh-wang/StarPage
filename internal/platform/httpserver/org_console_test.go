@@ -29,18 +29,12 @@ func TestOrgConsoleHTTPOperationsPreviewVersionsAndPermission(t *testing.T) {
 		}
 		return hex.EncodeToString(value)
 	}
-	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret()}
+	cfg := config.Config{Environment: "test", UploadDir: t.TempDir(), ExternalWorker: true, SessionSecret: secret(), AdminSessionSecret: secret(), OrgSessionSecret: secret(), AdminMFAEncryptionKey: secret(), BootstrapAdminPassword: secret(), AdminTwoFactorCode: adminMFAHTTPFixtureCode(t)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service := app.New(cfg, logger)
 	t.Cleanup(service.Close)
 	handler := NewRouterWithService(cfg, logger, service)
-	super := identity.Actor{}
-	for _, account := range service.AdminAccounts() {
-		if account.Admin.Role == "super_admin" {
-			super.AdminID = account.Admin.ID
-			break
-		}
-	}
+	super := bindHTTPFixtureAdmin(t, service, cfg)
 	password := secret()
 	organization, err := service.CreateAdminOrganization(super, app.AdminOrganizationInput{Name: "机构 HTTP 回归学校", Code: "ORG_CONSOLE_TEST", AdminUsername: "org_http_owner", AdminPassword: password, QuotaPoints: 1000, StorageQuotaMB: 100})
 	if err != nil {

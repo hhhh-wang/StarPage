@@ -134,7 +134,7 @@ test('管理弹窗：原生对话框锁定滚动，忙碌时不可关闭并归�
 function sessionFixture(api) {
   pinia.setActivePinia(pinia.createPinia());
   const storage=new Map([['token', 'test-session'],['refresh','test-refresh']]);
-  const module=evaluate(fs.readFileSync(path.join(__dirname,'../src/stores/session.ts'),'utf8'),name=>name==='pinia'?pinia:name==='@starpage/api-client'?{ApiError,formatApiError:e=>e.message}:{api,TOKEN_KEY:'token',REFRESH_KEY:'refresh'}, {localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}});
+  const module=evaluate(fs.readFileSync(path.join(__dirname,'../src/stores/session.ts'),'utf8'),name=>name==='pinia'?pinia:name==='@starpage/api-client'?{ApiError,createRequestKey:()=>require('node:crypto').randomUUID(),formatApiError:e=>e.message}:{api,TOKEN_KEY:'token',REFRESH_KEY:'refresh'}, {localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}});
   return {session:module.useAdminSession(),storage};
 }
 test('管理员会话：并发恢复共用一次请求，暂时故障保留凭据且不开放权限',async()=>{
