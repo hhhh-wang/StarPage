@@ -87,29 +87,6 @@ func readContentCommandBook(ctx context.Context, tx pgx.Tx, workID string, lock 
 	if err := loadBookInTx(ctx, tx, workID, &value); err != nil {
 		return nil, err
 	}
-	var body []byte
-	if err := tx.QueryRow(ctx, `SELECT payload #> $2::text[] FROM application_state WHERE id=$1`, applicationStateID, []string{"books", workID}).Scan(&body); err != nil {
-		return nil, err
-	}
-	var original content.Book
-	if len(body) > 0 && string(body) != "null" {
-		if err := json.Unmarshal(body, &original); err != nil {
-			return nil, err
-		}
-		if original.WorkID == value.WorkID && original.UpdatedAt.Truncate(time.Microsecond).Equal(value.UpdatedAt) {
-			value.UpdatedAt = original.UpdatedAt.UTC()
-		}
-		prior := map[string]content.Character{}
-		for _, character := range original.Characters {
-			prior[character.ID] = character
-		}
-		for index := range value.Characters {
-			character := &value.Characters[index]
-			if at := prior[character.ID].CreatedAt; !at.IsZero() && at.Truncate(time.Microsecond).Equal(character.CreatedAt) {
-				character.CreatedAt = at.UTC()
-			}
-		}
-	}
 	return &value, nil
 }
 

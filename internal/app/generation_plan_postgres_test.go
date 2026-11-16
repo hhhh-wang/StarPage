@@ -294,7 +294,11 @@ func TestPostgresReplacementLeaseFencesAProviderReplyFromPreviousAttempt(t *test
 		t.Fatal(replacement, err)
 	}
 	newRun := beginGeneration(t, service, job.ID, replacement.WorkerID, func() {})
-	result := newRun.await(t)
+	result := awaitReplacementLeaseDiagnostic(t, newRun, service, connection, *job, replacement.WorkerID, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	})
 	if result.err != nil || result.job.Attempts != 2 || result.job.Output["text"] != "replacement attempt" {
 		t.Fatal("replacement lease did not finish its own attempt", result.job, result.err)
 	}

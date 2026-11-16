@@ -783,58 +783,17 @@ func (s *Service) AdminDeletedWorks(query string) []content.Work {
 // AdminRestoreDeletedWork reverses a soft delete and returns the work to draft.
 // Publication snapshots stay archived so the author must re-publish explicitly.
 func (s *Service) AdminRestoreDeletedWork(actor identity.Actor, workID string) (*content.Work, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, err := s.contentAdminActorLocked(actor, "works.write")
-	if err != nil {
-		return nil, err
-	}
-	work := s.works[workID]
-	if work == nil {
-		return nil, apperr.NotFound("作品不存在")
-	}
-	if work.DeletedAt == nil {
-		return nil, apperr.Conflict("作品未在回收站中")
-	}
-	now := time.Now().UTC()
-	work.DeletedAt = nil
-	work.Status = content.StatusDraft
-	work.PublishedAt = nil
-	work.UpdatedAt = now
-	s.removePublicationsLocked(workID, "archived", "从回收站恢复为草稿，需重新发布")
-	if work.SeriesID != "" {
-		s.refreshSeriesCountLocked(work.SeriesID)
-	}
-	s.auditChangeLocked(actor, "admin.work.restore_deleted", "work", workID, "从回收站恢复《"+work.Title+"》",
-		map[string]any{"deleted": true}, map[string]any{"deleted": false, "status": work.Status})
-	result := copyValue(*work)
-	return &result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.AdminRestoreDeletedWorkContext(ctx, actor, workID, "", nil)
 }
 
 // AdminPurgeWork permanently deletes a trashed work and its dependent content.
 // Assets are untouched because they may be referenced by other works.
 func (s *Service) AdminPurgeWork(actor identity.Actor, workID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, err := s.contentAdminActorLocked(actor, "works.write")
-	if err != nil {
-		return err
-	}
-	work := s.works[workID]
-	if work == nil {
-		return apperr.NotFound("作品不存在")
-	}
-	if work.DeletedAt == nil {
-		return apperr.Conflict("请先将作品移入回收站再彻底删除")
-	}
-	if err := s.validateWorkRemovalLocked(workID); err != nil {
-		return err
-	}
-	title := work.Title
-	s.removeWorkLocked(workID)
-	s.auditChangeLocked(actor, "admin.work.purge", "work", workID, "彻底删除《"+title+"》",
-		map[string]any{"title": title, "deleted": true}, nil)
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.AdminPurgeWorkContext(ctx, actor, workID, "", nil)
 }
 
 func (s *Service) AdminWork(workID string) (*AdminWorkDetail, error) {
@@ -907,52 +866,9 @@ type AdminWorkPatch = content.CurationPatch
 // content stay with the author; operators can retag, reclassify or move a work
 // between series for curation purposes.
 func (s *Service) AdminPatchWork(actor identity.Actor, workID string, input AdminWorkPatch) (*content.Work, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, err := s.contentAdminActorLocked(actor, "works.write")
-	if err != nil {
-		return nil, err
-	}
-	work := s.works[workID]
-	if work == nil || work.DeletedAt != nil {
-		return nil, apperr.NotFound("作品不存在")
-	}
-	if input.ExpectedUpdatedAt != nil && !input.ExpectedUpdatedAt.Equal(work.UpdatedAt) {
-		return nil, apperr.Conflict("作品资料已变化，请重新读取后核对")
-	}
-	next, err := content.PrepareCuration(*work, input)
-	if err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	if next.SeriesID != "" {
-		series := s.series[next.SeriesID]
-		if series == nil || series.OwnerID != work.OwnerID {
-			return nil, apperr.BadRequest("只能加入同一作者的系列")
-		}
-	}
-	before := map[string]any{
-		"tags": append([]string(nil), work.Tags...), "style": work.Style,
-		"ageRange": work.AgeRange, "seriesId": work.SeriesID,
-	}
-	oldSeries := work.SeriesID
-	next.UpdatedAt = time.Now().UTC()
-	if !next.UpdatedAt.After(work.UpdatedAt) {
-		next.UpdatedAt = work.UpdatedAt.Add(time.Nanosecond)
-	}
-	*work = next
-	if oldSeries != "" {
-		s.refreshSeriesCountLocked(oldSeries)
-	}
-	if work.SeriesID != "" {
-		s.refreshSeriesCountLocked(work.SeriesID)
-	}
-	s.auditChangeLocked(actor, "admin.work.patch", "work", workID, "更新作品标签与分类",
-		before, map[string]any{
-			"tags": append([]string(nil), work.Tags...), "style": work.Style,
-			"ageRange": work.AgeRange, "seriesId": work.SeriesID,
-		})
-	result := copyValue(*work)
-	return &result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.AdminPatchWorkContext(ctx, actor, workID, input, "")
 }
 
 func (s *Service) AdminSeries() []AdminSeriesRow {
@@ -985,71 +901,12 @@ func (s *Service) AdminSeries() []AdminSeriesRow {
 
 type AdminSeriesRow = content.AdministrationSeries
 
-type AdminSeriesPatch struct {
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Tags        *[]string `json:"tags"`
-	Status      *string   `json:"status"`
-	Featured    *bool     `json:"featured"`
-	Sort        *int      `json:"sort"`
-}
+type AdminSeriesPatch = content.SeriesCurationPatch
 
 func (s *Service) AdminPatchSeries(actor identity.Actor, seriesID string, input AdminSeriesPatch) (*content.Series, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, err := s.contentAdminActorLocked(actor, "works.write")
-	if err != nil {
-		return nil, err
-	}
-	series := s.series[seriesID]
-	if series == nil {
-		return nil, apperr.NotFound("系列不存在")
-	}
-	prepared := copyValue(*series)
-	series = &prepared
-	before := map[string]any{"title": series.Title, "status": series.Status, "tags": append([]string(nil), series.Tags...), "featured": series.Featured, "sort": series.Sort}
-	if input.Title != nil {
-		title := strings.TrimSpace(*input.Title)
-		if title == "" || len([]rune(title)) > 40 {
-			return nil, apperr.BadRequest("系列名称需为 1-40 个字符")
-		}
-		series.Title = title
-	}
-	if input.Description != nil {
-		description := strings.TrimSpace(*input.Description)
-		if len([]rune(description)) > 300 {
-			return nil, apperr.BadRequest("系列说明最多 300 字")
-		}
-		series.Description = description
-	}
-	if input.Tags != nil {
-		if len(*input.Tags) > 8 {
-			return nil, apperr.BadRequest("系列最多 8 个标签")
-		}
-		series.Tags = sanitizeTags(*input.Tags)
-	}
-	if input.Status != nil {
-		status := strings.TrimSpace(*input.Status)
-		if status != "draft" && status != "published" && status != "archived" {
-			return nil, apperr.BadRequest("系列状态需为 draft、published 或 archived")
-		}
-		series.Status = status
-	}
-	if input.Featured != nil {
-		series.Featured = *input.Featured
-	}
-	if input.Sort != nil {
-		if *input.Sort < 0 || *input.Sort > 9999 {
-			return nil, apperr.BadRequest("系列排序需在 0-9999 之间")
-		}
-		series.Sort = *input.Sort
-	}
-	series.UpdatedAt = time.Now().UTC()
-	s.series[seriesID] = series
-	s.auditChangeLocked(actor, "admin.series.patch", "series", seriesID, "更新系列「"+series.Title+"」",
-		before, map[string]any{"title": series.Title, "status": series.Status, "tags": append([]string(nil), series.Tags...), "featured": series.Featured, "sort": series.Sort})
-	result := copyValue(*series)
-	return &result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.AdminPatchSeriesContext(ctx, actor, seriesID, input, "")
 }
 
 func (s *Service) AdminReviews(status string) []admin.ReviewItem {

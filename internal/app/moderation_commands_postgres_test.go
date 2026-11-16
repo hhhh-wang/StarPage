@@ -19,9 +19,9 @@ func TestPostgresModerationCommandsShareRequestMutationAndReadCurrentReplica(t *
 	session, _ := identityRepositoryTestUser(t, s)
 	actor := identityRepositorySuperActor(t, s)
 	var work *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(session.User.ID, content.CreateWorkInput{Type: "book", Title: "事务处置原星页"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: session.User.ID}, content.CreateWorkInput{Type: "book", Title: "事务处置原星页"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -83,9 +83,9 @@ func TestPostgresModerationAccountDeletionClearsEditorPublicationAndPrivateRecei
 	session, password := identityRepositoryTestUser(t, s)
 	actor := identityRepositorySuperActor(t, s)
 	var work *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(session.User.ID, content.CreateWorkInput{Type: "book", Title: "注销清理原作品"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: session.User.ID}, content.CreateWorkInput{Type: "book", Title: "注销清理原作品"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

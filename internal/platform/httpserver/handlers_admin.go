@@ -267,12 +267,18 @@ func (s *server) adminDeletedWorks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminRestoreDeletedWork(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	workID, err := requirePathParam(r, "workID")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.AdminRestoreDeletedWork(actorFrom(r), workID)
+	input, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	work, appErr := s.service.AdminRestoreDeletedWorkContext(r.Context(), actorFrom(r), workID, input.RequestKey, input.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -281,12 +287,18 @@ func (s *server) adminRestoreDeletedWork(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) adminPurgeWork(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	workID, err := requirePathParam(r, "workID")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.AdminPurgeWork(actorFrom(r), workID); appErr != nil {
+	input, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if appErr := s.service.AdminPurgeWorkContext(r.Context(), actorFrom(r), workID, input.RequestKey, input.ExpectedUpdatedAt); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
@@ -294,17 +306,21 @@ func (s *server) adminPurgeWork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminPatchWork(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	workID, err := requirePathParam(r, "workID")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.AdminWorkPatch](w, r)
+	input, err := decodeJSON[struct {
+		app.AdminWorkPatch
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	work, appErr := s.service.AdminPatchWork(actorFrom(r), workID, input)
+	work, appErr := s.service.AdminPatchWorkContext(r.Context(), actorFrom(r), workID, input.AdminWorkPatch, contentRequestKey(r, input.RequestKey))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -323,17 +339,21 @@ func (s *server) adminSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminPatchSeries(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	seriesID, err := requirePathParam(r, "seriesID")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.AdminSeriesPatch](w, r)
+	input, err := decodeJSON[struct {
+		app.AdminSeriesPatch
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	series, appErr := s.service.AdminPatchSeries(actorFrom(r), seriesID, input)
+	series, appErr := s.service.AdminPatchSeriesContext(r.Context(), actorFrom(r), seriesID, input.AdminSeriesPatch, contentRequestKey(r, input.RequestKey))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

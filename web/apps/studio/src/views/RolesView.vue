@@ -4,15 +4,19 @@ import { ApiError, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import ContentRecovery from "../components/ContentRecovery.vue";
 import { api } from "../lib/api";
+import { useContentOperations, type ContentReceipt } from "../lib/content-operations";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import type { CharacterVersion, Job, JobEstimate, LibraryCharacter, Work, WorkList } from "../types";
-import type { Character } from "@starpage/document-schema";
 
 const session = useSessionStore();
 const toast = useToastStore();
+const contentAction = reactive(useContentOperations({ userID: () => session.user?.id, generation: () => session.generation, storageID: "library" }));
+const contentReentry = ref(false);
+const contentRetryError = ref("");
 const characters = ref<LibraryCharacter[]>([]);
 const works = ref<Work[]>([]);
 const motionCatalog = ref<{ actions: string[]; expressions: string[] }>({ actions: [], expressions: [] });
@@ -45,6 +49,7 @@ const search = ref("");
 const activeCategory = ref("全部");
 const editorOpen = ref(false);
 const editingID = ref("");
+const editingVersion = ref<string | undefined>();
 const generatingID = ref("");
 const useOpen = ref(false);
 const selectedCharacter = ref<LibraryCharacter | null>(null);
@@ -69,14 +74,21 @@ const form = reactive({
   actions: [] as string[],
   expressions: [] as string[],
 });
+const retryForm = reactive({ name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [] as string[], expressions: [] as string[] });
+const retryFields = computed(() => contentAction.pending?.fields || []);
+const retryHasCharacterInput = computed(() => ["create_library_character", "patch_library_character"].includes(contentAction.pending?.operation || ""));
+const retryTextFields = [{ key: "name", label: "原角色名称" }, { key: "category", label: "原类别" }, { key: "role", label: "原故事身份" }, { key: "age", label: "原年龄" }, { key: "gender", label: "原性别" }, { key: "style", label: "原画风" }, { key: "refImageUrl", label: "原参考图地址" }] as const;
 let watcher: JobWatcher | null = null;
 let loadVersion = 0;
 let historyVersion = 0;
 let worksVersion = 0;
 let estimateVersion = 0;
 let disposed = false;
+let accountEpoch = 0;
+const currentScope = () => `${session.user?.id || ""}:${session.generation || 0}:${accountEpoch}`;
+const scopeActive = (scope: string) => !disposed && scope === currentScope();
 const busy = computed(() => saving.value || adding.value || Boolean(generatingID.value || duplicatingID.value || deletingID.value || restoringVersionID.value));
-const blocked = computed(() => busy.value || uncertain.value || reconnecting.value);
+const blocked = computed(() => busy.value || contentAction.blocked || uncertain.value || reconnecting.value);
 const editingCharacter = computed(() => characters.value.find((item) => item.id === editingID.value));
 const styleOptions = ["柔光水彩", "东方手绘", "暖色手绘", "剪纸拼贴", "电影感插画"];
 const categoryOptions = ["原创角色", "主角", "伙伴", "配角", "幻想生物"];
@@ -96,30 +108,32 @@ const filtered = computed(() => {
 const categoryCount = computed(() => new Set(characters.value.map((character) => character.category)).size);
 
 async function load() {
-  if (disposed || busy.value) return;
+  if (disposed || busy.value || contentAction.submitting || !session.user?.id) return;
   const version = ++loadVersion;
+  const scope = currentScope();
   loading.value = true;
   loadError.value = "";
   try {
     const characterList = await api.get<LibraryCharacter[]>("/api/v1/characters");
-    if (disposed || version !== loadVersion) return;
+    if (!scopeActive(scope) || version !== loadVersion) return;
     characters.value = characterList;
     if (!categories.value.includes(activeCategory.value)) activeCategory.value = "全部";
     if (uncertain.value) actionError.value = "最新角色列表已加载，请核对上次操作的结果。";
     uncertain.value = false;
   } catch (error) {
-    if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
+    if (scopeActive(scope) && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
-    if (!disposed && version === loadVersion) loading.value = false;
+    if (scopeActive(scope) && version === loadVersion) loading.value = false;
   }
 }
 
 async function loadMotion() {
+  const scope = currentScope();
   motionError.value = "";
   try {
     const result = await api.get<typeof motionCatalog.value>("/api/v1/catalog/character-motion");
-    if (!disposed) motionCatalog.value = result;
-  } catch (error) { if (!disposed) motionError.value = formatApiError(error); }
+    if (scopeActive(scope)) motionCatalog.value = result;
+  } catch (error) { if (scopeActive(scope)) motionError.value = formatApiError(error); }
 }
 
 function upsert(character: LibraryCharacter) {
@@ -145,6 +159,7 @@ function openCreate() {
   if (blocked.value) return;
   formError.value = "";
   editingID.value = "";
+  editingVersion.value = undefined;
   Object.assign(form, {
     name: "",
     category: "原创角色",
@@ -165,6 +180,7 @@ function openEdit(character: LibraryCharacter) {
   if (blocked.value) return;
   formError.value = "";
   editingID.value = character.id;
+  editingVersion.value = character.updatedAt;
   Object.assign(form, {
     name: character.name,
     category: character.category,
@@ -190,28 +206,26 @@ async function saveCharacter() {
     return;
   }
   saving.value = true;
+  const scope = currentScope(), id = editingID.value, expectedUpdatedAt = editingVersion.value;
   loadVersion++; loading.value = false;
   const payload = { ...form, actions: [...form.actions], expressions: [...form.expressions] };
   try {
-    let result: LibraryCharacter;
-    if (editingID.value) {
-      result = await api.patch<LibraryCharacter>(`/api/v1/characters/${editingID.value}`, payload);
-    } else {
-      result = await api.post<LibraryCharacter>("/api/v1/characters", payload);
-    }
-    if (disposed) return;
-    upsert(result);
+    const result = await contentAction.start(id ? { operation: "patch_library_character", path: `/api/v1/characters/${encodeURIComponent(id)}`, method: "PATCH", characterId: id, expectedUpdatedAt } : { operation: "create_library_character", path: "/api/v1/characters", method: "POST" }, payload);
+    if (!scopeActive(scope)) return;
+    if (!result?.libraryCharacter) { formError.value = contentAction.error; return; }
+    upsert(result.libraryCharacter);
     editorOpen.value = false;
     toast.success("角色设定已保存");
   } catch (error) {
-    if (!disposed) formError.value = recordFailure(error);
+    if (scopeActive(scope)) formError.value = formatApiError(error);
   } finally {
-    saving.value = false;
+    if (scopeActive(scope)) saving.value = false;
   }
 }
 
 async function openHistory(character: LibraryCharacter) {
   const version = ++historyVersion;
+  const scope = currentScope();
   historyCharacter.value = character;
   historyVersions.value = [];
   historyOpen.value = true;
@@ -219,44 +233,50 @@ async function openHistory(character: LibraryCharacter) {
   historyError.value = "";
   try {
     const result = await api.get<CharacterVersion[]>(`/api/v1/characters/${character.id}/versions`);
-    if (!disposed && version === historyVersion) historyVersions.value = result;
+    if (scopeActive(scope) && version === historyVersion) historyVersions.value = result;
   } catch (error) {
-    if (!disposed && version === historyVersion) historyError.value = formatApiError(error);
+    if (scopeActive(scope) && version === historyVersion) historyError.value = formatApiError(error);
   } finally {
-    if (!disposed && version === historyVersion) historyLoading.value = false;
+    if (scopeActive(scope) && version === historyVersion) historyLoading.value = false;
   }
 }
 
 async function restoreVersion(version: CharacterVersion) {
   if (!historyCharacter.value || blocked.value) return;
   if (!window.confirm(`恢复「${historyCharacter.value.name}」到版本 ${version.version}？当前设定会先保留为历史版本。`)) return;
+  const scope = currentScope(), character = historyCharacter.value;
   restoringVersionID.value = version.id;
   try {
-    const restored = await api.post<LibraryCharacter>(`/api/v1/characters/${historyCharacter.value.id}/versions/${version.id}/restore`);
-    if (disposed) return;
+    const result = await contentAction.start({ operation: "restore_library_character", path: `/api/v1/characters/${encodeURIComponent(character.id)}/versions/${encodeURIComponent(version.id)}/restore`, method: "POST", characterId: character.id, versionId: version.id, expectedUpdatedAt: character.updatedAt });
+    if (!scopeActive(scope)) return;
+    const restored = result?.libraryCharacter;
+    if (!restored) { historyError.value = contentAction.error; return; }
     upsert(restored);
     historyCharacter.value = restored;
     toast.success(`已恢复到版本 ${version.version}`);
     await openHistory(restored);
   } catch (error) {
-    if (!disposed) historyError.value = recordFailure(error);
+    if (scopeActive(scope)) historyError.value = formatApiError(error);
   } finally {
-    restoringVersionID.value = "";
+    if (scopeActive(scope)) restoringVersionID.value = "";
   }
 }
 
 async function duplicateCharacter(character: LibraryCharacter) {
   if (blocked.value) return;
+  const scope = currentScope();
   duplicatingID.value = character.id;
   try {
-    const duplicate = await api.post<LibraryCharacter>(`/api/v1/characters/${character.id}/duplicate`);
-    if (disposed) return;
+    const result = await contentAction.start({ operation: "duplicate_library_character", path: `/api/v1/characters/${encodeURIComponent(character.id)}/duplicate`, method: "POST", characterId: character.id, expectedUpdatedAt: character.updatedAt });
+    if (!scopeActive(scope)) return;
+    const duplicate = result?.libraryCharacter;
+    if (!duplicate) { historyError.value = contentAction.error; return; }
     upsert(duplicate);
     toast.success(`已复制为「${duplicate.name}」`);
   } catch (error) {
-    if (!disposed) historyError.value = recordFailure(error);
+    if (scopeActive(scope)) historyError.value = formatApiError(error);
   } finally {
-    duplicatingID.value = "";
+    if (scopeActive(scope)) duplicatingID.value = "";
   }
 }
 
@@ -273,18 +293,20 @@ function portraitPrompt(character: LibraryCharacter) {
 async function estimatePortrait() {
   if (!generationTarget.value) return;
   const version = ++estimateVersion;
+  const scope = currentScope();
   estimateLoading.value = true; estimateError.value = ""; generationEstimate.value = null;
   const character = generationTarget.value;
   try {
     const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { capability: "character", prompt: portraitPrompt(character), parameters: { characterId: character.id, style: character.style, ratio: "1:1" } });
-    if (!disposed && version === estimateVersion) generationEstimate.value = result;
-  } catch (error) { if (!disposed && version === estimateVersion) estimateError.value = formatApiError(error); }
-  finally { if (!disposed && version === estimateVersion) estimateLoading.value = false; }
+    if (scopeActive(scope) && version === estimateVersion) generationEstimate.value = result;
+  } catch (error) { if (scopeActive(scope) && version === estimateVersion) estimateError.value = formatApiError(error); }
+  finally { if (scopeActive(scope) && version === estimateVersion) estimateLoading.value = false; }
 }
 
 async function confirmPortrait() {
   const character = generationTarget.value;
   if (!character || blocked.value || estimateLoading.value || !generationEstimate.value?.canRun) return;
+  const scope = currentScope();
   generationTarget.value = null;
   generatingID.value = character.id;
   actionError.value = ""; activeJob.value = null;
@@ -293,32 +315,35 @@ async function confirmPortrait() {
       prompt: portraitPrompt(character),
       style: character.style,
     });
-    if (disposed) return;
+    if (!scopeActive(scope)) return;
     activeJob.value = job;
     await observePortrait(job.id, character.id);
   } catch (error) {
-    if (!disposed) recordFailure(error);
-  } finally { if (!disposed) generatingID.value = ""; }
+    if (scopeActive(scope)) recordFailure(error);
+  } finally { if (scopeActive(scope)) generatingID.value = ""; }
 }
 
 async function observePortrait(jobID: string, characterID: string) {
+  const scope = currentScope();
   generatingID.value = characterID; reconnecting.value = false;
   actionError.value = "";
   watcher?.cancel();
-  watcher = watchJob(jobID, (progress) => { if (!disposed) activeJob.value = progress; });
+  const currentWatcher = watchJob(jobID, (progress) => { if (scopeActive(scope)) activeJob.value = progress; });
+  watcher = currentWatcher;
   try {
-    await watcher.promise;
-    if (disposed) return;
+    await currentWatcher.promise;
+    if (!scopeActive(scope)) return;
     generatingID.value = "";
     await load();
+    if (!scopeActive(scope)) return;
     if (loadError.value) actionError.value = "形象生成已结束，但角色列表未能刷新，请重试加载。";
     else toast.success("角色形象已更新并保存版本");
-    try { await session.refreshProfile(); } catch { toast.info("形象已生成，积分余额暂未刷新。"); }
+    try { await session.refreshProfile(); } catch { if (scopeActive(scope)) toast.info("形象已生成，积分余额暂未刷新。"); }
   } catch (error) {
-    if (disposed) return;
+    if (!scopeActive(scope)) return;
     actionError.value = formatApiError(error);
     reconnecting.value = activeJob.value?.status !== "failed" && activeJob.value?.status !== "canceled";
-  } finally { if (!disposed) { generatingID.value = ""; watcher = null; } }
+  } finally { if (scopeActive(scope) && watcher === currentWatcher) { generatingID.value = ""; watcher = null; } }
 }
 
 async function reconnectPortrait() {
@@ -331,15 +356,17 @@ async function reconnectPortrait() {
 
 async function confirmDelete(character: LibraryCharacter) {
   if (blocked.value || !window.confirm(`删除角色「${character.name}」及其角色库历史？正在被作品使用的角色不能删除。`)) return;
+  const scope = currentScope();
   deletingID.value = character.id; actionError.value = "";
   loadVersion++; loading.value = false;
   try {
-    await api.delete(`/api/v1/characters/${character.id}`);
-    if (disposed) return;
+    const result = await contentAction.start({ operation: "delete_library_character", path: `/api/v1/characters/${encodeURIComponent(character.id)}`, method: "DELETE", characterId: character.id, expectedUpdatedAt: character.updatedAt });
+    if (!scopeActive(scope)) return;
+    if (!result) { actionError.value = contentAction.error; return; }
     characters.value = characters.value.filter((item) => item.id !== character.id);
     toast.success("角色已删除");
-  } catch (error) { if (!disposed) recordFailure(error); }
-  finally { deletingID.value = ""; }
+  } catch (error) { if (scopeActive(scope)) actionError.value = formatApiError(error); }
+  finally { if (scopeActive(scope)) deletingID.value = ""; }
 }
 
 async function openUse(character: LibraryCharacter) {
@@ -351,32 +378,85 @@ async function openUse(character: LibraryCharacter) {
 }
 
 async function loadWorks() {
-  if (disposed || adding.value) return;
+  if (disposed || adding.value || !session.user?.id) return;
   const version = ++worksVersion;
+  const scope = currentScope();
   worksLoading.value = true; worksError.value = "";
   try {
     const result = await api.get<WorkList>("/api/v1/works", { type: "book", q: worksSearch.value.trim(), page: worksPage.value, pageSize: 12 });
-    if (disposed || version !== worksVersion) return;
+    if (!scopeActive(scope) || version !== worksVersion) return;
     works.value = result.items.filter((work) => work.type === "book");
     worksTotal.value = result.total;
     if (!works.value.some((work) => work.id === selectedWorkID.value)) selectedWorkID.value = "";
-  } catch (error) { if (!disposed && version === worksVersion) worksError.value = formatApiError(error); }
-  finally { if (!disposed && version === worksVersion) worksLoading.value = false; }
+  } catch (error) { if (scopeActive(scope) && version === worksVersion) worksError.value = formatApiError(error); }
+  finally { if (scopeActive(scope) && version === worksVersion) worksLoading.value = false; }
 }
 
 async function addToWork() {
   if (!selectedCharacter.value || !selectedWorkID.value || blocked.value) return;
+  const scope = currentScope(), character = selectedCharacter.value, workID = selectedWorkID.value;
+  const expectedUpdatedAt = works.value.find((work) => work.id === workID)?.updatedAt;
   adding.value = true; useError.value = "";
   try {
-    await api.post<Character>(`/api/v1/characters/${selectedCharacter.value.id}/use`, { workId: selectedWorkID.value });
-    if (disposed) return;
+    const result = await contentAction.start({ operation: "use_library_character", path: `/api/v1/characters/${encodeURIComponent(character.id)}/use`, method: "POST", characterId: character.id, workId: workID, expectedUpdatedAt }, { workId: workID });
+    if (!scopeActive(scope)) return;
+    if (!result?.character) { useError.value = contentAction.error; return; }
     useOpen.value = false;
     toast.success("角色已加入作品");
     adding.value = false;
     await load();
   } catch (error) {
-    if (!disposed) useError.value = recordFailure(error);
-  } finally { adding.value = false; }
+    if (scopeActive(scope)) useError.value = formatApiError(error);
+  } finally { if (scopeActive(scope)) adding.value = false; }
+}
+
+function applyContentReceipt(receipt: ContentReceipt) {
+  if (receipt.libraryCharacter) upsert(receipt.libraryCharacter);
+  if (receipt.operation === "delete_library_character") characters.value = characters.value.filter((character) => character.id !== receipt.characterId);
+  editorOpen.value = false; useOpen.value = false; contentReentry.value = false;
+  formError.value = ""; useError.value = ""; actionError.value = ""; historyError.value = ""; contentRetryError.value = "";
+  if (historyCharacter.value?.id === receipt.characterId && receipt.libraryCharacter) historyCharacter.value = receipt.libraryCharacter;
+  if (receipt.operation === "delete_library_character" && historyCharacter.value?.id === receipt.characterId) { historyOpen.value = false; historyCharacter.value = null; historyVersions.value = []; }
+}
+
+async function inspectContentOperation() {
+  const scope = currentScope();
+  const receipt = await contentAction.inspect();
+  if (!scopeActive(scope) || !receipt) return;
+  applyContentReceipt(receipt);
+  toast.success("原角色操作已确认");
+  await load();
+}
+
+function editOriginalOperation() {
+  if (!contentAction.canRetry || !contentAction.pending) return;
+  Object.assign(retryForm, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
+  if (contentAction.hasOriginalBody && retryHasCharacterInput.value) Object.assign(retryForm, { ...form, actions: [...form.actions], expressions: [...form.expressions] });
+  contentRetryError.value = "";
+  contentReentry.value = true;
+}
+
+function toggleRetryMotion(key: "actions" | "expressions", item: string) {
+  if (retryForm[key].includes(item)) retryForm[key] = retryForm[key].filter((value) => value !== item);
+  else if (retryForm[key].length < 4) retryForm[key] = [...retryForm[key], item];
+}
+
+async function retryContentOperation(reentered = false) {
+  if (!contentAction.canRetry) return;
+  if (reentered && retryHasCharacterInput.value && retryFields.value.includes("name") && !retryForm.name.trim()) { contentRetryError.value = "请重新填写原角色名称。"; return; }
+  const scope = currentScope();
+  const body = reentered ? retryHasCharacterInput.value ? { ...retryForm, actions: [...retryForm.actions], expressions: [...retryForm.expressions] } : {} : undefined;
+  const receipt = await contentAction.retryOriginal(body);
+  if (!scopeActive(scope)) return;
+  if (!receipt) { contentRetryError.value = contentAction.error; return; }
+  applyContentReceipt(receipt);
+  toast.success("原角色操作已确认");
+  await load();
+}
+
+function abandonContentOperation() {
+  if (!contentAction.canAbandon || !window.confirm("只清除本页的恢复标识，服务器上的原操作仍可能完成。确认已核对当前角色后放弃本地恢复？")) return;
+  if (contentAction.abandon()) { contentReentry.value = false; contentRetryError.value = ""; editorOpen.value = false; void load(); }
 }
 
 function dateLabel(value: string) {
@@ -385,8 +465,24 @@ function dateLabel(value: string) {
 }
 
 watch(imagePreview, () => { imageFailed.value = false; });
-onMounted(() => { void load(); void loadMotion(); });
-onBeforeUnmount(() => { disposed = true; loadVersion++; historyVersion++; worksVersion++; estimateVersion++; watcher?.cancel(); });
+watch(() => [session.user?.id, session.generation], () => {
+  accountEpoch++; loadVersion++; historyVersion++; worksVersion++; estimateVersion++;
+  watcher?.cancel(); watcher = null;
+  characters.value = []; works.value = []; historyVersions.value = [];
+  loading.value = false; historyLoading.value = false; worksLoading.value = false; estimateLoading.value = false;
+  saving.value = false; adding.value = false; deletingID.value = ""; duplicatingID.value = ""; restoringVersionID.value = ""; generatingID.value = "";
+  editorOpen.value = false; useOpen.value = false; historyOpen.value = false; contentReentry.value = false;
+  editingID.value = ""; editingVersion.value = undefined; selectedCharacter.value = null; selectedWorkID.value = ""; historyCharacter.value = null;
+  imagePreview.value = null; generationTarget.value = null; generationEstimate.value = null; activeJob.value = null; reconnecting.value = false; uncertain.value = false;
+  worksPage.value = 1; worksTotal.value = 0; worksSearch.value = ""; search.value = ""; activeCategory.value = "全部"; imageFilter.value = "all";
+  loadError.value = ""; actionError.value = ""; formError.value = ""; historyError.value = ""; worksError.value = ""; useError.value = ""; estimateError.value = ""; contentRetryError.value = "";
+  Object.assign(form, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
+  Object.assign(retryForm, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
+  contentAction.restore();
+  void load(); void loadMotion();
+}, { flush: "sync" });
+onMounted(() => { contentAction.restore(); void load(); void loadMotion(); });
+onBeforeUnmount(() => { disposed = true; accountEpoch++; loadVersion++; historyVersion++; worksVersion++; estimateVersion++; watcher?.cancel(); contentAction.reset(); });
 </script>
 
 <template>
@@ -439,7 +535,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; historyVersion++; worksV
           <div><img v-if="editingCharacter?.imageUrl" v-media-src="editingCharacter.imageUrl" :alt="form.name" /><span v-else>{{ form.name.slice(0, 1) || "?" }}</span><small>保存设定后可单独生成形象</small></div>
           <p>建议固定发型、服装与标志性物件。参考图应主体清晰、避免多人混杂。</p>
         </div>
-        <fieldset class="character-editor-form" :disabled="saving || uncertain">
+        <fieldset class="character-editor-form" :disabled="saving || uncertain || contentAction.blocked">
           <div class="field-row"><label class="field"><span>角色名称 <small>必填</small></span><input ref="nameInput" v-model="form.name" maxlength="30" placeholder="例如：小满" /></label><label class="field"><span>类别</span><select v-model="form.category"><option v-if="!categoryOptions.includes(form.category)">{{ form.category }}</option><option v-for="category in categoryOptions" :key="category">{{ category }}</option></select></label></div>
           <label class="field"><span>故事中的身份</span><input v-model="form.role" placeholder="例如：云朵邮局的小邮递员" /></label>
           <div class="field-row"><label class="field"><span>年龄</span><input v-model="form.age" placeholder="8 岁" /></label><label class="field"><span>性别</span><input v-model="form.gender" placeholder="不限定" /></label></div>
@@ -486,7 +582,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; historyVersion++; worksV
         </article>
       </div>
       <div v-else class="small-empty">该角色还没有历史版本。</div>
-      <div class="character-version-note"><AppIcon name="shield" :size="15" /><p>恢复不会删除当前设定，而是追加一个新版本；每个角色最多保留 20 个历史版本。</p></div>
+      <div class="character-version-note"><AppIcon name="shield" :size="15" /><p>恢复会追加一个新版本，原设定和形象继续保留；已加入作品的角色不会自动替换。</p></div>
       <template #footer>
         <button class="secondary-button" :disabled="blocked" @click="historyCharacter && duplicateCharacter(historyCharacter)">
           <AppIcon name="copy" :size="14" /> {{ duplicatingID ? "复制中…" : "复制当前角色" }}
@@ -499,6 +595,20 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; historyVersion++; worksV
       <template #footer><button class="secondary-button" @click="generationTarget = null">取消</button><button class="primary-button" :disabled="estimateLoading || !generationEstimate?.canRun || blocked" @click="confirmPortrait">确认生成</button></template>
     </AppModal>
     <AppModal :open="Boolean(imagePreview)" :title="imagePreview?.name || '角色形象'" width="800px" @close="imagePreview = null"><p v-if="imageFailed" class="role-feedback" role="alert">图片暂时无法读取，请稍后重试。</p><img v-else class="role-image-preview" v-media-src="imagePreview?.imageUrl" :alt="imagePreview?.name" @error="imageFailed = true" /></AppModal>
+    <ContentRecovery :open="contentAction.needsCheck && !contentReentry" :busy="contentAction.checking" :retry-busy="contentAction.submitting" :error="contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" @inspect="inspectContentOperation" @retry="retryContentOperation()" @edit="editOriginalOperation" @abandon="abandonContentOperation" />
+    <AppModal :open="contentReentry && Boolean(contentAction.pending)" title="重新填写原角色操作" :closable="!contentAction.submitting" width="720px" @close="contentReentry = false">
+      <p class="field-hint">沿用上次选择的角色、历史版本和目标作品。原操作标识与原版本保持一致；重新填写的内容不同会提示冲突，请继续查询原结果。</p>
+      <div v-if="contentRetryError" class="role-feedback" role="alert">{{ contentRetryError }}</div>
+      <fieldset v-if="retryHasCharacterInput" class="character-editor-form" :disabled="contentAction.submitting">
+        <template v-for="field in retryTextFields" :key="field.key"><label v-if="retryFields.includes(field.key)" class="field"><span>{{ field.label }}</span><input v-model="retryForm[field.key]" :aria-label="field.label" :maxlength="field.key === 'name' ? 30 : undefined" /></label></template>
+        <label v-if="retryFields.includes('appearance')" class="field"><span>原外观描述</span><textarea v-model="retryForm.appearance" rows="3" aria-label="原外观描述" /></label>
+        <label v-if="retryFields.includes('prompt')" class="field"><span>原生成提示词</span><textarea v-model="retryForm.prompt" rows="3" aria-label="原生成提示词" /></label>
+        <div v-if="retryFields.includes('actions')" class="character-motion-picker"><span>原常用动作 <small>{{ retryForm.actions.length }} / 4</small></span><div><button v-for="action in Array.from(new Set([...motionCatalog.actions, ...retryForm.actions]))" :key="action" type="button" :aria-pressed="retryForm.actions.includes(action)" :class="{ active: retryForm.actions.includes(action) }" :disabled="!retryForm.actions.includes(action) && retryForm.actions.length >= 4" @click="toggleRetryMotion('actions', action)">{{ action }}</button></div></div>
+        <div v-if="retryFields.includes('expressions')" class="character-motion-picker"><span>原表情 <small>{{ retryForm.expressions.length }} / 4</small></span><div><button v-for="expression in Array.from(new Set([...motionCatalog.expressions, ...retryForm.expressions]))" :key="expression" type="button" :aria-pressed="retryForm.expressions.includes(expression)" :class="{ active: retryForm.expressions.includes(expression) }" :disabled="!retryForm.expressions.includes(expression) && retryForm.expressions.length >= 4" @click="toggleRetryMotion('expressions', expression)">{{ expression }}</button></div></div>
+      </fieldset>
+      <p v-else class="field-hint">本次操作无需重填角色设定。确认继续后会显式重试原操作，不会新建其他请求。</p>
+      <template #footer><button class="secondary-button" :disabled="contentAction.submitting" @click="contentReentry = false">返回核对</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryContentOperation(true)">{{ contentAction.submitting ? '正在提交原请求…' : '使用原请求重试' }}</button></template>
+    </AppModal>
   </div>
 </template>
 

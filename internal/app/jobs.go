@@ -346,6 +346,10 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			return nil, exportErr
 		}
 	}
+	creativeSource, sourceErr := s.captureCreativeGenerationSourceLocked(ownerID, input)
+	if sourceErr != nil {
+		return nil, sourceErr
+	}
 	rule, ok := s.pricing[capability]
 	if !ok {
 		return nil, apperr.BadRequest("该能力尚未配置价格")
@@ -376,15 +380,16 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 	job := &ai.Job{
 		RequestID:  input.RequestID,
 		RequestKey: requestKey, RequestHash: requestHash,
-		ID:         jobID,
-		OwnerID:    ownerID,
-		WorkID:     input.WorkID,
-		Capability: capability,
-		Provider:   provider,
-		Model:      model,
-		Status:     ai.JobQueued,
-		Progress:   0,
-		Stage:      "等待执行",
+		CreativeSourceStamp: creativeSource,
+		ID:                  jobID,
+		OwnerID:             ownerID,
+		WorkID:              input.WorkID,
+		Capability:          capability,
+		Provider:            provider,
+		Model:               model,
+		Status:              ai.JobQueued,
+		Progress:            0,
+		Stage:               "等待执行",
 		Input: map[string]any{
 			"prompt":     strings.TrimSpace(input.Prompt),
 			"parameters": parameters,

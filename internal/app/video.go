@@ -16,45 +16,7 @@ import (
 )
 
 func (s *Service) CreateVideoProject(userID string, input video.CreateProjectInput) (*WorkDetail, error) {
-	if !input.AgreementAccepted {
-		return nil, apperr.BadRequest("首次使用视频创作前，请阅读并同意视频服务协议")
-	}
-	theme := strings.TrimSpace(input.Theme)
-	if theme == "" {
-		return nil, apperr.BadRequest("请先写下视频想讲的故事")
-	}
-	detail, err := s.CreateWork(userID, content.CreateWorkInput{
-		Type:     content.WorkTypeVideo,
-		Title:    strings.TrimSpace(input.Title),
-		Theme:    theme,
-		Genre:    strings.TrimSpace(input.Genre),
-		Style:    strings.TrimSpace(input.Style),
-		Ratio:    normalizeVideoRatio(input.Ratio),
-		Language: "zh-CN",
-	})
-	if err != nil {
-		return nil, err
-	}
-	agreementVersion := strings.TrimSpace(input.AgreementVersion)
-	if agreementVersion == "" {
-		agreementVersion = identity.AgreementVersion
-	}
-	s.mu.Lock()
-	project := s.videos[detail.Work.ID]
-	if project == nil {
-		s.mu.Unlock()
-		return nil, apperr.Internal("视频项目初始化失败")
-	}
-	now := time.Now().UTC()
-	project.Step = video.StepStory
-	project.Theme = theme
-	project.AgreementVersion = agreementVersion
-	project.AgreementAcceptedAt = &now
-	project.UpdatedAt = now
-	result := copyValue(*project)
-	s.mu.Unlock()
-	detail.Video = &result
-	return detail, nil
+	return s.CreateVideoProjectContext(context.Background(), identity.Actor{UserID: userID}, input, "")
 }
 
 func (s *Service) GetVideoProject(userID, workID string) (*video.Project, error) {
@@ -75,102 +37,7 @@ func (s *Service) cachedVideoProject(userID, workID string) (*video.Project, err
 }
 
 func (s *Service) PatchVideoProject(userID, workID string, input video.PatchProjectInput) (*video.Project, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	project, appErr := s.videoProjectLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	work := s.works[workID]
-	if work == nil {
-		return nil, apperr.NotFound("视频作品不存在")
-	}
-	if err := video.ValidatePatch(input); err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
-		return nil, err
-	}
-	nextProject, nextWork := copyValue(*project), copyValue(*work)
-	project, work = &nextProject, &nextWork
-	if input.Step != nil {
-		project.Step = *input.Step
-	}
-	if input.Theme != nil {
-		project.Theme = strings.TrimSpace(*input.Theme)
-	}
-	if input.Genre != nil {
-		project.Genre = strings.TrimSpace(*input.Genre)
-	}
-	if input.Script != nil {
-		project.Script = strings.TrimSpace(*input.Script)
-	}
-	if input.Summary != nil {
-		project.Summary = strings.TrimSpace(*input.Summary)
-	}
-	if input.Moral != nil {
-		project.Moral = strings.TrimSpace(*input.Moral)
-	}
-	if input.Style != nil && strings.TrimSpace(*input.Style) != "" {
-		project.Style = strings.TrimSpace(*input.Style)
-		work.Style = project.Style
-	}
-	if input.Ratio != nil {
-		project.Ratio = normalizeVideoRatio(*input.Ratio)
-		work.Ratio = project.Ratio
-	}
-	if input.Voice != nil {
-		project.Voice = strings.TrimSpace(*input.Voice)
-	}
-	if input.MusicID != nil {
-		project.MusicID = strings.TrimSpace(*input.MusicID)
-	}
-	if input.MusicTitle != nil {
-		project.MusicTitle = strings.TrimSpace(*input.MusicTitle)
-	}
-	if input.SubtitleStyle != nil {
-		project.SubtitleStyle = normalizeSubtitleStyle(*input.SubtitleStyle)
-	}
-	if input.SubtitleFontSize != nil {
-		project.SubtitleFontSize = clampInt(*input.SubtitleFontSize, 28, 64)
-	}
-	if input.SubtitlePosition != nil {
-		project.SubtitlePosition = normalizeSubtitlePosition(*input.SubtitlePosition)
-	}
-	if input.CoverTitle != nil {
-		project.CoverTitle = strings.TrimSpace(*input.CoverTitle)
-	}
-	if input.CoverSubtitle != nil {
-		project.CoverSubtitle = strings.TrimSpace(*input.CoverSubtitle)
-	}
-	if input.CoverURL != nil {
-		project.CoverURL = strings.TrimSpace(*input.CoverURL)
-		work.CoverURL = project.CoverURL
-	}
-	if input.AgreementAccepted != nil {
-		now := time.Now().UTC()
-		project.AgreementVersion = strings.TrimSpace(valueOr(input.AgreementVersion, identity.AgreementVersion))
-		project.AgreementAcceptedAt = &now
-	}
-	if input.Shots != nil {
-		project.Shots = sanitizeVideoShots(*input.Shots)
-	}
-	project.Duration = 0
-	for _, shot := range project.Shots {
-		project.Duration += shot.Duration
-	}
-	if input.Duration != nil && len(project.Shots) == 0 {
-		project.Duration = clampFloat(*input.Duration, 1, 300)
-	}
-	now := time.Now().UTC()
-	project.UpdatedAt = now
-	work.UpdatedAt = now
-	work.PageCount = len(project.Shots)
-	s.videos[workID] = project
-	s.works[workID] = work
-	s.markDirtyLocked()
-	result := copyValue(*project)
-	return &result, nil
+	return s.PatchVideoProjectContext(context.Background(), identity.Actor{UserID: userID}, workID, input, "")
 }
 
 func (s *Service) GenerateVideoScript(userID, workID string, requestIDs ...string) (*ai.Job, error) {

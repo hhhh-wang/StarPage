@@ -979,10 +979,11 @@ test("角色库：动作达到四项后禁选新项，取消一个后允许替�
 
 test("角色库：作品选择使用服务端星页筛选，复用调用独立幂等接口", async (t) => {
   const requests = []; const writes = []; const pendingUse = deferred();
+  const originalBookVersion = "2026-01-01T00:00:00.123456789Z";
   const page = mountPage("RolesView.vue", { get: async (url, query) => {
     requests.push({ url, query });
     if (url.includes("character-motion")) return { actions: [], expressions: [] };
-    if (url.endsWith("/works")) return list([{ id: "book-one", type: "book", title: "星页作品" }, { id: "video-one", type: "video" }], 25);
+    if (url.endsWith("/works")) return list([{ id: "book-one", type: "book", title: "星页作品", updatedAt: originalBookVersion }, { id: "video-one", type: "video" }], 25);
     return [roleFixture()];
   }, post: (url, body) => { writes.push({ url, body }); return pendingUse.promise; } });
   t.after(page.unmount); await settle();
@@ -992,7 +993,8 @@ test("角色库：作品选择使用服务端星页筛选，复用调用独立�
   page.state.selectedWorkID.value = "book-one";
   const first = page.state.addToWork(); await page.state.addToWork();
   assert.equal(writes.length, 1); assert.equal(writes[0].url, "/api/v1/characters/role-test/use"); assert.equal(writes[0].body.workId, "book-one");
-  pendingUse.resolve({ id: "book-character", sourceLibraryId: "role-test" }); await first;
+  assert.equal(writes[0].body.expectedUpdatedAt, originalBookVersion); assert.match(writes[0].body.requestKey, /^[a-f\d-]{36}$/);
+  pendingUse.resolve({ id: "book-character", sourceLibraryId: "role-test", bookUpdatedAt: "2026-01-01T00:00:01.123456789Z" }); await first;
   assert.equal(page.state.useOpen.value, false);
 });
 
@@ -1037,13 +1039,39 @@ const cardRoute = () => ({ params: { id: "card-work" } });
 
 test("卡牌：保存套组不能覆盖未保存卡面，所有改动卡牌都提交", async (t) => {
   const writes = [];
-  const page = mountPage("CardWorkshopView.vue", cardAPI({ patch: async (url, body) => { writes.push({ url, body }); return cardFixture(); } }), { route: cardRoute() });
+  const originalTime = "2026-01-01T00:00:02.123456789Z";
+  const current = cardFixture(); let serial = 0;
+  Object.assign(current.set, { ownerId: "page-owner-test", mode: "custom", createdAt: originalTime, updatedAt: originalTime });
+  Object.assign(current.theme, { version: 1, enabled: true, createdAt: originalTime, updatedAt: originalTime });
+  current.cards.forEach((card, index) => Object.assign(card, { setId: current.set.id, ownerId: current.set.ownerId, index: index + 1, status: "ready", createdAt: originalTime, updatedAt: originalTime }));
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const page = mountPage("CardWorkshopView.vue", cardAPI({
+    get: async url => url.includes("/works/") ? { work: { id: current.set.workId, ownerId: current.set.ownerId, type: "card", status: "draft", title: current.set.name, updatedAt: current.set.updatedAt }, cardSet: copy(current) } : copy(current),
+    patch: async (url, body) => {
+      const input = copy(body); writes.push({ url, body: input });
+      const { requestKey, expectedUpdatedAt, ...fields } = input;
+      assert.match(requestKey, /^[A-Za-z0-9_-]{8,100}$/);
+      const updatedAt = `2026-01-01T00:00:${String(3 + serial++).padStart(2, "0")}.123456789Z`;
+      if (url === "/api/v1/cards/card-work") {
+        assert.equal(expectedUpdatedAt, current.set.updatedAt);
+        Object.assign(current.set, fields, { updatedAt });
+        return copy(current);
+      }
+      const card = current.cards.find(card => card.id === url.split("/").at(-1));
+      assert.ok(card); assert.equal(expectedUpdatedAt, card.updatedAt);
+      Object.assign(card, fields, { updatedAt }); current.set.updatedAt = updatedAt;
+      return copy(card);
+    },
+  }), { route: cardRoute() });
   t.after(page.unmount); await settle();
   page.state.project.value.set.name = "更新卡组";
   page.state.project.value.cards[0].name = "第一张新名称";
   page.state.project.value.cards[1].skillDescription = "第二张新技能";
   await page.state.saveAll();
   assert.equal(writes.length, 3);
+  assert.equal(writes[0].body.expectedUpdatedAt, originalTime);
+  assert.equal(writes[1].body.expectedUpdatedAt, originalTime);
+  assert.equal(writes[2].body.expectedUpdatedAt, originalTime);
   assert.equal(writes.find((w) => w.url.endsWith('/cards/card-1')).body.name, "第一张新名称");
   assert.equal(writes.find((w) => w.url.endsWith('/cards/card-2')).body.skillDescription, "第二张新技能");
   assert.equal(page.state.project.value.cards[0].name, "第一张新名称"); assert.equal(page.state.dirty.value, false);
@@ -1051,13 +1079,34 @@ test("卡牌：保存套组不能覆盖未保存卡面，所有改动卡牌都�
 
 test("卡牌：请求中编辑补存，切换卡片等待保存，失败不离开", async (t) => {
   const pending = deferred(); const writes = [];
-  const page = mountPage("CardWorkshopView.vue", cardAPI({ patch: async (_url, body) => { writes.push(body); if(writes.length === 1) return pending.promise; return {}; } }), { route: cardRoute() });
+  const originalTime = "2026-01-01T00:00:02.123456789Z";
+  const current = cardFixture(); let serial = 0;
+  Object.assign(current.set, { ownerId: "page-owner-test", mode: "custom", createdAt: originalTime, updatedAt: originalTime });
+  Object.assign(current.theme, { version: 1, enabled: true, createdAt: originalTime, updatedAt: originalTime });
+  current.cards.forEach((card, index) => Object.assign(card, { setId: current.set.id, ownerId: current.set.ownerId, index: index + 1, status: "ready", createdAt: originalTime, updatedAt: originalTime }));
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const page = mountPage("CardWorkshopView.vue", cardAPI({
+    get: async url => url.includes("/works/") ? { work: { id: current.set.workId, ownerId: current.set.ownerId, type: "card", status: "draft", updatedAt: current.set.updatedAt }, cardSet: copy(current) } : copy(current),
+    patch: async (url, body) => {
+      const input = copy(body); writes.push(input);
+      if (writes.length === 1) await pending.promise;
+      const card = current.cards.find(card => card.id === url.split("/").at(-1));
+      assert.ok(card); assert.equal(input.expectedUpdatedAt, card.updatedAt);
+      assert.match(input.requestKey, /^[A-Za-z0-9_-]{8,100}$/);
+      const { requestKey, expectedUpdatedAt, ...fields } = input;
+      const updatedAt = `2026-01-01T00:00:${String(3 + serial++).padStart(2, "0")}.123456789Z`;
+      Object.assign(card, fields, { updatedAt }); current.set.updatedAt = updatedAt;
+      return copy(card);
+    },
+  }), { route: cardRoute() });
   t.after(page.unmount); await settle();
   page.state.project.value.cards[0].name = "首次修改";
   const save = page.state.saveAll();
   page.state.project.value.cards[0].name = "新增修改";
-  pending.resolve({}); await save;
+  pending.resolve(); await save;
   assert.equal(writes.length, 2); assert.equal(writes[1].name, "新增修改");
+  assert.equal(writes[0].expectedUpdatedAt, originalTime);
+  assert.equal(writes[1].expectedUpdatedAt, "2026-01-01T00:00:03.123456789Z");
   await page.state.selectCard(1); assert.equal(page.state.selectedIndex.value, 1);
 });
 
@@ -1082,14 +1131,29 @@ const videoAPI = (overrides = {}) => ({ get: async (url) => url.includes('/works
 
 test("视频：保存响应不覆盖请求期间新增编辑，跳转等待全部提交", async (t) => {
   const pending = deferred(); const writes = []; let navigated = false;
-  const page = mountPage("VideoCreateView.vue", videoAPI({ patch: async (_url, body) => { writes.push(body); if (writes.length === 1) return pending.promise; return videoFixture().video; } }), { route: videoRoute(), router: { push: async () => { navigated = true; } } });
+  const current = videoFixture();
+  current.work.updatedAt = "2026-01-01T00:00:00.123456789Z";
+  current.video.updatedAt = "2026-01-01T00:00:01.123456789Z";
+  const originalProjectVersion = current.video.updatedAt;
+  const savedFields = body => Object.fromEntries(Object.entries(body).filter(([key]) => !["requestKey", "expectedUpdatedAt"].includes(key)));
+  const page = mountPage("VideoCreateView.vue", videoAPI({ get: async url => url.includes("/works/") ? structuredClone(current) : [], patch: async (_url, body) => {
+    writes.push(structuredClone(body));
+    if (writes.length === 1) return pending.promise;
+    current.video = { ...current.video, ...savedFields(body), updatedAt: "2026-01-01T00:00:04.123456789Z" };
+    current.work.updatedAt = "2026-01-01T00:00:05.123456789Z";
+    return structuredClone(current.video);
+  } }), { route: videoRoute(), router: { push: async () => { navigated = true; } } });
   t.after(page.unmount); await settle();
   page.state.form.script = "第一轮编辑";
   const save = page.state.saveVideo(true);
   page.state.form.script = "请求期间追加内容";
   const exit = page.state.saveAndExit(); assert.equal(navigated, false);
-  pending.resolve(videoFixture().video); await Promise.all([save,exit]);
+  current.video = { ...current.video, ...savedFields(writes[0]), updatedAt: "2026-01-01T00:00:02.123456789Z" };
+  current.work.updatedAt = "2026-01-01T00:00:03.123456789Z";
+  pending.resolve(structuredClone(current.video)); await Promise.all([save,exit]);
   assert.equal(writes.length, 2); assert.equal(writes[1].script, "请求期间追加内容");
+  assert.equal(writes[0].expectedUpdatedAt, originalProjectVersion); assert.equal(writes[1].expectedUpdatedAt, "2026-01-01T00:00:02.123456789Z");
+  assert.match(writes[0].requestKey, /^[a-f\d-]{36}$/); assert.notEqual(writes[1].requestKey, writes[0].requestKey);
   assert.equal(page.state.form.script, "请求期间追加内容"); assert.equal(navigated, true); assert.equal(page.state.dirty.value, false);
 });
 

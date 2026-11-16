@@ -13,9 +13,9 @@ func adminAuthenticationHeaders(w http.ResponseWriter) {
 	w.Header().Set("Pragma", "no-cache")
 }
 
-func adminAuthenticationNoStore(next http.Handler) http.Handler {
+func adminResponseNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/admin/v1/auth/") {
+		if strings.HasPrefix(r.URL.Path, "/api/admin/v1/") {
 			adminAuthenticationHeaders(w)
 		}
 		next.ServeHTTP(w, r)

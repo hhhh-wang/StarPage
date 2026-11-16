@@ -902,12 +902,15 @@ func (s *server) characterLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createLibraryCharacter(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[content.LibraryCharacterInput](w, r)
+	input, err := decodeJSON[struct {
+		content.LibraryCharacterInput
+		RequestKey string `json:"requestKey,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	character, appErr := s.service.CreateLibraryCharacter(userID(r), input)
+	character, appErr := s.service.CreateLibraryCharacterContext(r.Context(), actorFrom(r), input.LibraryCharacterInput, contentRequestKey(r, input.RequestKey))
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -921,12 +924,16 @@ func (s *server) updateLibraryCharacter(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[content.LibraryCharacterInput](w, r)
+	input, err := decodeJSON[struct {
+		content.LibraryCharacterInput
+		RequestKey        string     `json:"requestKey,omitempty"`
+		ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	character, appErr := s.service.UpdateLibraryCharacter(userID(r), characterID, input)
+	character, appErr := s.service.UpdateLibraryCharacterContext(r.Context(), actorFrom(r), characterID, input.LibraryCharacterInput, contentRequestKey(r, input.RequestKey), input.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -940,7 +947,12 @@ func (s *server) deleteLibraryCharacter(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.DeleteLibraryCharacter(userID(r), characterID); appErr != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if appErr := s.service.DeleteLibraryCharacterContext(r.Context(), actorFrom(r), characterID, command.RequestKey, command.ExpectedUpdatedAt); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
@@ -972,7 +984,12 @@ func (s *server) restoreLibraryCharacterVersion(w http.ResponseWriter, r *http.R
 		writeError(w, r, err)
 		return
 	}
-	character, appErr := s.service.RestoreCharacterVersion(userID(r), characterID, versionID)
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	character, appErr := s.service.RestoreCharacterVersionContext(r.Context(), actorFrom(r), characterID, versionID, command.RequestKey, command.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -986,7 +1003,12 @@ func (s *server) duplicateLibraryCharacter(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, err)
 		return
 	}
-	character, appErr := s.service.DuplicateLibraryCharacter(userID(r), characterID)
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	character, appErr := s.service.DuplicateLibraryCharacterContext(r.Context(), actorFrom(r), characterID, command.RequestKey, command.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return

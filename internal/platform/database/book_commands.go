@@ -15,27 +15,33 @@ import (
 )
 
 func readContentCommandLibraryMap(ctx context.Context, tx pgx.Tx, ownerID string) (map[string]content.LibraryCharacter, error) {
-	values, err := queryDomainRows[content.LibraryCharacter](ctx, tx, `SELECT jsonb_build_object('id',id,'ownerId',owner_id,'name',name,'category',category,'role',role,'age',age,'gender',gender,'appearance',appearance,'style',style,'prompt',prompt,'imageUrl',image_url,'refImageUrl',ref_image_url,'actions',actions,'expressions',expressions,'useCount',use_count,'version',version,'createdAt',created_at,'updatedAt',updated_at) FROM library_characters WHERE owner_id=$1`, nil, ownerID)
+	values, err := loadContentLibraryCharacters(ctx, tx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	available, err := libraryCommandSchema(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	result := map[string]content.LibraryCharacter{}
 	for _, value := range values {
-		var body []byte
-		if err := tx.QueryRow(ctx, `SELECT payload #> $2::text[] FROM application_state WHERE id=$1`, applicationStateID, []string{"characters", value.ID}).Scan(&body); err != nil {
-			return nil, err
-		}
-		var original content.LibraryCharacter
-		if len(body) > 0 && string(body) != "null" {
-			if err := json.Unmarshal(body, &original); err != nil {
+		if !available {
+			var body []byte
+			if err := tx.QueryRow(ctx, `SELECT payload #> $2::text[] FROM application_state WHERE id=$1`, applicationStateID, []string{"characters", value.ID}).Scan(&body); err != nil {
 				return nil, err
 			}
-			if original.ID == value.ID && original.OwnerID == value.OwnerID {
-				if original.CreatedAt.Truncate(time.Microsecond).Equal(value.CreatedAt) {
-					value.CreatedAt = original.CreatedAt.UTC()
+			var original content.LibraryCharacter
+			if len(body) > 0 && string(body) != "null" {
+				if err := json.Unmarshal(body, &original); err != nil {
+					return nil, err
 				}
-				if original.UpdatedAt.Truncate(time.Microsecond).Equal(value.UpdatedAt) {
-					value.UpdatedAt = original.UpdatedAt.UTC()
+				if original.ID == value.ID && original.OwnerID == value.OwnerID {
+					if original.CreatedAt.Truncate(time.Microsecond).Equal(value.CreatedAt) {
+						value.CreatedAt = original.CreatedAt.UTC()
+					}
+					if original.UpdatedAt.Truncate(time.Microsecond).Equal(value.UpdatedAt) {
+						value.UpdatedAt = original.UpdatedAt.UTC()
+					}
 				}
 			}
 		}
@@ -144,7 +150,7 @@ func applyContentBookCommand(ctx context.Context, tx pgx.Tx, actor identity.Acto
 		created := content.PrepareCreatedCharacter(*input.CharacterInput, *work, idgen.New("chr"), url, now)
 		book.Characters = append(book.Characters, created)
 		character = &created
-		library := content.LibraryCharacter{ID: created.ID, OwnerID: user.ID, Name: created.Name, Category: created.Category, Role: created.Role, Age: created.Age, Gender: created.Gender, Appearance: created.Appearance, Style: created.Style, Prompt: created.Prompt, ImageURL: created.ImageURL, RefImageURL: created.RefImageURL, Actions: created.Actions, Expressions: created.Expressions, CreatedAt: now}
+		library := content.LibraryCharacter{ID: created.ID, OwnerID: user.ID, Name: created.Name, Category: created.Category, Role: created.Role, Age: created.Age, Gender: created.Gender, Appearance: created.Appearance, Style: created.Style, Prompt: created.Prompt, ImageURL: created.ImageURL, RefImageURL: created.RefImageURL, Actions: created.Actions, Expressions: created.Expressions, Version: 1, CreatedAt: now, UpdatedAt: now}
 		if err := syncLibraryCharacter(ctx, tx, &library, false); err != nil {
 			return nil, nil, err
 		}

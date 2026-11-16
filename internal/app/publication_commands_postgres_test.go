@@ -25,9 +25,9 @@ func TestPostgresPublicationModerationWaitReleasesMutationAndFreezesSource(t *te
 	ctx := context.Background()
 	session, _ := identityRepositoryTestUser(t, s)
 	var work *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(session.User.ID, content.CreateWorkInput{Type: "book", Title: "冻结审核前的星页"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: session.User.ID}, content.CreateWorkInput{Type: "book", Title: "冻结审核前的星页"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

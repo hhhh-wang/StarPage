@@ -510,6 +510,7 @@ func (s *Service) UpdateProfile(userID string, input PatchMeInput) (*identity.Us
 		return nil, apperr.BadRequest(err.Error())
 	}
 	*user = next
+	s.markDirtyLocked()
 	result := copyValue(*user)
 	return &result, nil
 }

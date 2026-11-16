@@ -3,16 +3,20 @@ package httpserver
 import (
 	"net/http"
 
+	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/video"
 )
 
 func (s *server) createVideoProject(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[video.CreateProjectInput](w, r)
+	input, err := decodeJSON[struct {
+		video.CreateProjectInput
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	detail, err := s.service.CreateVideoProject(userID(r), input)
+	detail, err := s.service.CreateVideoProjectContext(r.Context(), actorFrom(r), input.CreateProjectInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -40,12 +44,15 @@ func (s *server) patchVideoProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[video.PatchProjectInput](w, r)
+	input, err := decodeJSON[struct {
+		video.PatchProjectInput
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	project, err := s.service.PatchVideoProject(userID(r), workID, input)
+	project, err := s.service.PatchVideoProjectContext(r.Context(), actorFrom(r), workID, input.PatchProjectInput, contentRequestKey(r, input.RequestKey), input.ExpectedUpdatedAt)
 	if err != nil {
 		writeError(w, r, err)
 		return

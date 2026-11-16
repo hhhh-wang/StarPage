@@ -276,19 +276,20 @@ paths:
     post:
       tags: [Video]
       operationId: createVideoProject
+      description: 当前作者和登记会话在直接事务核对，完整作品、视频项目及协议记录一起提交；requestKey同原输入返回原作品，不重复创建。提交未知先查询原内容命令，封面使用受保护文件准备。
       security: [{ BearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/VideoCreateInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses: { "201": { $ref: "#/components/responses/CreatorWorkDetail" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/video:
     get: { tags: [Video], operationId: getVideoProject, security: [{ BearerAuth: [] }], description: 在作者隔离事务读取当前已提交的完整视频、镜头原顺序、原时长和协议时间；原镜头列表未知时保留 null。回收站作品不可读，存储失败返回 503。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
     patch:
       tags: [Video]
       operationId: patchVideoProject
-      description: 修改前校验整次请求；无效步骤、拒绝协议、重复镜头 ID 或非有限时长返回 400，失败不修改项目和作品元信息。清空镜头时同步作品镜头数量为 0。
+      description: 当前SQL作者、会话、项目和原版本在同一事务核对，修改项目、镜头原顺序及作品元信息，原回执和引用一起提交。无效步骤、协议、重复镜头或非有限时长返回400；expectedUpdatedAt使用视频项目版本，冲突409，requestKey原输入返回原项目，不覆盖后来保存。提交未知先查询原内容命令。
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/VideoProjectPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorVideo" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/works/{workID}/video/script/generate: { post: { tags: [Video, Jobs], operationId: generateVideoScript, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/works/{workID}/video/storyboard/generate: { post: { tags: [Video, Jobs], operationId: generateVideoStoryboard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/works/{workID}/video/shots/{shotID}/generate: { post: { tags: [Video, Jobs], operationId: generateVideoShot, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: shotID, in: path, required: true, schema: { type: string } }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
@@ -298,32 +299,33 @@ paths:
     post:
       tags: [Cards]
       operationId: createCardSet
+      description: 直接事务读取当前作者/会话和启用主题，完整作品、套组及6–16张初始卡牌一起创建，默认12张；初始卡图为空。requestKey同原输入返回原作品，提交未知先查询原内容命令。
       security: [{ BearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardSetInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses: { "201": { $ref: "#/components/responses/CreatorWorkDetail" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/cards/{workID}:
     get: { tags: [Cards], operationId: getCardSet, security: [{ BearerAuth: [] }], description: 在作者隔离事务读取已提交的套组、完整卡面及所属主题；停用主题仍可用于已有套组读取，其他作者及回收站不可读。存储失败不回退旧实例卡面。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
     patch:
       tags: [Cards]
       operationId: patchCardSet
-      description: 先校验套组名称和步骤，再统一应用字段；无效请求返回 400，作品名称及套组不发生部分修改。
+      description: 同事务核对当前SQL归属/会话及套组expectedUpdatedAt，修改套组和作品名称，原回执与引用一起提交。requestKey原输入返回冻结原项目；无效字段400、过期版本409、未知提交503后先查询原内容命令。响应为完整set/theme/cards项目，不只返回套组元信息。
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardSetPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorCardProject" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/cards/{workID}/export: { get: { tags: [Cards, Export], operationId: exportCardSet, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/cards/{workID}/cards:
-    post: { tags: [Cards], operationId: addCard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "201": { $ref: "#/components/responses/Ok" } } }
+    post: { tags: [Cards], operationId: addCard, security: [{ BearerAuth: [] }], description: 当前SQL作者/会话与套组同事务核对，expectedUpdatedAt使用套组版本，追加最多24张；主题存在即可，不给旧套组增加启用门槛。原请求返回同一卡牌，卡牌/数量/引用/原回执一起提交。, parameters: [{ $ref: "#/components/parameters/WorkID" }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "201": { $ref: "#/components/responses/CreatorCard" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/v1/cards/{workID}/cards/{cardID}:
     patch:
       tags: [Cards]
       operationId: patchCard
-      description: 修改前完成名称校验，无效名称返回 400，卡牌类型等其他字段不发生部分修改；保留既有数值限幅规则。
+      description: 同事务核对当前SQL归属、会话、卡牌所属套组及卡牌expectedUpdatedAt，修改完整卡面并维护套组/作品版本和引用。requestKey原输入返回原卡牌；名称及类型校验、既有数值限幅保持，失败不部分修改，未知提交先查询原内容命令。
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
-    delete: { tags: [Cards], operationId: deleteCard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+      responses: { "200": { $ref: "#/components/responses/CreatorCard" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Cards], operationId: deleteCard, security: [{ BearerAuth: [] }], description: 直接事务核对作者/会话、所属套组和卡牌原版本，至少保留一张，删除后重排并维护数量/引用/原回执。无body旧入口兼容，提交未知先GET原内容命令。, parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/v1/cards/{workID}/cards/{cardID}/generate: { post: { tags: [Cards, Jobs], operationId: generateCardArt, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: cardID, in: path, required: true, schema: { type: string } }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/works/{workID}/book:
     parameters: [{ $ref: "#/components/parameters/WorkID" }]
@@ -534,19 +536,20 @@ paths:
     post:
       tags: [Works]
       operationId: createCharacter
+      description: 同一直接事务核对当前用户/会话，创建角色和不可变初始历史、素材引用及原回执。requestKey同原输入返回原角色，生成封面先做受保护文件准备，未知提交先查询原内容命令。
       security: [{ BearerAuth: [] }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LibraryCommandInput" } } } }
+      responses: { "201": { $ref: "#/components/responses/LibraryCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/characters/{characterID}:
     patch:
       tags: [Works]
       operationId: updateCharacter
-      description: 更新角色设定并追加独立版本，保留现有形象；名称不能为空；角色形象生成中返回 409，防止覆盖生成所用设定。
+      description: 直接事务核对当前用户/会话、SQL角色和expectedUpdatedAt，保留归属、形象、创建及使用资料，追加不可变历史与原回执。生成中或过期版本409；原requestKey同输入返回冻结结果，不覆盖后来设定，未知提交先查询原内容命令。
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/CharacterID" }]
-      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/CharacterInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
-    delete: { tags: [Works], operationId: deleteCharacterLibrary, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/CharacterID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LibraryCommandInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/LibraryCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+    delete: { tags: [Works], operationId: deleteCharacterLibrary, security: [{ BearerAuth: [] }], description: 当前SQL用户/会话、角色原版本及真实书本/运行任务引用同事务核对。删除当前与历史，仅清目标旧私有角色回执，独立副本保留，当次删除回执阻止重复写入；不物理删除素材。无body旧入口兼容。, parameters: [{ $ref: "#/components/parameters/CharacterID" }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/v1/characters/{characterID}/generate:
     post:
       tags: [Works, Jobs]
@@ -572,7 +575,7 @@ paths:
       tags: [Works, User]
       operationId: listCharacterVersions
       security: [{ BearerAuth: [] }]
-      description: 返回角色最近 20 个历史版本，按最新版本优先；只允许角色所有者访问。
+      description: 读取SQL保留的完整历史，按最新优先，只允许当前角色所有者。保留原快照及时间精度，早期兼容列表裁剪不删除SQL历史。
       parameters: [{ $ref: "#/components/parameters/CharacterID" }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
   /api/v1/characters/{characterID}/versions/{versionID}/restore:
@@ -580,17 +583,19 @@ paths:
       tags: [Works, User]
       operationId: restoreCharacterVersion
       security: [{ BearerAuth: [] }]
-      description: 恢复历史角色设定；恢复操作追加新版本，不覆盖当前历史。
+      description: 直接事务锁定当前角色与真实SQL历史，重验归属、素材及生成任务，expectedUpdatedAt检测并发。恢复保留当前创建/使用资料，追加新版本及原回执；requestKey同输入返回原恢复，不覆盖后来版本。
       parameters: [{ $ref: "#/components/parameters/CharacterID" }, { name: versionID, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/LibraryCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/characters/{characterID}/duplicate:
     post:
       tags: [Works, User]
       operationId: duplicateCharacter
       security: [{ BearerAuth: [] }]
-      description: 复制角色当前设定和现有形象为新角色，原角色与版本历史不受影响；副本从版本 1 开始。
+      description: 当前SQL作者/会话与原角色版本同事务核对，复制当前设定及形象为独立新角色和初始历史，副本从版本1开始。原requestKey同输入返回同一副本，不重复创建；未知提交先查询原内容命令。
       parameters: [{ $ref: "#/components/parameters/CharacterID" }]
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "201": { $ref: "#/components/responses/LibraryCharacter" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/jobs:
     get:
       tags: [Jobs]
@@ -598,7 +603,7 @@ paths:
       security: [{ BearerAuth: [] }]
       description: 按状态、能力、工具、原 requestKey 或 requestId 查询当前用户的生成历史；筛选、计数与分页读取同一数据库快照，tool 匹配提交时绑定的工具。请求标识用于未确认结果核对，查询无记录不证明原操作未执行。
       parameters: [{ $ref: "#/components/parameters/Status" }, { name: capability, in: query, schema: { type: string } }, { name: tool, in: query, schema: { type: string } }, { name: requestKey, in: query, schema: { type: string, maxLength: 100 } }, { name: requestId, in: query, schema: { type: string, maxLength: 200 } }, { $ref: "#/components/parameters/Page" }, { $ref: "#/components/parameters/PageSize" }]
-      responses: { "200": { $ref: "#/components/responses/Ok" } }
+      responses: { "200": { $ref: "#/components/responses/GenerationJobList" } }
   /api/v1/jobs/estimate:
     post:
       tags: [Jobs]
@@ -608,7 +613,7 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/JobEstimateInput" } } } }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
   /api/v1/jobs/{jobID}:
-    get: { tags: [Jobs], operationId: getJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    get: { tags: [Jobs], operationId: getJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/GenerationJob" } } }
     delete:
       tags: [Jobs]
       operationId: deleteJobHistory
@@ -1444,6 +1449,14 @@ paths:
       parameters: [{ $ref: "#/components/parameters/UserID" }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [amount, reason], properties: { amount: { type: integer, format: int64, not: { const: 0 } }, reason: { type: string, minLength: 1, maxLength: 200 } } } } } }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/admin/v1/content-commands/{requestKey}:
+    get:
+      tags: [Admin, Works, Cards]
+      operationId: adminContentCommandResult
+      security: [{ AdminBearerAuth: [] }]
+      description: 只读本人原内容命令，重新核对当前SQL管理员/MFA/登记会话及原操作权限。平台整理/回收站需works.write，主题维护需ai.write；当前缺works.preview时省略原稿、视频/卡面等私有结构，不将预览设为写前置条件。只返原结果或null，不含私有输入摘要/主体索引；null不证明未执行，客户端只能显式同键原版本重试。响应private/no-store，读取失败不回退缓存。
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/ContentRequestKey" } }]
+      responses: { "200": { $ref: "#/components/responses/ContentCommandResult" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/works:
     get: { tags: [Admin], operationId: adminListWorks, security: [{ AdminBearerAuth: [] }], description: 需要当前 works.read。在同一只读重复读事务核对当前管理员及登记会话，读取未删除作品与当前作者名称；保留原时间精度并按更新时间/ID稳定排序，不返回草稿正文。响应禁止缓存，读取失败为 503/code 1507。, parameters: [{name: q, in: query, schema: {type: string}, description: 标题、当前作者或作品 ID 片段}, {name: status, in: query, schema: {type: string}}, {name: type, in: query, schema: {type: string}}], responses: { "200": { description: 当前作品元信息, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AdminWorkMetadata" } } } }] } } } }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/works/{workID}:
@@ -1458,10 +1471,10 @@ paths:
       tags: [Admin]
       operationId: adminPatchWork
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 works.write。完整校验后修改作品元数据，标签最多 12 个、每个 1–20 字，风格/适龄可清空；系列须属于相同作者。不修改标题、文档或既有发布快照。expectedUpdatedAt 可检测并发冲突；503/code 1504 后先查询核对。
+      description: 直接事务核对当前SQL管理员/MFA/登记会话和works.write，修改作品元信息及同作者系列，原回执与前后值审计一起提交。标签最多12个、每项1–20字，风格/适龄可清空；不改标题、原稿或发布快照。expectedUpdatedAt检测当前SQL冲突，requestKey同输入返回原结果；503/code1504后GET平台原内容命令。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminWorkPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/publications/{publicationID}:
     get:
       tags: [Admin]
@@ -1484,10 +1497,10 @@ paths:
       tags: [Admin]
       operationId: adminPatchSeries
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效管理员的 works.write。编辑名称、说明、标签、推荐与状态，在独立副本完成校验后保存；超过 300 字说明或 8 个标签返回 400，不静默截断，不部分修改。归档保留系列及其作品。
+      description: 直接事务核对当前SQL管理员/MFA/登记会话、works.write及真实作者系列，编辑名称/说明/标签/推荐/排序/状态；保留独立平台规则（标题40字、说明300字、8标签、排序0–9999）。expectedUpdatedAt与requestKey可选，原输入回执和前后值审计一起提交，归档保留系列/作品，失败不部分修改。
       parameters: [{ name: seriesID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminSeriesPatch" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/CreatorSeries" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/works/{workID}/takedown:
     post:
       tags: [Admin]
@@ -1500,9 +1513,9 @@ paths:
   /api/admin/v1/works/trash:
     get: { tags: [Admin], operationId: adminListDeletedWorks, security: [{ AdminBearerAuth: [] }], description: 需要当前 works.read。管理员和登记会话在只读事务核对，仅返回关系表中已软删除的作品元信息，原稿须由详情的独立预览权限读取；按当前作者名称/标题/ID筛选。响应禁止缓存，读取失败为 503/code 1507。, parameters: [{name: q, in: query, schema: {type: string}}], responses: { "200": { description: 当前回收站作品元信息, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AdminWorkMetadata" } } } }] } } } }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/works/{workID}/trash/restore:
-    post: { tags: [Admin], operationId: adminRestoreDeletedWork, security: [{ AdminBearerAuth: [] }], description: 从回收站恢复为草稿；发布快照保持归档，需作者重新发布。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" } } }
+    post: { tags: [Admin], operationId: adminRestoreDeletedWork, security: [{ AdminBearerAuth: [] }], description: 当前管理员/MFA/会话与works.write在直接事务核对，从回收站恢复草稿，原快照归档；原版本/请求可选，重放只返原结果，未知先查询平台原内容命令。无body旧入口兼容。, parameters: [{ $ref: "#/components/parameters/WorkID" }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "200": { $ref: "#/components/responses/CreatorWork" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/works/{workID}/trash:
-    delete: { tags: [Admin], operationId: adminPurgeWork, security: [{ AdminBearerAuth: [] }], description: 需要 works.write。彻底删除回收站作品及其文档、发布快照、审核记录；存在实体订单、存证或排队/运行任务时拒绝。不可撤销，保留审计及素材，不删除订单记录。503/code 1504 后先核对作品与审计。, parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
+    delete: { tags: [Admin], operationId: adminPurgeWork, security: [{ AdminBearerAuth: [] }], description: 当前SQL管理员/MFA/会话和works.write在直接事务核对，检查真实任务/印刷/存证/作业/投稿/展映引用后彻底删除回收站目标和相关私有回执；保留素材、独立业务记录及当次删除结果。requestKey/expectedUpdatedAt可选，未知先GET平台原内容命令，无body旧入口兼容。, parameters: [{ $ref: "#/components/parameters/WorkID" }], requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }, responses: { "200": { $ref: "#/components/responses/ContentPurged" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
   /api/admin/v1/works/{workID}/restore:
     post:
       tags: [Admin]
@@ -1539,24 +1552,25 @@ paths:
       tags: [Admin, Cards]
       operationId: adminCreateCardTheme
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 ai.write。完整校验后创建主题及不可变初始历史，在同一兼容事务提交；503/code1504 时先查询目录核对，不自动新建。
+      description: 当前SQL管理员/MFA/会话与ai.write在直接事务核对，创建主题、不可变初始历史、素材引用、审计和原回执。全局本地SVG保留系统归属，不能伪造用户或升级上传/AI素材审核；requestKey同输入返原主题，未知先GET平台原内容命令。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardThemeInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/card-themes/{themeID}:
     parameters: [{ name: themeID, in: path, required: true, schema: { type: string } }]
     patch:
       tags: [Admin, Cards]
       operationId: adminUpdateCardTheme
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 ai.write。提交完整主题字段，推进版本并追加原历史；已有套组仍可读取停用主题，停用主题不进入新建目录。
+      description: 同一直接事务核对当前SQL管理员/MFA/会话、ai.write和原主题版本，提交完整字段并追加不可变历史/引用/原回执。expectedUpdatedAt检测冲突，requestKey重放不覆盖后来内容；已有套组保留停用主题读取，新建目录和公开素材引用随当前enabled门控。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CardThemeInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
     delete:
       tags: [Admin, Cards]
       operationId: adminDeleteCardTheme
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 ai.write。仍被套组引用时返回 409；删除当前目录项保留已提交 SQL 历史与素材引用，不物理删除历史。
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      description: 当前SQL管理员/MFA/会话和ai.write在直接事务核对，expectedUpdatedAt检测原主题版本。仍被套组引用时409；删除当前目录保留已提交SQL历史与素材引用，不物理删除历史。requestKey原输入返回原删除结果，未知先查询平台原内容命令，无body旧入口兼容。
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/ContentOperationOptions" } } } }
+      responses: { "200": { $ref: "#/components/responses/ContentDeleted" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/card-themes/{themeID}/versions:
     get:
       tags: [Admin, Cards]
@@ -2725,6 +2739,24 @@ components:
     CreatorWorkDetail:
       description: 原内容创建/复制结果的完整结构
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatorWorkDetail" } } }] } } }
+    LibraryCharacter:
+      description: 原角色库命令的完整角色及精确版本
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/LibraryCharacter" } } }] } } }
+    CreatorCardProject:
+      description: 原卡牌套组和完整卡面的项目结果
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/CreatorCardProject" } } }] } } }
+    CreatorCard:
+      description: 原卡牌命令返回的卡面
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/Card" } } }] } } }
+    CreatorVideo:
+      description: 原视频命令返回的完整项目和镜头
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/VideoProject" } } }] } } }
+    GenerationJob:
+      description: 当前作者本人的生成任务，包含服务端只读来源绑定
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/GenerationJob" } } }] } } }
+    GenerationJobList:
+      description: 当前作者任务的同一快照筛选和分页结果
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { type: object, required: [items, total, page, pageSize], properties: { items: { type: array, items: { $ref: "#/components/schemas/GenerationJob" } }, total: { type: integer }, page: { type: integer }, pageSize: { type: integer } } } } }] } } }
     CreatorWork:
       description: 本次内容命令返回的作品元信息
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/AdminWorkMetadata" } } }] } } }
@@ -2888,10 +2920,12 @@ components:
       required: [requestKey, operation, changed, updatedAt]
       properties:
         requestKey: { $ref: "#/components/schemas/ContentRequestKey" }
-        operation: { type: string, enum: [create_work, patch_work, delete_work, restore_work, purge_work, duplicate_work, create_series, patch_series, reorder_series, patch_book, add_character, delete_character, use_library_character] }
+        operation: { type: string, enum: [create_work, patch_work, delete_work, restore_work, purge_work, duplicate_work, create_series, patch_series, reorder_series, patch_book, add_character, delete_character, use_library_character, create_library_character, patch_library_character, delete_library_character, restore_library_character, duplicate_library_character, curate_work, curate_series, create_video, patch_video, create_card_set, patch_card_set, patch_card, add_card, delete_card, upsert_card_theme, delete_card_theme] }
         workId: { type: string }
         seriesId: { type: string }
         characterId: { type: string }
+        cardId: { type: string }
+        themeId: { type: string }
         work: { $ref: "#/components/schemas/AdminWorkMetadata" }
         book: { $ref: "#/components/schemas/CreatorBook" }
         document: { $ref: "#/components/schemas/BookDocument" }
@@ -2899,6 +2933,9 @@ components:
         video: { $ref: "#/components/schemas/VideoProject" }
         cardSet: { $ref: "#/components/schemas/CreatorCardProject" }
         character: { $ref: "#/components/schemas/CreatedCharacter" }
+        libraryCharacter: { $ref: "#/components/schemas/LibraryCharacter" }
+        card: { $ref: "#/components/schemas/Card" }
+        cardTheme: { $ref: "#/components/schemas/CardTheme" }
         changed: { type: boolean }
         purged: { type: boolean }
         updatedAt: { type: string, format: date-time, description: 原提交版本，重放不生成新时间 }
@@ -2908,8 +2945,8 @@ components:
       properties: { workId: { type: string }, step: { type: integer }, theme: { type: string }, genre: { type: string }, ageRange: { type: string }, language: { type: string }, perspective: { type: string }, wordTarget: { type: integer }, deepThink: { type: boolean }, webSearch: { type: boolean }, personification: { type: boolean }, story: { type: string }, synopsis: { type: string }, moral: { type: string }, storyVersion: { type: integer }, characters: { type: [array, "null"], items: { $ref: "#/components/schemas/Character" } }, shots: { type: [array, "null"], items: { type: object } }, updatedAt: { type: string, format: date-time } }
     CreatorCardProject:
       type: object
-      required: [set, cards]
-      properties: { set: { type: object, description: 原卡牌套组完整字段 }, theme: { $ref: "#/components/schemas/CardTheme" }, cards: { type: [array, "null"], items: { $ref: "#/components/schemas/Card" } } }
+      required: [set, theme, cards]
+      properties: { set: { $ref: "#/components/schemas/CardSet" }, theme: { $ref: "#/components/schemas/CardTheme" }, cards: { type: [array, "null"], items: { $ref: "#/components/schemas/Card" } } }
     CreatorWorkDetail:
       type: object
       required: [work]
@@ -3062,7 +3099,7 @@ components:
     VideoCreateInput:
       type: object
       required: [theme, agreementAccepted]
-      properties: { title: { type: string }, theme: { type: string }, genre: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, agreementAccepted: { const: true }, agreementVersion: { type: string } }
+      properties: { title: { type: string }, theme: { type: string }, genre: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, agreementAccepted: { const: true }, agreementVersion: { type: string }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     VideoShot:
       type: object
       required: [id, title, narration, duration, transition, subtitle, status]
@@ -3073,7 +3110,7 @@ components:
       properties: { workId: { type: string }, ownerId: { type: string }, step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string }, subtitleFontSize: { type: integer }, subtitlePosition: { type: string }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementVersion: { type: string }, agreementAcceptedAt: { type: string, format: date-time }, shots: { type: [array, "null"], items: { $ref: "#/components/schemas/VideoShot" } }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     VideoProjectPatch:
       type: object
-      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string, enum: [candy, minimal, storybook] }, subtitleFontSize: { type: integer, minimum: 28, maximum: 64 }, subtitlePosition: { type: string, enum: [top, middle, bottom] }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementAccepted: { type: boolean }, agreementVersion: { type: string }, shots: { type: array, items: { $ref: "#/components/schemas/VideoShot" } } }
+      properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string, enum: [candy, minimal, storybook] }, subtitleFontSize: { type: integer, minimum: 28, maximum: 64 }, subtitlePosition: { type: string, enum: [top, middle, bottom] }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementAccepted: { type: boolean }, agreementVersion: { type: string }, shots: { type: array, items: { $ref: "#/components/schemas/VideoShot" } }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
     VideoExportTicket:
       type: object
       required: [allowed, format, width, height, watermark, expiresAt, project, shots]
@@ -3081,7 +3118,7 @@ components:
     CardThemeInput:
       type: object
       required: [name, prompt]
-      properties: { name: { type: string, minLength: 1, maxLength: 40 }, faction: { type: string, maxLength: 30 }, description: { type: string, maxLength: 300 }, coverUrl: { type: string }, color: { type: string }, tags: { type: array, items: { type: string } }, prompt: { type: string, minLength: 1, maxLength: 500 }, enabled: { type: boolean } }
+      properties: { id: { type: string, maxLength: 200 }, name: { type: string, minLength: 1, maxLength: 40 }, faction: { type: string, maxLength: 30 }, description: { type: string, maxLength: 300 }, coverUrl: { type: string }, color: { type: string }, tags: { type: array, items: { type: string } }, prompt: { type: string, minLength: 1, maxLength: 500 }, enabled: { type: boolean }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
     CardTheme:
       type: object
       required: [id, name, prompt, version, enabled, createdAt, updatedAt]
@@ -3094,17 +3131,22 @@ components:
     CardSetInput:
       type: object
       required: [themeId]
-      properties: { themeId: { type: string }, name: { type: string, maxLength: 40 }, description: { type: string }, cardCount: { type: integer, minimum: 6, maximum: 16 }, mode: { type: string, enum: [preset, custom] } }
+      properties: { themeId: { type: string }, name: { type: string, maxLength: 40 }, description: { type: string }, cardCount: { type: integer, minimum: 6, maximum: 16 }, mode: { type: string, enum: [preset, custom] }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     CardSetPatch:
       type: object
-      properties: { name: { type: string, maxLength: 40 }, description: { type: string }, step: { type: integer, minimum: 1, maximum: 3 } }
+      properties: { name: { type: string, maxLength: 40 }, description: { type: string }, step: { type: integer, minimum: 1, maximum: 3 }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
+    CardSet:
+      type: object
+      additionalProperties: false
+      required: [id, workId, ownerId, themeId, name, description, mode, cardCount, step, createdAt, updatedAt]
+      properties: { id: { type: string }, workId: { type: string }, ownerId: { type: string }, themeId: { type: string }, name: { type: string }, description: { type: string }, mode: { type: string }, cardCount: { type: integer }, step: { type: integer }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     Card:
       type: object
-      required: [id, setId, index, type, name, rarity, status]
-      properties: { id: { type: string }, setId: { type: string }, index: { type: integer }, type: { type: string, enum: [role, item, scene] }, name: { type: string }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer }, attack: { type: integer }, health: { type: integer }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, imageUrl: { type: string }, backColor: { type: string }, backText: { type: string }, status: { type: string } }
+      required: [id, setId, ownerId, index, type, name, rarity, status, createdAt, updatedAt]
+      properties: { id: { type: string }, setId: { type: string }, ownerId: { type: string }, index: { type: integer }, type: { type: string, enum: [role, item, scene] }, name: { type: string }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer }, attack: { type: integer }, health: { type: integer }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, imageUrl: { type: string }, backColor: { type: string }, backText: { type: string }, status: { type: string }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     CardPatch:
       type: object
-      properties: { type: { type: string, enum: [role, item, scene] }, name: { type: string, maxLength: 20 }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer, minimum: 0, maximum: 12 }, attack: { type: integer, minimum: 0, maximum: 30 }, health: { type: integer, minimum: 0, maximum: 40 }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, backColor: { type: string }, backText: { type: string } }
+      properties: { type: { type: string, enum: [role, item, scene] }, name: { type: string, maxLength: 20 }, title: { type: string }, rarity: { type: string, enum: [SSR, SR, R] }, role: { type: string }, cost: { type: integer, minimum: 0, maximum: 12 }, attack: { type: integer, minimum: 0, maximum: 30 }, health: { type: integer, minimum: 0, maximum: 40 }, element: { type: string }, skillName: { type: string }, skillDescription: { type: string }, backstory: { type: string }, backColor: { type: string }, backText: { type: string }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
     NotaryRecord:
       type: object
       required: [id, certificateNo, workId, publicationId, ownerId, title, contentHash, hashAlgorithm, signature, signatureMethod, issuer, status, issuedAt, verificationUrl]
@@ -3150,10 +3192,17 @@ components:
       type: object
       required: [name]
       properties: { name: { type: string }, category: { type: string }, role: { type: string }, age: { type: string }, gender: { type: string }, appearance: { type: string }, style: { type: string }, prompt: { type: string }, refImageUrl: { type: string }, actions: { type: array, maxItems: 4, items: { type: string } }, expressions: { type: array, maxItems: 4, items: { type: string } } }
+    LibraryCommandInput:
+      allOf: [{ $ref: "#/components/schemas/CharacterInput" }, { $ref: "#/components/schemas/ContentOperationOptions" }]
+    LibraryCharacter:
+      type: object
+      additionalProperties: false
+      required: [id, ownerId, name, category, role, age, gender, appearance, style, prompt, imageUrl, version, useCount, createdAt, updatedAt]
+      properties: { id: { type: string }, ownerId: { type: string }, name: { type: string }, category: { type: string }, role: { type: string }, age: { type: string }, gender: { type: string }, appearance: { type: string }, style: { type: string }, prompt: { type: string }, imageUrl: { type: string }, refImageUrl: { type: string }, actions: { type: [array, "null"], items: { type: string } }, expressions: { type: [array, "null"], items: { type: string } }, version: { type: integer, minimum: 1 }, useCount: { type: integer, minimum: 0 }, createdAt: { type: string, format: date-time }, updatedAt: { type: string, format: date-time } }
     CharacterVersion:
       type: object
       required: [id, characterId, version, label, snapshot, createdAt]
-      properties: { id: { type: string }, characterId: { type: string }, version: { type: integer, minimum: 1 }, label: { type: string }, snapshot: { type: object }, createdAt: { type: string, format: date-time } }
+      properties: { id: { type: string }, characterId: { type: string }, version: { type: integer, minimum: 1 }, label: { type: string }, snapshot: { $ref: "#/components/schemas/LibraryCharacter" }, createdAt: { type: string, format: date-time } }
     Character:
       allOf: [{ $ref: "#/components/schemas/CharacterInput" }, { type: object, properties: { id: { type: string }, sourceLibraryId: { type: string, description: 来源角色库 ID，仅复用到作品的角色具备此值 }, imageUrl: { type: string }, status: { type: string }, createdAt: { type: string, format: date-time } } }]
     CreatedCharacter:
@@ -3834,7 +3883,7 @@ components:
       properties: { eventId: { type: string }, orderId: { type: string }, channelTradeNo: { type: string }, amountCents: { type: integer, minimum: 0 }, status: { type: string, enum: [paid, refunded] }, paidAt: { type: string, format: date-time } }
     AdminWorkPatch:
       type: object
-      properties: { tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, style: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, seriesId: { type: string, description: 同作者系列或空字符串 }, expectedUpdatedAt: { type: string, format: date-time } }
+      properties: { tags: { type: array, maxItems: 12, items: { type: string, minLength: 1, maxLength: 20 } }, style: { type: string, maxLength: 40 }, ageRange: { type: string, maxLength: 20 }, seriesId: { type: string, description: 同作者系列或空字符串 }, expectedUpdatedAt: { type: string, format: date-time }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     AdminUserDirectoryRow:
       type: object
       required: [user, account, workCount, publishedWorks]
@@ -4053,7 +4102,7 @@ components:
         errors: { type: array, items: { type: string } }
     AdminSeriesPatch:
       type: object
-      properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string } }, status: { type: string, enum: [draft, published, archived] }, featured: { type: boolean }, sort: { type: integer, minimum: 0, maximum: 9999, description: 后台跨系列运营排序，越小越前 } }
+      properties: { title: { type: string, minLength: 1, maxLength: 40 }, description: { type: string, maxLength: 300 }, tags: { type: array, maxItems: 8, items: { type: string } }, status: { type: string, enum: [draft, published, archived] }, featured: { type: boolean }, sort: { type: integer, minimum: 0, maximum: 9999, description: 后台跨系列运营排序，越小越前 }, expectedUpdatedAt: { type: string, format: date-time }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" } }
     NotificationBroadcastInput:
       type: object
       anyOf: [{ required: [title, body] }, { required: [templateId] }]
@@ -4121,6 +4170,7 @@ components:
         requestId: { type: string, description: 原生成请求标识，随任务与 Worker/供应商请求传递 }
         requestKey: { type: string, description: 作者隔离的生成去重键，显式请求键优先，否则由原请求标识及目标派生 }
         requestHash: { type: string, readOnly: true }
+        creativeSourceStamp: { type: string, pattern: "^[a-f0-9]{64}$", readOnly: true, description: 服务端入队时捕获的创作来源摘要，客户端同名字段不能指定或覆盖；执行前来源变化时不调用供应商并释放预扣，新重试捕获当前来源；旧空绑定保留开始时来源核验，不补造历史 }
         discountPercent: { type: integer }
         id: { type: string }
         ownerId: { type: string }
@@ -4146,6 +4196,9 @@ components:
         retryOf: { type: string, description: 管理员重试的原任务 ID }
         retryRequestKey: { type: string, description: 按管理员隔离的原重试请求标识 }
         retryAdminId: { type: string, description: 创建重试的管理员 ID }
+    GenerationJob:
+      description: 生成任务共用数据结构；用户接口只返回当前作者的任务，平台接口另核验当前管理权限。
+      allOf: [{ $ref: "#/components/schemas/AdminJob" }]
     OfficialPresetInput:
       type: object
       required: [name, prompt]

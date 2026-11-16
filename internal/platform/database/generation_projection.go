@@ -35,6 +35,10 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 	if current.Users == nil || current.Accounts == nil && current.Providers == nil && current.Models == nil && current.Jobs == nil {
 		return nil
 	}
+	creativeSourceSchema, err := creativeGenerationSourceSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.repository_projection','1',true)"); err != nil {
 		return err
 	}
@@ -193,6 +197,10 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 				return errors.New("a saved generation execution cannot be forgotten or replaced within the same attempt")
 			}
 		}
+		savedCreativeSource, err := prepareCreativeGenerationSource(ctx, tx, job, initial, creativeSourceSchema)
+		if err != nil {
+			return err
+		}
 		if !initial && projectionEqual(job, previous.Jobs[id]) && execution == previous.Executions[id] {
 			continue
 		}
@@ -262,6 +270,9 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 				if _, err := tx.Exec(ctx, "UPDATE generation_jobs SET request_id=$2 WHERE id=$1", id, job.RequestID); err != nil {
 					return err
 				}
+				if err := writeCreativeGenerationSource(ctx, tx, job, savedCreativeSource, creativeSourceSchema); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -287,6 +298,9 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 		if _, err := tx.Exec(ctx, "UPDATE generation_jobs SET request_id=$2 WHERE id=$1", id, job.RequestID); err != nil {
 			return err
 		}
+		if err := writeCreativeGenerationSource(ctx, tx, job, savedCreativeSource, creativeSourceSchema); err != nil {
+			return err
+		}
 	}
 	for id := range current.Executions {
 		if current.Jobs[id] == nil {
@@ -308,7 +322,7 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 			return err
 		}
 	}
-	_, err := tx.Exec(ctx, "UPDATE application_state SET generation_projection_version=1 WHERE id=$1", applicationStateID)
+	_, err = tx.Exec(ctx, "UPDATE application_state SET generation_projection_version=1 WHERE id=$1", applicationStateID)
 	return err
 }
 

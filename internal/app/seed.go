@@ -280,7 +280,7 @@ func (s *Service) seed() {
 	s.seedDraft(demoID, "小狐狸的雨天商店", "雨天才会出现的商店，售卖晴朗、勇气和一点点好运气。", "暖色手绘", 2, now.AddDate(0, 0, -5))
 	s.seedDraft(secondID, "玻璃海来信", "住在海边灯塔里的少年，收到了来自十年后的信。", "清透水彩", 2, now.AddDate(0, 0, -2))
 	s.seedVideo(demoID, now)
-	if _, err := s.CreateCardSet(demoID, cards.CreateSetInput{
+	if _, err := s.createCardSetMemory(demoID, cards.CreateSetInput{
 		ThemeID:     "cth-shanhai",
 		Name:        "山海异兽录 · 星火套组",
 		Description: "十二张以山海异兽与守夜人为核心的原创探索卡组。",

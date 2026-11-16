@@ -8,8 +8,8 @@
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc -b",
-    "test:pages": "node --test tests/console.test.cjs tests/cms-console.test.cjs tests/cms-roster.test.cjs tests/system-console.test.cjs tests/mfa-console.test.cjs",
-    "test:browser": "pnpm build && node --test tests/browser.test.cjs tests/cms-console.browser.test.cjs tests/cms-rich.browser.test.cjs tests/cms-roster.browser.test.cjs tests/system-console.browser.test.cjs tests/mfa-console.browser.test.cjs",
+    "test:pages": "node --test tests/console.test.cjs tests/cms-console.test.cjs tests/cms-roster.test.cjs tests/system-console.test.cjs tests/mfa-console.test.cjs tests/content-commands.test.cjs",
+    "test:browser": "pnpm build && node --test tests/browser.test.cjs tests/cms-console.browser.test.cjs tests/cms-rich.browser.test.cjs tests/cms-roster.browser.test.cjs tests/system-console.browser.test.cjs tests/mfa-console.browser.test.cjs tests/content-commands.browser.test.cjs",
     "clean": "rimraf dist"
   },
   "dependencies": {

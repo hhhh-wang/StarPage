@@ -35,9 +35,9 @@ func TestPostgresStatisticsReadsLatestFinanceWithoutCacheFallback(t *testing.T) 
 	defer releaseReplica()
 	var work *WorkDetail
 	var order *billing.Order
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(session.User.ID, content.CreateWorkInput{Type: "book", Title: "统计新关系作品", Ratio: "4:3"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: session.User.ID}, content.CreateWorkInput{Type: "book", Title: "统计新关系作品", Ratio: "4:3"}, "")
 		if err != nil {
 			return err
 		}
@@ -128,8 +128,8 @@ func TestPostgresStatisticsLearningExportsCommitBeforeReturningCSV(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(replica.Close)
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.CreateWork(student.User.ID, content.CreateWorkInput{Type: "book", Title: "已提交统计学生作品", Ratio: "4:3"})
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
+		_, err := s.CreateWorkContext(mutation, identity.Actor{UserID: student.User.ID}, content.CreateWorkInput{Type: "book", Title: "已提交统计学生作品", Ratio: "4:3"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

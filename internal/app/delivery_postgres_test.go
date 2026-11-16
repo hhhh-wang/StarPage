@@ -19,9 +19,9 @@ func publishedDeliveryWork(t *testing.T, s *Service, userID string, actor identi
 	t.Helper()
 	ctx := context.Background()
 	var work *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(userID, content.CreateWorkInput{Type: content.WorkTypeBook, Title: "原发布版实体书", Ratio: "4:3"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: userID}, content.CreateWorkInput{Type: content.WorkTypeBook, Title: "原发布版实体书", Ratio: "4:3"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

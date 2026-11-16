@@ -2,7 +2,7 @@ import { computed, ref } from 'vue';
 import { ApiError, createRequestKey, formatApiError } from '@starpage/api-client';
 import { api } from './api';
 import type { Book, Character } from '@starpage/document-schema';
-import type { Work, WorkDetail, Series } from '../types';
+import type { Work, WorkDetail, Series, LibraryCharacter, CardProject, CardItem, CardSet, CardTheme, VideoProject } from '../types';
 
 export type ContentReceipt = {
   requestKey: string;
@@ -10,10 +10,18 @@ export type ContentReceipt = {
   workId?: string;
   seriesId?: string;
   characterId?: string;
+  cardId?: string;
+  themeId?: string;
   work?: Work;
   book?: Book;
   series?: Series;
   character?: Character & { bookUpdatedAt: string };
+  libraryCharacter?: LibraryCharacter;
+  video?: VideoProject;
+  cardSet?: CardProject;
+  set?: CardSet;
+  card?: CardItem;
+  cardTheme?: CardTheme;
   changed: boolean;
   purged?: boolean;
   updatedAt: string;
@@ -25,6 +33,9 @@ export type ContentOperation = {
   workId?: string;
   seriesId?: string;
   characterId?: string;
+  versionId?: string;
+  cardId?: string;
+  themeId?: string;
   expectedUpdatedAt?: string;
 };
 type PendingContent = ContentOperation & { requestKey: string; fields?: string[] };
@@ -49,11 +60,13 @@ export function useContentOperations(options: {
   const canRetry = computed(() => Boolean(pending.value && identity() === originalScope && queryMissing.value && !submitting.value && !checking.value));
   const canAbandon = computed(() => canRetry.value && retryConflict && failedStatus.value === 409);
   function metadata(value: PendingContent): PendingContent {
-    return { requestKey: value.requestKey, operation: value.operation, path: value.path, method: value.method, workId: value.workId, seriesId: value.seriesId, characterId: value.characterId, expectedUpdatedAt: value.expectedUpdatedAt, fields: value.fields ? [...value.fields] : undefined };
+    return { requestKey: value.requestKey, operation: value.operation, path: value.path, method: value.method, workId: value.workId, seriesId: value.seriesId, characterId: value.characterId, versionId: value.versionId, cardId: value.cardId, themeId: value.themeId, expectedUpdatedAt: value.expectedUpdatedAt, fields: value.fields ? [...value.fields] : undefined };
   }
   function validRecoveryTarget(value: PendingContent) {
     const workPath = value.workId ? `/api/v1/works/${encodeURIComponent(value.workId)}` : '';
     const seriesPath = value.seriesId ? `/api/v1/series/${encodeURIComponent(value.seriesId)}` : '';
+    const characterPath = value.characterId ? `/api/v1/characters/${encodeURIComponent(value.characterId)}` : '';
+    const cardSetPath = value.workId ? `/api/v1/cards/${encodeURIComponent(value.workId)}` : '';
     const paths: Record<string, [ContentOperation['method'], string]> = {
       create_work: ['POST', '/api/v1/works'],
       patch_work: ['PATCH', workPath],
@@ -68,6 +81,18 @@ export function useContentOperations(options: {
       add_character: ['POST', workPath && `${workPath}/characters`],
       delete_character: ['DELETE', workPath && value.characterId ? `${workPath}/characters/${encodeURIComponent(value.characterId)}` : ''],
       use_library_character: ['POST', value.characterId && value.workId ? `/api/v1/characters/${encodeURIComponent(value.characterId)}/use` : ''],
+      create_library_character: ['POST', '/api/v1/characters'],
+      patch_library_character: ['PATCH', characterPath],
+      delete_library_character: ['DELETE', characterPath],
+      restore_library_character: ['POST', characterPath && value.versionId ? `${characterPath}/versions/${encodeURIComponent(value.versionId)}/restore` : ''],
+      duplicate_library_character: ['POST', characterPath && `${characterPath}/duplicate`],
+      create_video: ['POST', '/api/v1/videos'],
+      patch_video: ['PATCH', workPath && `${workPath}/video`],
+      create_card_set: ['POST', '/api/v1/cards'],
+      patch_card_set: ['PATCH', cardSetPath],
+      patch_card: ['PATCH', cardSetPath && value.cardId ? `${cardSetPath}/cards/${encodeURIComponent(value.cardId)}` : ''],
+      add_card: ['POST', cardSetPath && `${cardSetPath}/cards`],
+      delete_card: ['DELETE', cardSetPath && value.cardId ? `${cardSetPath}/cards/${encodeURIComponent(value.cardId)}` : ''],
     };
     const target = paths[value.operation];
     return Boolean(target?.[1] && target[0] === value.method && target[1] === value.path);
@@ -85,7 +110,7 @@ export function useContentOperations(options: {
     try {
       const value = JSON.parse(sessionStorage.getItem(storageKey()) || 'null');
       if (!value || !/^[A-Za-z0-9_-]{8,100}$/.test(value.requestKey) || !/^[a-z_]{1,64}$/.test(value.operation) || !['POST', 'PATCH', 'DELETE'].includes(value.method) || typeof value.path !== 'string' || !value.path.startsWith('/api/v1/') || value.path.length > 600) return;
-      for (const key of ['workId', 'seriesId', 'characterId']) if (value[key] !== undefined && (typeof value[key] !== 'string' || value[key].length > 200)) return;
+      for (const key of ['workId', 'seriesId', 'characterId', 'versionId', 'cardId', 'themeId']) if (value[key] !== undefined && (typeof value[key] !== 'string' || value[key].length > 200)) return;
       if (value.expectedUpdatedAt !== undefined && (typeof value.expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(value.expectedUpdatedAt)))) return;
       if (value.fields !== undefined && (!Array.isArray(value.fields) || value.fields.length > 64 || value.fields.some((field: unknown) => typeof field !== 'string' || !/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(field) || ['requestKey', 'expectedUpdatedAt'].includes(field)) || new Set(value.fields).size !== value.fields.length)) return;
       const original = metadata(value);
@@ -99,22 +124,46 @@ export function useContentOperations(options: {
 	if (value.work && value.work.id !== value.workId || value.series && value.series.id !== value.seriesId) throw new Error('原结果中的资源与目标标识不一致。');
 	if (original.operation === 'delete_character' && original.characterId && value.characterId !== original.characterId) throw new Error('原角色删除结果与本次操作不一致。');
 	if (original.operation === 'use_library_character' && original.characterId && value.character?.sourceLibraryId !== original.characterId) throw new Error('原角色复用结果与本次来源不一致。');
+    if (value.libraryCharacter && value.libraryCharacter.id !== value.characterId || original.characterId && ['patch_library_character', 'delete_library_character', 'restore_library_character'].includes(original.operation) && value.characterId !== original.characterId) throw new Error('原角色库结果与目标不一致。');
+    if (value.video && value.video.workId !== value.workId || value.cardSet && value.cardSet.set.workId !== value.workId || value.set && value.set.workId !== value.workId) throw new Error('原项目结果与目标不一致。');
+    if (value.card && value.card.id !== value.cardId || original.cardId && value.cardId !== original.cardId) throw new Error('原卡牌结果与目标不一致。');
   }
   function immediateReceipt(value: unknown, original: PendingContent): ContentReceipt {
-    if (original.operation === 'create_work' || original.operation === 'duplicate_work') {
+    if (['create_work', 'duplicate_work', 'create_video', 'create_card_set'].includes(original.operation)) {
       const detail = value as WorkDetail;
       if (!detail?.work?.id) throw new Error('作品创建结果不完整，请查询原请求。');
-      return { ...original, workId: detail.work.id, work: detail.work, book: detail.book, changed: true, updatedAt: detail.work.updatedAt };
+      return { ...original, workId: detail.work.id, work: detail.work, book: detail.book, video: detail.video, cardSet: detail.cardSet, changed: true, updatedAt: detail.work.updatedAt };
     }
     if (['create_series', 'patch_series', 'reorder_series'].includes(original.operation)) {
       const series = value as Series;
       if (!series?.id || original.seriesId && series.id !== original.seriesId) throw new Error('系列返回结果不完整，请查询原请求。');
       return { ...original, seriesId: series.id, series, changed: true, updatedAt: series.updatedAt };
     }
-    if (['delete_work', 'delete_character', 'purge_work'].includes(original.operation)) {
+    if (['delete_work', 'delete_character', 'purge_work', 'delete_library_character', 'delete_card'].includes(original.operation)) {
       const flag = original.operation === 'purge_work' ? 'purged' : 'deleted';
       if ((value as Record<string, unknown>)?.[flag] !== true) throw new Error('删除结果不完整，请查询原请求。');
-      return { ...original, changed: true, purged: flag === 'purged', updatedAt: original.expectedUpdatedAt || new Date().toISOString() };
+      return { ...original, changed: true, purged: flag === 'purged' || original.operation === 'delete_library_character', updatedAt: original.expectedUpdatedAt || new Date().toISOString() };
+    }
+    if (['create_library_character', 'patch_library_character', 'restore_library_character', 'duplicate_library_character'].includes(original.operation)) {
+      const character = value as LibraryCharacter;
+      if (!character?.id || !character.updatedAt) throw new Error('角色库结果不完整，请查询原请求。');
+      return { ...original, characterId: character.id, libraryCharacter: character, changed: true, updatedAt: character.updatedAt };
+    }
+    if (original.operation === 'patch_video') {
+      const project = value as VideoProject;
+      if (!project?.workId || !project.updatedAt) throw new Error('视频保存结果不完整，请查询原请求。');
+      return { ...original, workId: project.workId, video: project, changed: true, updatedAt: project.updatedAt };
+    }
+    if (original.operation === 'patch_card_set') {
+      const project = value as CardProject;
+      const set = project?.set || value as CardSet;
+      if (!set?.workId || !set.updatedAt) throw new Error('卡组保存结果不完整，请查询原请求。');
+      return { ...original, workId: set.workId, set, cardSet: project?.set ? project : undefined, changed: true, updatedAt: set.updatedAt };
+    }
+    if (['patch_card', 'add_card'].includes(original.operation)) {
+      const card = value as CardItem;
+      if (!card?.id || !card.updatedAt) throw new Error('卡牌保存结果不完整，请查询原请求。');
+      return { ...original, cardId: card.id, card, changed: true, updatedAt: card.updatedAt };
     }
     if (original.operation === 'patch_book') {
       const book = value as Book;

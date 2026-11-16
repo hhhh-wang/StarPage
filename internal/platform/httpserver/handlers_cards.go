@@ -5,15 +5,19 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hhhh-wang/starpage/internal/cards"
+	"github.com/hhhh-wang/starpage/internal/content"
 )
 
 func (s *server) createCardSet(w http.ResponseWriter, r *http.Request) {
-	input, err := decodeJSON[cards.CreateSetInput](w, r)
+	input, err := decodeJSON[struct {
+		cards.CreateSetInput
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	detail, err := s.service.CreateCardSet(userID(r), input)
+	detail, err := s.service.CreateCardSetContext(r.Context(), actorFrom(r), input.CreateSetInput, contentRequestKey(r, input.RequestKey))
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -41,12 +45,15 @@ func (s *server) patchCardSet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[cards.PatchSetInput](w, r)
+	input, err := decodeJSON[struct {
+		cards.PatchSetInput
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	project, err := s.service.PatchCardSet(userID(r), workID, input)
+	project, err := s.service.PatchCardSetContext(r.Context(), actorFrom(r), workID, input.PatchSetInput, contentRequestKey(r, input.RequestKey), input.ExpectedUpdatedAt)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -65,12 +72,15 @@ func (s *server) patchCard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[cards.PatchCardInput](w, r)
+	input, err := decodeJSON[struct {
+		cards.PatchCardInput
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	card, err := s.service.PatchCard(userID(r), workID, cardID, input)
+	card, err := s.service.PatchCardContext(r.Context(), actorFrom(r), workID, cardID, input.PatchCardInput, contentRequestKey(r, input.RequestKey), input.ExpectedUpdatedAt)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -84,7 +94,12 @@ func (s *server) addCard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	card, err := s.service.AddCard(userID(r), workID)
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	card, err := s.service.AddCardContext(r.Context(), actorFrom(r), workID, command.RequestKey, command.ExpectedUpdatedAt)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -103,7 +118,12 @@ func (s *server) deleteCard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.DeleteCard(userID(r), workID, cardID); err != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := s.service.DeleteCardContext(r.Context(), actorFrom(r), workID, cardID, command.RequestKey, command.ExpectedUpdatedAt); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -154,12 +174,15 @@ func (s *server) adminCardThemes(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) adminUpsertCardTheme(w http.ResponseWriter, r *http.Request) {
 	themeID := chi.URLParam(r, "themeID")
-	input, err := decodeJSON[cards.Theme](w, r)
+	input, err := decodeJSON[struct {
+		cards.Theme
+		content.CreativeCommandOptions
+	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	theme, appErr := s.service.UpsertCardTheme(actorFrom(r), themeID, input)
+	theme, appErr := s.service.UpsertCardThemeContext(r.Context(), actorFrom(r), themeID, input.Theme, contentRequestKey(r, input.RequestKey), input.ExpectedUpdatedAt)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -187,7 +210,12 @@ func (s *server) adminDeleteCardTheme(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if appErr := s.service.DeleteCardTheme(actorFrom(r), themeID); appErr != nil {
+	command, err := decodeContentOperation(w, r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if appErr := s.service.DeleteCardThemeContext(r.Context(), actorFrom(r), themeID, command.RequestKey, command.ExpectedUpdatedAt); appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}

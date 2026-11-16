@@ -49,12 +49,17 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 	if parameters == nil {
 		parameters = map[string]any{}
 	}
+	delete(parameters, "creativeSourceStamp")
+	delete(parameters, "_creativeSourceStamp")
 	parameters["__jobId"] = job.ID
 	parameters["__requestId"] = job.RequestID
 	input["parameters"] = parameters
 	stamp, err := s.generationSourceStampLocked(job, parameters)
 	if err != nil {
 		return nil, err
+	}
+	if job.CreativeSourceStamp != "" && job.CreativeSourceStamp != stamp {
+		return nil, apperr.Conflict("排队期间目标内容已更新，结果未应用。请确认最新内容后重新生成。")
 	}
 	plan := &generationPlan{Input: input, SourceStamp: stamp}
 	prompt := stringParameter(input, "prompt", "")
@@ -179,6 +184,30 @@ func (s *Service) executeGenerationPlan(parent context.Context, plan *generation
 		}
 	}
 	return prepared
+}
+
+func (s *Service) captureCreativeGenerationSourceLocked(ownerID string, input ai.CreateJobInput) (string, error) {
+	work := s.works[input.WorkID]
+	if work == nil || input.Capability != ai.CapCard && input.Capability != ai.CapVideo {
+		return "", nil
+	}
+	if input.Capability == ai.CapCard && work.Type == content.WorkTypeCard {
+		card := s.cardsByID[stringParameter(input.Parameters, "cardId", "")]
+		set := s.cardSets[work.ID]
+		if set == nil || card == nil || card.SetID != set.ID || set.OwnerID != ownerID || card.OwnerID != ownerID {
+			return "", apperr.NotFound("卡牌或套组不存在")
+		}
+	} else if input.Capability == ai.CapVideo && work.Type == content.WorkTypeVideo {
+		switch strings.ToLower(stringParameter(input.Parameters, "stage", "")) {
+		case "script", "storyboard", "shot", "cover":
+		default:
+			return "", nil
+		}
+	} else {
+		return "", nil
+	}
+	// 来源独立于客户端参数和原请求摘要，只从创建时的当前创作资料捕获。
+	return s.generationSourceStampLocked(ai.Job{OwnerID: ownerID, WorkID: work.ID, Capability: input.Capability}, input.Parameters)
 }
 
 // 仅比较本次会覆盖的内容，其他页面或卡牌的并行生成不构成冲突。

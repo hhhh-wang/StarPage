@@ -171,7 +171,44 @@ func loadBookInTx(ctx context.Context, tx pgx.Tx, workID string, book *content.B
 		}
 		book.Shots = append(book.Shots, shot)
 	}
-	return rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return restoreContentBookTimestamps(ctx, tx, book)
+}
+
+func restoreContentBookTimestamps(ctx context.Context, tx pgx.Tx, book *content.Book) error {
+	var body []byte
+	if err := tx.QueryRow(ctx, `SELECT payload #> $2::text[] FROM application_state WHERE id=$1`, applicationStateID, []string{"books", book.WorkID}).Scan(&body); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if len(body) == 0 || string(body) == "null" {
+		return nil
+	}
+	var original content.Book
+	if err := json.Unmarshal(body, &original); err != nil {
+		return err
+	}
+	if original.WorkID != book.WorkID {
+		return nil
+	}
+	if original.UpdatedAt.Truncate(time.Microsecond).Equal(book.UpdatedAt) {
+		book.UpdatedAt = original.UpdatedAt.UTC()
+	}
+	prior := map[string]content.Character{}
+	for _, character := range original.Characters {
+		prior[character.ID] = character
+	}
+	for index := range book.Characters {
+		character := &book.Characters[index]
+		if at := prior[character.ID].CreatedAt; !at.IsZero() && at.Truncate(time.Microsecond).Equal(character.CreatedAt) {
+			character.CreatedAt = at.UTC()
+		}
+	}
+	return nil
 }
 
 func (s *StateStore) LoadWorkState(ctx context.Context, ownerID, workID string) (*content.WorkState, error) {
@@ -240,67 +277,37 @@ func (s *StateStore) LoadSeries(ctx context.Context, ownerID string) ([]content.
 }
 
 func (s *StateStore) LoadLibraryCharacters(ctx context.Context, ownerID string) ([]content.LibraryCharacter, error) {
-	result := make([]content.LibraryCharacter, 0)
+	var result []content.LibraryCharacter
 	err := s.readOwnedContent(ctx, ownerID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT c.id,c.owner_id,c.name,c.category,c.role,c.age,c.gender,c.appearance,c.style,c.prompt,c.image_url,c.ref_image_url,c.actions,c.expressions,
-		(SELECT count(DISTINCT bc.work_id) FROM book_characters bc JOIN works w ON w.id=bc.work_id WHERE w.owner_id=c.owner_id AND (bc.source_library_id=c.id OR bc.id=c.id)),
-		c.version,c.created_at,c.updated_at FROM library_characters c WHERE c.owner_id=$1 ORDER BY c.created_at DESC,c.id`, ownerID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var character content.LibraryCharacter
-			var actions, expressions []byte
-			if err := rows.Scan(&character.ID, &character.OwnerID, &character.Name, &character.Category, &character.Role, &character.Age, &character.Gender, &character.Appearance, &character.Style, &character.Prompt, &character.ImageURL, &character.RefImageURL, &actions, &expressions, &character.UseCount, &character.Version, &character.CreatedAt, &character.UpdatedAt); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(actions, &character.Actions); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(expressions, &character.Expressions); err != nil {
-				return err
-			}
-			character.CreatedAt, character.UpdatedAt = character.CreatedAt.UTC(), character.UpdatedAt.UTC()
-			result = append(result, character)
-		}
-		return rows.Err()
+		var err error
+		result, err = loadContentLibraryCharacters(ctx, tx, ownerID)
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
 	return result, err
 }
 
 func (s *StateStore) LoadCharacterVersions(ctx context.Context, ownerID, characterID string) ([]content.CharacterVersion, error) {
 	result := make([]content.CharacterVersion, 0)
 	err := s.readOwnedContent(ctx, ownerID, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM library_characters WHERE id=$1 AND owner_id=$2)", characterID, ownerID).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			return apperr.NotFound("角色不存在")
-		}
-		rows, err := tx.Query(ctx, "SELECT id,character_id,version,label,snapshot,created_at FROM library_character_versions WHERE character_id=$1 ORDER BY created_at DESC,id", characterID)
+		character, err := readContentCommandLibraryCharacter(ctx, tx, ownerID, characterID, false)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var version content.CharacterVersion
-			var snapshot []byte
-			if err := rows.Scan(&version.ID, &version.CharacterID, &version.Version, &version.Label, &snapshot, &version.CreatedAt); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(snapshot, &version.Snapshot); err != nil {
-				return err
-			}
-			if version.Snapshot.ID != characterID || version.Snapshot.OwnerID != ownerID || version.Snapshot.Version != version.Version {
-				return errors.New("saved character history has invalid ownership or version")
-			}
-			version.CreatedAt = version.CreatedAt.UTC()
-			result = append(result, version)
+		versions, err := loadContentLibraryVersions(ctx, tx, character)
+		if err != nil {
+			return err
 		}
-		return rows.Err()
+		for index := len(versions) - 1; index >= 0; index-- {
+			result = append(result, *versions[index])
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	return result, err
 }
 

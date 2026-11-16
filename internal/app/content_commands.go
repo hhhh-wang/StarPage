@@ -46,7 +46,7 @@ func (s *Service) RunContentCommandContext(ctx context.Context, actor identity.A
 	if preparation.Result != nil {
 		return preparation.Result, nil
 	}
-	runtime := content.CommandRuntime{WorkUpdatedAt: preparation.WorkUpdatedAt, BookUpdatedAt: preparation.BookUpdatedAt}
+	runtime := content.CommandRuntime{WorkUpdatedAt: preparation.WorkUpdatedAt, BookUpdatedAt: preparation.BookUpdatedAt, LibraryUpdatedAt: preparation.LibraryUpdatedAt, CreativeVersions: preparation.CreativeVersions}
 	if preparation.Artwork != nil {
 		artwork, err := s.prepareContentCommandArtwork(ctx, *preparation.Artwork)
 		if err != nil {
@@ -74,7 +74,10 @@ func (s *Service) prepareContentCommandArtwork(ctx context.Context, spec content
 func (s *Service) ContentCommandContext(ctx context.Context, actor identity.Actor, key string) (*content.CommandResult, error) {
 	if repository := s.contentCommandRepository(); repository != nil {
 		value, err := repository.LoadContentCommand(ctx, actor, key)
-		return value, repositoryReadError(err)
+		if err != nil {
+			return nil, repositoryReadError(err)
+		}
+		return value, nil
 	}
 	return s.loadContentCommandMemory(actor, key)
 }

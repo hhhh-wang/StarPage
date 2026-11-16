@@ -29,7 +29,7 @@ func (s *StateStore) PrepareContentCommand(ctx context.Context, actor identity.A
 			return err
 		}
 		if !contentActorOperationAllowed(actor, input.Operation) {
-			return apperr.Forbidden("当前内容操作需要作者账号")
+			return apperr.Forbidden("当前身份无此内容操作权限")
 		}
 		if original, err := readContentCommandReceipt(ctx, tx, kind, id, input.RequestKey); err != nil {
 			return err
@@ -67,6 +67,13 @@ func (s *StateStore) PrepareContentCommand(ctx context.Context, actor identity.A
 			}
 			plan.WorkUpdatedAt, plan.BookUpdatedAt = &work.UpdatedAt, &book.UpdatedAt
 			plan.Artwork = &content.ArtworkSpec{OwnerID: owner.ID, OrganizationID: owner.OrganizationID, Prompt: "角色 " + input.CharacterInput.Name + " " + input.CharacterInput.Appearance, Style: contentCommandDefault(input.CharacterInput.Style, work.Style), Ratio: "1:1"}
+		default:
+			if content.IsLibraryCommand(input.Operation) {
+				return prepareContentLibraryCommand(ctx, tx, user, input, plan)
+			}
+			if content.IsCreativeCommand(input.Operation) {
+				return prepareCreativeContentCommand(ctx, tx, actor, user, input, plan)
+			}
 		}
 		return nil
 	})
@@ -91,7 +98,7 @@ func (s *StateStore) ApplyContentCommand(ctx context.Context, actor identity.Act
 		}
 		responseActor = actor
 		if !contentActorOperationAllowed(actor, input.Operation) {
-			return nil, apperr.Forbidden("当前内容操作需要作者账号")
+			return nil, apperr.Forbidden("当前身份无此内容操作权限")
 		}
 		if original, err := readContentCommandReceipt(ctx, tx, kind, actorID, input.RequestKey); err != nil {
 			return nil, err
@@ -110,7 +117,7 @@ func (s *StateStore) ApplyContentCommand(ctx context.Context, actor identity.Act
 			return nil, err
 		}
 		ownerID := actor.UserID
-		if kind == "admin" {
+		if kind == "admin" && input.WorkID != "" && input.Operation != "upsert_card_theme" && input.Operation != "delete_card_theme" {
 			owner, _, err := readContentCommandWork(ctx, tx, actor, input.WorkID, input.Operation == "restore_work" || input.Operation == "purge_work", true)
 			if err != nil {
 				return nil, err
@@ -119,6 +126,12 @@ func (s *StateStore) ApplyContentCommand(ctx context.Context, actor identity.Act
 		}
 		var patches []compatibilityPatch
 		switch {
+		case input.Operation == "curate_work" || input.Operation == "curate_series":
+			result, patches, err = applyContentCurationCommand(ctx, tx, actor, input, now)
+		case content.IsLibraryCommand(input.Operation):
+			result, patches, err = applyContentLibraryCommand(ctx, tx, actor, user, input, runtime, now)
+		case content.IsCreativeCommand(input.Operation):
+			result, patches, err = applyCreativeContentCommand(ctx, tx, actor, user, input, runtime, now)
 		case strings.HasSuffix(input.Operation, "_work"):
 			result, patches, err = applyContentWorkCommand(ctx, tx, actor, user, input, runtime, now)
 		case strings.HasSuffix(input.Operation, "_series"):
@@ -129,9 +142,28 @@ func (s *StateStore) ApplyContentCommand(ctx context.Context, actor identity.Act
 		if err != nil {
 			return nil, err
 		}
+		if result == nil {
+			return nil, apperr.Internal("内容操作返回结果不完整")
+		}
 		result.Operation, result.RequestKey = input.Operation, input.RequestKey
 		if result.Work != nil {
 			ownerID = result.Work.OwnerID
+		}
+		if result.Series != nil {
+			ownerID = result.Series.OwnerID
+		}
+		if result.LibraryCharacter != nil {
+			ownerID = result.LibraryCharacter.OwnerID
+		}
+		if result.Card != nil {
+			result.CardID = result.Card.ID
+		} else if input.Creative != nil {
+			result.CardID = input.Creative.CardID
+		}
+		if result.CardTheme != nil {
+			result.ThemeID = result.CardTheme.ID
+		} else if input.Creative != nil {
+			result.ThemeID = input.Creative.ThemeID
 		}
 		workIDs := []string{}
 		if input.WorkID != "" {
@@ -151,11 +183,21 @@ func (s *StateStore) ApplyContentCommand(ctx context.Context, actor identity.Act
 		if result.SeriesID != "" {
 			resourceType, resourceID = "series", result.SeriesID
 		}
-		audit, err := contentCommandAudit(ctx, tx, actor, resourceType, resourceID, input.Operation, now)
-		if err != nil {
-			return nil, err
+		if content.IsLibraryCommand(input.Operation) {
+			resourceType, resourceID = "library_character", result.CharacterID
+		} else if result.ThemeID != "" {
+			resourceType, resourceID = "card_theme", result.ThemeID
+		} else if result.CardID != "" {
+			resourceType, resourceID = "card", result.CardID
 		}
-		patches = append(patches, audit, compatibilityPatch{Path: []string{"contentCommands", contentCommandKey(kind, actorID, input.RequestKey)}, Value: value, CreateParent: true})
+		if input.Operation != "curate_work" && input.Operation != "curate_series" {
+			audit, err := contentCommandAudit(ctx, tx, actor, resourceType, resourceID, input.Operation, now)
+			if err != nil {
+				return nil, err
+			}
+			patches = append(patches, audit)
+		}
+		patches = append(patches, compatibilityPatch{Path: []string{"contentCommands", contentCommandKey(kind, actorID, input.RequestKey)}, Value: value, CreateParent: true})
 		return patches, nil
 	})
 	if err != nil {
@@ -180,6 +222,9 @@ func (s *StateStore) LoadContentCommand(ctx context.Context, actor identity.Acto
 			return err
 		}
 		if original != nil {
+			if !contentActorOperationAllowed(actor, original.Operation) {
+				return apperr.Forbidden("当前身份无原内容操作权限")
+			}
 			result = content.VisibleCommandResult(contentReceiptResult(*original), actor)
 		}
 		return nil

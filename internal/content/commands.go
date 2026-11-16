@@ -17,20 +17,24 @@ import (
 )
 
 type Command struct {
-	Operation         string                `json:"operation"`
-	RequestKey        string                `json:"requestKey"`
-	WorkID            string                `json:"workId,omitempty"`
-	SeriesID          string                `json:"seriesId,omitempty"`
-	CharacterID       string                `json:"characterId,omitempty"`
-	VersionID         string                `json:"versionId,omitempty"`
-	ExpectedUpdatedAt *time.Time            `json:"expectedUpdatedAt,omitempty"`
-	WorkInput         *CreateWorkInput      `json:"workInput,omitempty"`
-	WorkPatch         *WorkPatch            `json:"workPatch,omitempty"`
-	SeriesInput       *SeriesInput          `json:"seriesInput,omitempty"`
-	SeriesPatch       *SeriesPatch          `json:"seriesPatch,omitempty"`
-	WorkOrder         []string              `json:"workOrder,omitempty"`
-	BookPatch         *BookPatch            `json:"bookPatch,omitempty"`
-	CharacterInput    *CreateCharacterInput `json:"characterInput,omitempty"`
+	Operation           string                 `json:"operation"`
+	RequestKey          string                 `json:"requestKey"`
+	WorkID              string                 `json:"workId,omitempty"`
+	SeriesID            string                 `json:"seriesId,omitempty"`
+	CharacterID         string                 `json:"characterId,omitempty"`
+	VersionID           string                 `json:"versionId,omitempty"`
+	ExpectedUpdatedAt   *time.Time             `json:"expectedUpdatedAt,omitempty"`
+	WorkInput           *CreateWorkInput       `json:"workInput,omitempty"`
+	WorkPatch           *WorkPatch             `json:"workPatch,omitempty"`
+	SeriesInput         *SeriesInput           `json:"seriesInput,omitempty"`
+	SeriesPatch         *SeriesPatch           `json:"seriesPatch,omitempty"`
+	WorkOrder           []string               `json:"workOrder,omitempty"`
+	BookPatch           *BookPatch             `json:"bookPatch,omitempty"`
+	CharacterInput      *CreateCharacterInput  `json:"characterInput,omitempty"`
+	LibraryInput        *LibraryCharacterInput `json:"libraryInput,omitempty"`
+	CurationPatch       *CurationPatch         `json:"curationPatch,omitempty"`
+	SeriesCurationPatch *SeriesCurationPatch   `json:"seriesCurationPatch,omitempty"`
+	Creative            *CreativeCommand       `json:"creative,omitempty"`
 }
 
 type CreatedCharacter struct {
@@ -39,21 +43,26 @@ type CreatedCharacter struct {
 }
 
 type CommandResult struct {
-	RequestKey  string            `json:"requestKey"`
-	Operation   string            `json:"operation"`
-	WorkID      string            `json:"workId,omitempty"`
-	SeriesID    string            `json:"seriesId,omitempty"`
-	CharacterID string            `json:"characterId,omitempty"`
-	Work        *Work             `json:"work,omitempty"`
-	Book        *Book             `json:"book,omitempty"`
-	Document    *editor.Document  `json:"document,omitempty"`
-	Series      *Series           `json:"series,omitempty"`
-	Video       *video.Project    `json:"video,omitempty"`
-	CardSet     *cards.Project    `json:"cardSet,omitempty"`
-	Character   *CreatedCharacter `json:"character,omitempty"`
-	Changed     bool              `json:"changed"`
-	Purged      bool              `json:"purged,omitempty"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
+	RequestKey       string            `json:"requestKey"`
+	Operation        string            `json:"operation"`
+	WorkID           string            `json:"workId,omitempty"`
+	SeriesID         string            `json:"seriesId,omitempty"`
+	CharacterID      string            `json:"characterId,omitempty"`
+	CardID           string            `json:"cardId,omitempty"`
+	ThemeID          string            `json:"themeId,omitempty"`
+	Work             *Work             `json:"work,omitempty"`
+	Book             *Book             `json:"book,omitempty"`
+	Document         *editor.Document  `json:"document,omitempty"`
+	Series           *Series           `json:"series,omitempty"`
+	Video            *video.Project    `json:"video,omitempty"`
+	CardSet          *cards.Project    `json:"cardSet,omitempty"`
+	Character        *CreatedCharacter `json:"character,omitempty"`
+	LibraryCharacter *LibraryCharacter `json:"libraryCharacter,omitempty"`
+	Card             *cards.Card       `json:"card,omitempty"`
+	CardTheme        *cards.Theme      `json:"cardTheme,omitempty"`
+	Changed          bool              `json:"changed"`
+	Purged           bool              `json:"purged,omitempty"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
 }
 
 type StoredCommand struct {
@@ -74,11 +83,13 @@ type ArtworkSpec struct {
 }
 
 type CommandPreparation struct {
-	Command       Command        `json:"command"`
-	Result        *CommandResult `json:"result,omitempty"`
-	Artwork       *ArtworkSpec   `json:"artwork,omitempty"`
-	WorkUpdatedAt *time.Time     `json:"workUpdatedAt,omitempty"`
-	BookUpdatedAt *time.Time     `json:"bookUpdatedAt,omitempty"`
+	Command          Command           `json:"command"`
+	Result           *CommandResult    `json:"result,omitempty"`
+	Artwork          *ArtworkSpec      `json:"artwork,omitempty"`
+	WorkUpdatedAt    *time.Time        `json:"workUpdatedAt,omitempty"`
+	BookUpdatedAt    *time.Time        `json:"bookUpdatedAt,omitempty"`
+	LibraryUpdatedAt *time.Time        `json:"libraryUpdatedAt,omitempty"`
+	CreativeVersions *CreativeVersions `json:"creativeVersions,omitempty"`
 }
 
 type CommandArtwork struct {
@@ -94,9 +105,11 @@ type CommandArtwork struct {
 }
 
 type CommandRuntime struct {
-	Artwork       *CommandArtwork
-	WorkUpdatedAt *time.Time
-	BookUpdatedAt *time.Time
+	Artwork          *CommandArtwork
+	WorkUpdatedAt    *time.Time
+	BookUpdatedAt    *time.Time
+	LibraryUpdatedAt *time.Time
+	CreativeVersions *CreativeVersions
 }
 
 type CommandRepository interface {
@@ -112,7 +125,7 @@ func VisibleCommandResult(value *CommandResult, actor identity.Actor) *CommandRe
 	}
 	result := *value
 	if actor.AdminID != "" && !identity.HasAdminPermission(actor.Role, "works.preview") {
-		result.Book, result.Document, result.Video, result.CardSet, result.Character = nil, nil, nil, nil, nil
+		result.Book, result.Document, result.Video, result.CardSet, result.Character, result.LibraryCharacter, result.Card = nil, nil, nil, nil, nil, nil, nil
 	}
 	return &result
 }
@@ -187,6 +200,12 @@ func NormalizeCommand(input Command) (Command, error) {
 		if input.WorkID == "" || input.CharacterID == "" {
 			return input, apperr.BadRequest("请提供星页和角色标识")
 		}
+	case "create_library_character", "patch_library_character", "delete_library_character", "restore_library_character", "duplicate_library_character":
+		return NormalizeLibraryCommand(input)
+	case "curate_work", "curate_series":
+		return NormalizeCurationCommand(input)
+	case "create_video", "patch_video", "create_card_set", "patch_card_set", "patch_card", "add_card", "delete_card", "upsert_card_theme", "delete_card_theme":
+		return NormalizeCreativeContentCommand(input)
 	default:
 		return input, apperr.BadRequest("不支持的内容操作")
 	}

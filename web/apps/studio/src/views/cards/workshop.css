@@ -1,4 +1,7 @@
 .card-start-page { min-height: 0; padding: 8px 0 32px; gap: 28px; grid-template-columns: minmax(0,1.2fr) minmax(320px,.8fr); }
+.card-content-reentry { margin-bottom: var(--space-4, 16px); }
+.card-content-reentry p { margin: 0 0 var(--space-3, 12px); }
+.card-content-reentry-actions { display: flex; flex-wrap: wrap; gap: var(--space-3, 12px); }
 .card-start-head { grid-column: 1/-1; max-width: 900px; }
 .card-start-head h2 { font-size: clamp(28px,3vw,40px); font-weight: 700; line-height: 1.5; letter-spacing: -.02em; }
 .card-start-head > p:not(.eyebrow) { color: var(--muted-strong); font-size: var(--text-md); line-height: 1.85; }

@@ -51,12 +51,12 @@ func TestPostgresHTTPSchoolLibraryTeacherScopeQuotaAndAdminJobs(t *testing.T) {
 	student := cmsHTTPData[app.OrgMemberView](t, first.request(t, http.MethodPost, "/api/org/v1/members", owner.AccessToken, app.CreateOrgMemberInput{Role: "student", Name: "机构作品学生", Phone: "1" + strings.Repeat("0", 9) + "7", Password: password, ClassIDs: []string{class.ID}}, http.StatusCreated))
 	var work *app.WorkDetail
 	func() {
-		release, err := first.service.BeginStateMutation(ctx)
+		mutation, release, err := first.service.BeginStateMutationContext(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer release()
-		work, err = first.service.CreateWork(student.User.ID, content.CreateWorkInput{Type: "book", Title: "机构已提交原稿", Ratio: "4:3"})
+		work, err = first.service.CreateWorkContext(mutation, identity.Actor{UserID: student.User.ID}, content.CreateWorkInput{Type: "book", Title: "机构已提交原稿", Ratio: "4:3"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

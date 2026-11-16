@@ -24,10 +24,10 @@ func authorizeContentCommandActor(ctx context.Context, tx pgx.Tx, actor identity
 		if err != nil {
 			return actor, nil, kind, subject, err
 		}
-		if !identity.HasAdminPermission(account.Role, "works.write") {
-			return actor, nil, kind, subject, apperr.Forbidden("当前管理员无作品操作权限")
-		}
 		actor.Role, actor.DisplayName = account.Role, account.DisplayName
+		if !content.ActorCanReadCommandResults(actor) {
+			return actor, nil, kind, subject, apperr.Forbidden("当前管理员无内容操作权限")
+		}
 	} else {
 		if subject == "" {
 			return actor, nil, kind, subject, apperr.Unauthorized("请先登录用户账号")
@@ -101,8 +101,41 @@ func readContentCommandWork(ctx context.Context, tx pgx.Tx, actor identity.Actor
 	if !includeDeleted {
 		query += ` AND w.deleted_at IS NULL`
 	}
-	if lock {
-		query += ` FOR UPDATE OF w`
+	if actor.AdminID != "" {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.platform_read_scope','content',true)`); err != nil {
+			return nil, nil, err
+		}
+		lookup := `SELECT owner_id FROM works WHERE id=$1`
+		if !includeDeleted {
+			lookup += ` AND deleted_at IS NULL`
+		}
+		var ownerID string
+		if err := tx.QueryRow(ctx, lookup, workID).Scan(&ownerID); errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, apperr.NotFound("作品不存在")
+		} else if err != nil {
+			return nil, nil, err
+		}
+		if err := setIdentityContext(ctx, tx, identity.PrincipalUser, ownerID, ""); err != nil {
+			return nil, nil, err
+		}
+		user, _, _, err := readIdentityUser(ctx, tx, ownerID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := setOwnerContext(ctx, tx, user.ID, user.OrganizationID); err != nil {
+			return nil, nil, err
+		}
+		query += ` AND w.owner_id=$2`
+		if lock {
+			query += ` FOR UPDATE OF w`
+		}
+		work, err := scanOwnedWork(tx.QueryRow(ctx, query, workID, ownerID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, apperr.NotFound("作品归属已改变或作品不存在")
+		} else if err != nil {
+			return nil, nil, err
+		}
+		return user, &work, nil
 	}
 	work, err := scanOwnedWork(tx.QueryRow(ctx, query, workID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -122,6 +155,16 @@ func readContentCommandWork(ctx context.Context, tx pgx.Tx, actor identity.Actor
 	}
 	if err := setOwnerContext(ctx, tx, user.ID, user.OrganizationID); err != nil {
 		return nil, nil, err
+	}
+	if lock {
+		query += ` AND w.owner_id=$2 FOR UPDATE OF w`
+		current, err := scanOwnedWork(tx.QueryRow(ctx, query, workID, user.ID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, apperr.NotFound("作品归属已改变或作品不存在")
+		} else if err != nil {
+			return nil, nil, err
+		}
+		work = current
 	}
 	return user, &work, nil
 }
@@ -177,11 +220,17 @@ func contentCommandExpected(input content.Command) *time.Time {
 	if input.SeriesPatch != nil {
 		return input.SeriesPatch.ExpectedUpdatedAt
 	}
+	if input.CurationPatch != nil {
+		return input.CurationPatch.ExpectedUpdatedAt
+	}
+	if input.SeriesCurationPatch != nil {
+		return input.SeriesCurationPatch.ExpectedUpdatedAt
+	}
 	return nil
 }
 
 func contentActorOperationAllowed(actor identity.Actor, operation string) bool {
-	return actor.AdminID == "" || operation == "patch_work" || operation == "restore_work" || operation == "purge_work"
+	return content.ActorCanRunCommand(actor, operation)
 }
 
 func contentCommandDefault(value, fallback string) string {

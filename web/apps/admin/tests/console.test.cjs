@@ -16,14 +16,17 @@ const navigation = evaluate(fs.readFileSync(path.join(__dirname,'../src/lib/navi
 const billingValues = evaluate(fs.readFileSync(path.join(__dirname,'../src/views/billing/values.ts'),'utf8'), () => {});
 const billingSchema = evaluate(fs.readFileSync(path.join(__dirname,'../src/views/billing/schema.ts'),'utf8'), name => { if(name==='./values')return billingValues;throw new Error(name); });
 function mount(filename, api, options = {}) {
+  const originalAPI = api;
+  if (!api.request) api = { ...api, request: (url, options) => options.method === 'DELETE' ? originalAPI.delete(url, options.body) : originalAPI[options.method.toLowerCase()](url, options.body) };
   const filenamePath = path.join(__dirname, '../src', filename);
   const { descriptor } = parse(fs.readFileSync(filenamePath, 'utf8'), { filename: filenamePath });
   const source = compileScript(descriptor, { id: filename }).content;
-  const session = options.session || { can: () => true, displayName: '测试管理员', roleName: '测试角色' };
+  const session = options.session || { admin: { id: 'console-admin-test' }, generation: 0, signedIn: true, can: () => true, displayName: '测试管理员', roleName: '测试角色' };
   const route = options.route || { query: {}, meta: {}, path: '/users', fullPath: '/users' };
   const guards = {};
   const modules = { vue, pinia, 'vue-router': { useRoute: () => route, useRouter: () => options.router || { push: async () => {}, replace: async () => {} }, onBeforeRouteLeave: fn => { guards.leave = fn; } }, '@starpage/api-client': { ApiError, createRequestKey: () => require('node:crypto').randomUUID(), formatApiError: error => error.message }, '../lib/api': { api, SITE_BASE_URL: 'https://site.example.invalid' }, '../lib/navigation': navigation, '../stores/session': { useAdminSession: () => session } };
   modules['../lib/moderation']=evaluate(fs.readFileSync(path.join(__dirname,'../src/lib/moderation.ts'),'utf8'),name=>{if(name==='./api')return {api};throw new Error(name);},{sessionStorage:options.sessionStorage||{getItem:()=>null,setItem(){},removeItem(){}}});
+  modules['../lib/content-operations']=evaluate(fs.readFileSync(path.join(__dirname,'../src/lib/content-operations.ts'),'utf8'),name=>name==='./api'?{api}:modules[name],{sessionStorage:options.sessionStorage||{getItem:()=>null,setItem(){},removeItem(){}}});
   const exports = evaluate(source, name => { if(name==='../lib/download')return {downloadFile:options.downloadFile||async function(){}};if(name==='./billing/values')return billingValues;if(name==='./billing/schema')return billingSchema;if (modules[name]) return modules[name]; if (name.endsWith('.vue') || name.endsWith('.css')) return {}; throw new Error('未知测试依赖 '+name); }, { crypto:require('node:crypto').webcrypto, URL, sessionStorage:options.sessionStorage||{getItem:()=>null,setItem(){},removeItem(){}}, window: { addEventListener() {}, removeEventListener() {}, setTimeout:()=>1, clearTimeout(){}, ...options.window }, document: { body: { style: { overflow: '' } }, activeElement: null, hidden:false, addEventListener(){}, removeEventListener(){}, ...options.document }, ...options.globals });
   let state;
   const app = renderer.createApp({ ...exports.default, setup(props, context) { state = exports.default.setup(props, context); return () => null; } }, options.props);
@@ -187,7 +190,7 @@ test('当前管理员更新资料后迟到的会话读取不覆盖新名字',asy
 });
 
 const contentWork=(id='work-test',extra={})=>({id,ownerId:'owner',ownerName:'测试作者',title:id,type:'book',status:'published',updatedAt:'2026-01-01T00:00:00Z',tags:[],...extra});
-const contentSession=()=>({signedIn:true,can:()=>true});
+const contentSession=()=>({admin:{id:'content-console-admin'},generation:0,signedIn:true,can:()=>true});
 test('作品管理：切换回收站后旧列表响应不覆盖新列表',async t=>{
  const old=deferred();const page=mount('views/WorksView.vue',{get:async url=>url.endsWith('/trash')?[contentWork('trash')]:old.promise},{session:contentSession()});t.after(page.unmount);
  page.state.view.value='trash';await settle();old.resolve([contentWork('stale')]);await settle();assert.equal(page.state.rows.value[0].id,'trash');
@@ -197,7 +200,7 @@ test('作品详情：切换作品后旧详情不覆盖，公开地址依赖快�
  const first=page.state.openDetail(contentWork('old'));await page.state.openDetail(contentWork('new'));old.resolve({work:contentWork('old')});await first;assert.equal(page.state.detail.value.work.id,'new');assert.equal(page.state.detail.value.publicPublicationId,'pub-new');
 });
 test('作品分类：系列读取失败时不能覆盖原分类，保存携带版本',async t=>{
- let writes=0,payload,failed=true;const page=mount('views/WorksView.vue',{get:async url=>{if(url.endsWith('/series')){if(failed)throw new Error('系列故障');return [];}return [];},patch:async(url,body)=>{writes++;payload=body;}},{session:contentSession()});t.after(page.unmount);await settle();page.state.openAction('edit',contentWork());await settle();page.state.confirmed.value=true;await page.state.execute();assert.equal(writes,0);
+  let writes=0,payload,failed=true;const page=mount('views/WorksView.vue',{get:async url=>{if(url.endsWith('/series')){if(failed)throw new Error('系列故障');return [];}if(url.endsWith('/work-test'))return {work:contentWork('work-test',{style:'新风格',updatedAt:'2026-01-01T00:00:01Z'})};return [];},patch:async(url,body)=>{writes++;payload=body;return contentWork('work-test',{style:body.style,updatedAt:'2026-01-01T00:00:01Z'});}},{session:contentSession()});t.after(page.unmount);await settle();page.state.openAction('edit',contentWork());await settle();page.state.confirmed.value=true;await page.state.execute();assert.equal(writes,0);
  failed=false;await page.state.loadSeries();page.state.form.style='新风格';page.state.confirmed.value=true;await page.state.execute();assert.equal(writes,1);assert.equal(payload.expectedUpdatedAt,'2026-01-01T00:00:00Z');
 });
 test('作品处置：目标冻结、重复提交拦截、未知结果先查询',async t=>{

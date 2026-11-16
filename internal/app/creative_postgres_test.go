@@ -15,9 +15,9 @@ func TestPostgresCreativeReadsCommittedVideoAndCardsWithoutMixingReplicaCache(t 
 	ctx := context.Background()
 	session, _ := identityRepositoryTestUser(t, s)
 	var videoWork, cardWork *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
 		var err error
-		videoWork, err = s.CreateVideoProject(session.User.ID, video.CreateProjectInput{Title: "事务视频", Theme: "记录花园里的四季", Ratio: "16:9", AgreementAccepted: true})
+		videoWork, err = s.CreateVideoProjectContext(ctx, identity.Actor{UserID: session.User.ID}, video.CreateProjectInput{Title: "事务视频", Theme: "记录花园里的四季", Ratio: "16:9", AgreementAccepted: true}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -26,9 +26,9 @@ func TestPostgresCreativeReadsCommittedVideoAndCardsWithoutMixingReplicaCache(t 
 	if err != nil || len(themes) == 0 {
 		t.Fatal("主题关系仓储未初始化", err)
 	}
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
 		var err error
-		cardWork, err = s.CreateCardSet(session.User.ID, cards.CreateSetInput{ThemeID: themes[0].ID, Name: "事务卡牌", CardCount: 6, Mode: "preset"})
+		cardWork, err = s.CreateCardSetContext(ctx, identity.Actor{UserID: session.User.ID}, cards.CreateSetInput{ThemeID: themes[0].ID, Name: "事务卡牌", CardCount: 6, Mode: "preset"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -40,16 +40,16 @@ func TestPostgresCreativeReadsCommittedVideoAndCardsWithoutMixingReplicaCache(t 
 	t.Cleanup(replica.Close)
 	script := "关系仓储中的新视频脚本"
 	shots := []video.Shot{{ID: "app-creative-first", Index: 1, Title: "春天", Duration: 3.123456789, Transition: "fade", TransitionDuration: 0.8}, {ID: "app-creative-second", Index: 2, Title: "秋天", Duration: 4.5, Transition: "none", TransitionDuration: 0.2}}
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.PatchVideoProject(session.User.ID, videoWork.Work.ID, video.PatchProjectInput{Script: &script, Shots: &shots})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.PatchVideoProjectContext(ctx, identity.Actor{UserID: session.User.ID}, videoWork.Work.ID, video.PatchProjectInput{Script: &script, Shots: &shots}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	cardID := cardWork.CardSet.Cards[0].ID
 	cardName := "关系仓储中的新卡名"
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.PatchCard(session.User.ID, cardWork.Work.ID, cardID, cards.PatchCardInput{Name: &cardName})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.PatchCardContext(ctx, identity.Actor{UserID: session.User.ID}, cardWork.Work.ID, cardID, cards.PatchCardInput{Name: &cardName}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -98,8 +98,8 @@ func TestPostgresCreativeReadsCommittedVideoAndCardsWithoutMixingReplicaCache(t 
 		t.Fatal(err)
 	}
 	unconfirmed := "不会先确认的卡名"
-	if err := s.runStateStep(ctx, func() error {
-		_, err := s.PatchCard(session.User.ID, cardWork.Work.ID, cardID, cards.PatchCardInput{Name: &unconfirmed})
+	if err := s.runStateStepContext(ctx, func(ctx context.Context) error {
+		_, err := s.PatchCardContext(ctx, identity.Actor{UserID: session.User.ID}, cardWork.Work.ID, cardID, cards.PatchCardInput{Name: &unconfirmed}, "")
 		return err
 	}); err == nil {
 		t.Fatal("创作提交故障未传播")

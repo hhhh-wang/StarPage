@@ -66,56 +66,7 @@ func (s *Service) AdminCardThemes() []cards.Theme {
 }
 
 func (s *Service) UpsertCardTheme(actor identity.Actor, themeID string, input cards.Theme) (*cards.Theme, error) {
-	name := strings.TrimSpace(input.Name)
-	prompt := strings.TrimSpace(input.Prompt)
-	if name == "" || len([]rune(name)) > 40 {
-		return nil, apperr.BadRequest("卡牌主题名称需为 1-40 个字符")
-	}
-	if prompt == "" || len([]rune(prompt)) > 500 {
-		return nil, apperr.BadRequest("卡牌主题提示词需为 1-500 个字符")
-	}
-	color := normalizeHexColor(input.Color, "#8A5A44")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
-	if permissionErr != nil {
-		return nil, permissionErr
-	}
-	for _, err := range []error{catalogText(&input.Faction, 30, false), catalogText(&input.Description, 300, false), catalogURL(&input.CoverURL)} {
-		if err != nil {
-			return nil, err
-		}
-	}
-	now := time.Now().UTC()
-	theme := s.cardThemes[themeID]
-	action := "admin.card_theme.update"
-	if themeID != "" && theme == nil {
-		return nil, apperr.NotFound("卡牌主题不存在")
-	}
-	if theme == nil {
-		theme = &cards.Theme{ID: idgen.New("cth"), Version: 1, CreatedAt: now}
-		action = "admin.card_theme.create"
-	} else {
-		theme.Version++
-	}
-	theme.Name = name
-	theme.Faction = truncateRunes(strings.TrimSpace(input.Faction), 30)
-	theme.Description = truncateRunes(strings.TrimSpace(input.Description), 300)
-	theme.CoverURL = strings.TrimSpace(input.CoverURL)
-	if theme.CoverURL == "" {
-		theme.CoverURL = s.createArtwork(theme.Name+" "+theme.Description, "卡牌主视觉", "16:9")
-	}
-	theme.Color = color
-	theme.Tags = sanitizeTags(input.Tags)
-	theme.Prompt = prompt
-	theme.Enabled = input.Enabled
-	theme.UpdatedAt = now
-	s.cardThemes[theme.ID] = theme
-	s.recordCardThemeVersionLocked(theme)
-	s.auditLocked(actor, action, "card_theme", theme.ID, "保存卡牌主题《"+theme.Name+"》")
-	s.markDirtyLocked()
-	result := copyValue(*theme)
-	return &result, nil
+	return s.UpsertCardThemeContext(context.Background(), actor, themeID, input, "")
 }
 
 func (s *Service) recordCardThemeVersionLocked(theme *cards.Theme) {
@@ -147,102 +98,11 @@ func (s *Service) CardThemeVersions(themeID string) ([]cards.ThemeVersion, error
 }
 
 func (s *Service) DeleteCardTheme(actor identity.Actor, themeID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, permissionErr := s.contentAdminActorLocked(actor, "ai.write")
-	if permissionErr != nil {
-		return permissionErr
-	}
-	theme := s.cardThemes[themeID]
-	if theme == nil {
-		return apperr.NotFound("卡牌主题不存在")
-	}
-	for _, set := range s.cardSets {
-		if set.ThemeID == themeID {
-			return apperr.Conflict("主题仍被卡牌套组使用，请先停用或迁移套组")
-		}
-	}
-	delete(s.cardThemes, themeID)
-	delete(s.cardThemeVersions, themeID)
-	s.auditLocked(actor, "admin.card_theme.delete", "card_theme", themeID, "删除卡牌主题《"+theme.Name+"》")
-	s.markDirtyLocked()
-	return nil
+	return s.DeleteCardThemeContext(context.Background(), actor, themeID, "")
 }
 
 func (s *Service) CreateCardSet(userID string, input cards.CreateSetInput) (*WorkDetail, error) {
-	s.mu.RLock()
-	theme := s.cardThemes[strings.TrimSpace(input.ThemeID)]
-	s.mu.RUnlock()
-	if theme == nil {
-		return nil, apperr.BadRequest("卡牌主题不存在")
-	}
-	if !theme.Enabled {
-		return nil, apperr.BadRequest("卡牌主题已停用")
-	}
-	count := input.CardCount
-	if count <= 0 {
-		count = 12
-	}
-	if count < 6 || count > 16 {
-		return nil, apperr.BadRequest("卡组数量需在 6-16 张之间")
-	}
-	mode := strings.ToLower(strings.TrimSpace(input.Mode))
-	if mode == "" {
-		mode = "preset"
-	}
-	if mode != "preset" && mode != "custom" {
-		return nil, apperr.BadRequest("不支持的卡组模式")
-	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" {
-		name = theme.Name + " · " + fmt.Sprintf("%d 张套组", count)
-	}
-	detail, err := s.CreateWork(userID, content.CreateWorkInput{
-		Type:     content.WorkTypeCard,
-		Title:    name,
-		Theme:    theme.Name,
-		Genre:    "卡牌套组",
-		Style:    "卡牌幻想插画",
-		Ratio:    content.RatioSquare,
-		Language: "zh-CN",
-		Tags:     append([]string(nil), theme.Tags...),
-	})
-	if err != nil {
-		return nil, err
-	}
-	workID := detail.Work.ID
-	now := time.Now().UTC()
-	set := &cards.Set{
-		ID:          workID,
-		WorkID:      workID,
-		OwnerID:     userID,
-		ThemeID:     theme.ID,
-		Name:        name,
-		Description: strings.TrimSpace(input.Description),
-		Mode:        mode,
-		CardCount:   count,
-		Step:        cards.StepSet,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-	if set.Description == "" {
-		set.Description = theme.Description
-	}
-	s.mu.Lock()
-	s.cardSets[workID] = set
-	for index := 0; index < count; index++ {
-		card := s.newCardLocked(userID, workID, theme, index)
-		s.cardsByID[card.ID] = card
-	}
-	if work := s.works[workID]; work != nil {
-		work.PageCount = count
-		work.Subtitle = fmt.Sprintf("%s · %d 张", theme.Faction, count)
-		work.UpdatedAt = now
-	}
-	project := s.cardProjectLocked(workID)
-	detail.CardSet = project
-	s.mu.Unlock()
-	return detail, nil
+	return s.CreateCardSetContext(context.Background(), identity.Actor{UserID: userID}, input, "")
 }
 
 func (s *Service) GetCardSet(userID, workID string) (*cards.Project, error) {
@@ -266,166 +126,19 @@ func (s *Service) cachedCardProject(userID, workID string) (*cards.Project, erro
 }
 
 func (s *Service) PatchCardSet(userID, workID string, input cards.PatchSetInput) (*cards.Project, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	set := s.cardSets[workID]
-	if set == nil {
-		return nil, apperr.NotFound("卡牌套组不存在")
-	}
-	if err := cards.ValidateSetPatch(input); err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
-		return nil, err
-	}
-	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		set.Name = name
-		work.Title = name
-	}
-	if input.Description != nil {
-		set.Description = truncateRunes(strings.TrimSpace(*input.Description), 600)
-	}
-	if input.Step != nil {
-		set.Step = *input.Step
-	}
-	now := time.Now().UTC()
-	set.UpdatedAt = now
-	work.UpdatedAt = now
-	s.markDirtyLocked()
-	project := s.cardProjectLocked(workID)
-	result := cardProjectCopy(*project)
-	return &result, nil
+	return s.PatchCardSetContext(context.Background(), identity.Actor{UserID: userID}, workID, input, "")
 }
 
 func (s *Service) PatchCard(userID, workID, cardID string, input cards.PatchCardInput) (*cards.Card, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, appErr := s.currentWorkLocked(userID, workID); appErr != nil {
-		return nil, appErr
-	}
-	card := s.cardsByID[cardID]
-	if card == nil || card.SetID != workID || card.OwnerID != userID {
-		return nil, apperr.NotFound("卡牌不存在")
-	}
-	if err := cards.ValidateCardPatch(input); err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	if err := s.checkUserWriteAllowedLocked(userID); err != nil {
-		return nil, err
-	}
-	if input.Type != nil {
-		card.Type = normalizeCardType(*input.Type)
-	}
-	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		card.Name = name
-	}
-	if input.Title != nil {
-		card.Title = truncateRunes(strings.TrimSpace(*input.Title), 40)
-	}
-	if input.Rarity != nil {
-		card.Rarity = normalizeCardRarity(*input.Rarity)
-	}
-	if input.Role != nil {
-		card.Role = truncateRunes(strings.TrimSpace(*input.Role), 20)
-	}
-	if input.Cost != nil {
-		card.Cost = clampInt(*input.Cost, 0, 12)
-	}
-	if input.Attack != nil {
-		card.Attack = clampInt(*input.Attack, 0, 30)
-	}
-	if input.Health != nil {
-		card.Health = clampInt(*input.Health, 0, 40)
-	}
-	if input.Element != nil {
-		card.Element = truncateRunes(strings.TrimSpace(*input.Element), 12)
-	}
-	if input.SkillName != nil {
-		card.SkillName = truncateRunes(strings.TrimSpace(*input.SkillName), 30)
-	}
-	if input.SkillDescription != nil {
-		card.SkillDescription = truncateRunes(strings.TrimSpace(*input.SkillDescription), 300)
-	}
-	if input.Backstory != nil {
-		card.Backstory = truncateRunes(strings.TrimSpace(*input.Backstory), 1000)
-	}
-	if input.BackColor != nil {
-		card.BackColor = normalizeHexColor(*input.BackColor, card.BackColor)
-	}
-	if input.BackText != nil {
-		card.BackText = truncateRunes(strings.TrimSpace(*input.BackText), 500)
-	}
-	card.UpdatedAt = time.Now().UTC()
-	s.markDirtyLocked()
-	if set := s.cardSets[workID]; set != nil {
-		set.UpdatedAt = card.UpdatedAt
-	}
-	if work := s.works[workID]; work != nil {
-		work.UpdatedAt = card.UpdatedAt
-	}
-	result := copyValue(*card)
-	return &result, nil
+	return s.PatchCardContext(context.Background(), identity.Actor{UserID: userID}, workID, cardID, input, "")
 }
 
 func (s *Service) AddCard(userID, workID string) (*cards.Card, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	set := s.cardSets[workID]
-	if set == nil {
-		return nil, apperr.NotFound("卡牌套组不存在")
-	}
-	if set.CardCount >= 24 {
-		return nil, apperr.BadRequest("单个套组最多 24 张卡牌")
-	}
-	theme := s.cardThemes[set.ThemeID]
-	if theme == nil {
-		return nil, apperr.NotFound("卡牌主题不存在")
-	}
-	card := s.newCardLocked(userID, workID, theme, set.CardCount)
-	s.cardsByID[card.ID] = card
-	set.CardCount++
-	set.UpdatedAt = card.CreatedAt
-	work.PageCount = set.CardCount
-	work.UpdatedAt = set.UpdatedAt
-	result := copyValue(*card)
-	return &result, nil
+	return s.AddCardContext(context.Background(), identity.Actor{UserID: userID}, workID, "")
 }
 
 func (s *Service) DeleteCard(userID, workID, cardID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	work, appErr := s.currentWorkLocked(userID, workID)
-	if appErr != nil {
-		return appErr
-	}
-	card := s.cardsByID[cardID]
-	if card == nil || card.SetID != workID || card.OwnerID != userID {
-		return apperr.NotFound("卡牌不存在")
-	}
-	set := s.cardSets[workID]
-	if set == nil {
-		return apperr.NotFound("卡牌套组不存在")
-	}
-	if set.CardCount <= 1 {
-		return apperr.BadRequest("套组至少保留一张卡牌")
-	}
-	delete(s.cardsByID, cardID)
-	set.CardCount--
-	set.UpdatedAt = time.Now().UTC()
-	work.PageCount = set.CardCount
-	work.UpdatedAt = set.UpdatedAt
-	s.resequenceCardsLocked(workID)
-	return nil
+	return s.DeleteCardContext(context.Background(), identity.Actor{UserID: userID}, workID, cardID, "")
 }
 
 func (s *Service) GenerateCardArtJob(userID, workID, cardID string, requestIDs ...string) (*ai.Job, error) {

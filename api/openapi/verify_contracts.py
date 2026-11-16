@@ -323,8 +323,11 @@ assert set(schemas["ContentCommandResult"]["required"]) == {"requestKey", "opera
 assert set(schemas["ContentCommandResult"]["properties"]["operation"]["enum"]) == {
     "create_work", "patch_work", "delete_work", "restore_work", "purge_work", "duplicate_work",
     "create_series", "patch_series", "reorder_series", "patch_book", "add_character", "delete_character", "use_library_character",
+    "create_library_character", "patch_library_character", "delete_library_character", "restore_library_character", "duplicate_library_character",
+    "curate_work", "curate_series", "create_video", "patch_video", "create_card_set", "patch_card_set", "patch_card", "add_card", "delete_card",
+    "upsert_card_theme", "delete_card_theme",
 }
-assert {"work", "book", "document", "series", "video", "cardSet", "character"} <= set(schemas["ContentCommandResult"]["properties"])
+assert {"work", "book", "document", "series", "video", "cardSet", "character", "libraryCharacter", "card", "cardTheme", "cardId", "themeId"} <= set(schemas["ContentCommandResult"]["properties"])
 assert not {"digest", "inputHash", "ownerId", "actorKind", "actorId", "workIds"} & set(schemas["ContentCommandResult"]["properties"])
 for path, method, success in [
     ("/api/v1/works", "post", "201"), ("/api/v1/works/{workID}", "patch", "200"),
@@ -348,6 +351,63 @@ for path, method in [
     ("/api/v1/works/{workID}/characters/{characterID}", "delete"),
 ]:
     assert paths[path][method]["requestBody"]["required"] is False
+
+admin_content_query = paths["/api/admin/v1/content-commands/{requestKey}"]["get"]
+assert admin_content_query["security"] == [{"AdminBearerAuth": []}]
+assert {"200", "400", "401", "403", "409", "503"} <= set(admin_content_query["responses"])
+assert admin_content_query["responses"]["200"]["$ref"].endswith("/ContentCommandResult")
+assert all(permission in admin_content_query["description"] for permission in ["works.write", "works.preview", "ai.write", "MFA"])
+for path, method, success, auth in [
+    ("/api/v1/characters", "post", "201", "BearerAuth"),
+    ("/api/v1/characters/{characterID}", "patch", "200", "BearerAuth"),
+    ("/api/v1/characters/{characterID}", "delete", "200", "BearerAuth"),
+    ("/api/v1/characters/{characterID}/versions/{versionID}/restore", "post", "200", "BearerAuth"),
+    ("/api/v1/characters/{characterID}/duplicate", "post", "201", "BearerAuth"),
+    ("/api/v1/videos", "post", "201", "BearerAuth"),
+    ("/api/v1/works/{workID}/video", "patch", "200", "BearerAuth"),
+    ("/api/v1/cards", "post", "201", "BearerAuth"),
+    ("/api/v1/cards/{workID}", "patch", "200", "BearerAuth"),
+    ("/api/v1/cards/{workID}/cards", "post", "201", "BearerAuth"),
+    ("/api/v1/cards/{workID}/cards/{cardID}", "patch", "200", "BearerAuth"),
+    ("/api/v1/cards/{workID}/cards/{cardID}", "delete", "200", "BearerAuth"),
+    ("/api/admin/v1/works/{workID}", "patch", "200", "AdminBearerAuth"),
+    ("/api/admin/v1/series/{seriesID}", "patch", "200", "AdminBearerAuth"),
+    ("/api/admin/v1/card-themes", "post", "200", "AdminBearerAuth"),
+    ("/api/admin/v1/card-themes/{themeID}", "patch", "200", "AdminBearerAuth"),
+    ("/api/admin/v1/card-themes/{themeID}", "delete", "200", "AdminBearerAuth"),
+]:
+    operation = paths[path][method]
+    assert operation["security"] == [{auth: []}], path
+    assert {success, "400", "401", "403", "409", "503"} <= set(operation["responses"]), path
+for name in ["VideoCreateInput", "VideoProjectPatch", "CardSetInput", "CardSetPatch", "CardPatch", "CardThemeInput", "AdminWorkPatch", "AdminSeriesPatch"]:
+    assert "requestKey" in schemas[name]["properties"] and "requestKey" not in schemas[name].get("required", []), name
+for name in ["VideoProjectPatch", "CardSetPatch", "CardPatch", "CardThemeInput", "AdminWorkPatch", "AdminSeriesPatch"]:
+    assert schemas[name]["properties"]["expectedUpdatedAt"]["format"] == "date-time", name
+assert {item["$ref"] for item in schemas["LibraryCommandInput"]["allOf"]} == {"#/components/schemas/CharacterInput", "#/components/schemas/ContentOperationOptions"}
+assert schemas["LibraryCharacter"]["additionalProperties"] is False
+assert {"id", "ownerId", "version", "useCount", "createdAt", "updatedAt"} <= set(schemas["LibraryCharacter"]["required"])
+assert schemas["CharacterVersion"]["properties"]["snapshot"]["$ref"].endswith("/LibraryCharacter")
+assert schemas["CardSet"]["additionalProperties"] is False
+assert {"set", "theme", "cards"} == set(schemas["CreatorCardProject"]["required"])
+assert schemas["CreatorCardProject"]["properties"]["set"]["$ref"].endswith("/CardSet")
+assert {"ownerId", "createdAt", "updatedAt"} <= set(schemas["Card"]["required"])
+assert paths["/api/v1/cards/{workID}"]["patch"]["responses"]["200"]["$ref"].endswith("/CreatorCardProject")
+assert paths["/api/v1/works/{workID}/video"]["patch"]["responses"]["200"]["$ref"].endswith("/CreatorVideo")
+for path, method in [
+    ("/api/v1/characters/{characterID}", "delete"),
+    ("/api/v1/characters/{characterID}/versions/{versionID}/restore", "post"),
+    ("/api/v1/characters/{characterID}/duplicate", "post"),
+    ("/api/v1/cards/{workID}/cards", "post"), ("/api/v1/cards/{workID}/cards/{cardID}", "delete"),
+    ("/api/admin/v1/card-themes/{themeID}", "delete"),
+]:
+    assert paths[path][method]["requestBody"]["required"] is False, path
+source_stamp = schemas["AdminJob"]["properties"]["creativeSourceStamp"]
+assert source_stamp["readOnly"] is True and source_stamp["pattern"] == "^[a-f0-9]{64}$"
+assert "creativeSourceStamp" not in schemas["AdminJob"]["required"]
+assert "creativeSourceStamp" not in schemas["NotificationBroadcast"]["properties"]
+assert schemas["GenerationJob"]["allOf"] == [{"$ref": "#/components/schemas/AdminJob"}]
+assert paths["/api/v1/jobs/{jobID}"]["get"]["responses"]["200"]["$ref"].endswith("/GenerationJob")
+assert paths["/api/v1/jobs"]["get"]["responses"]["200"]["$ref"].endswith("/GenerationJobList")
 
 member_query = paths["/api/org/v1/member-commands/{requestKey}"]["get"]
 assert member_query["security"] == [{"OrgBearerAuth": []}]

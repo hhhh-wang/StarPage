@@ -89,11 +89,44 @@ Admin的 `views/LoginView.vue`、`views/SecurityView.vue` 与 `components/AdminM
 
 共享 `database/org_command_scope.go` 在调用方事务重验机构、当前操作员或教师、登记会话和授权版本；教师任课同时遵守成员班级及`classes.teacher_id`关系，旧回执也重新检查当前可访问班级。`org_command_receipts.go` 维护主体隔离原输入摘要、冻结结果与机构审计；`org_command_projection.go` 保护一次性源时间和原回执回填，普通兼容保存不能丢弃或改写结果。迁移 `000071_institution_commands.sql` 复用已有`org_operation_requests`并新增可选结果/原时间、班级课程顺序和初始化标记；旧迁移缺列通过能力检测保持兼容，初次差异/额外SQL证据及有损降级拒绝。应用入口在 `app/institution_commands{,_memory}.go`，HTTP为机构处理器及`handlers_content_commands.go`的原成员结果读取。
 
-`content.CommandRepository` 在 `content/commands.go` 定义准备、直接执行和原结果读取；操作精确为创建/修改/删除/恢复/彻底删除/复制作品、创建/修改/重排系列、保存创作设定、新增/删除/复用角色，共13种。`content/{work_commands,character_commands}.go`及原书本规则负责规范化，`database/content_commands*.go`、`book_commands.go`读取锁定当前SQL作品、文档、角色、系列和权益，写目标结构、原作者字体、不可变历史、引用、审计及回执；不接收缓存整站候选。新封面通过受保护生成文件登记准备，提交后才能关联；失败文件按既有清理意图处理。合法彻底删除检查任务/实体订单/存证/作业/投稿/展映引用，并清理目标及相关原回执，不删除无关业务。
+`content.CommandRepository` 在 `content/commands.go` 定义准备、直接执行和原结果读取；第四十五组接入创建/修改/删除/恢复/彻底删除/复制作品、创建/修改/重排系列、保存创作设定、新增/删除/复用角色13种，当前引擎已扩展至29种，扩展范围见下表。`content/{work_commands,character_commands}.go`及原书本规则负责规范化，`database/content_commands*.go`、`book_commands.go`读取锁定当前SQL作品、文档、角色、系列和权益，写目标结构、原作者字体、不可变历史、引用、审计及回执；不接收缓存整站候选。新封面通过受保护生成文件登记准备，提交后才能关联；失败文件按既有清理意图处理。合法彻底删除检查任务/实体订单/存证/作业/投稿/展映引用，并清理目标及相关原回执，不删除无关业务。
 
-`000072_content_commands.sql` 保存按主体/原请求唯一的`content_command_receipts`、输入摘要、资源清理索引和冻结结构结果，强制RLS及不可变保护；`contentCommands`兼容字段须完整保存，初次额外证据/差异或有损降级拒绝，合法作品/主体清理才删除相关结果。`app/content_commands{,_memory}.go` 接入当前请求事务；`handlers_works.go`复用原typed路由并接受可选requestKey/原版本，无body删除入口兼容。`GET /api/v1/content-commands/{requestKey}`只返回当前用户原结果或null，不返回内部主体/摘要；`GET /api/org/v1/member-commands/{requestKey}`在当前members.write下返回创建资源或冻结成员结果，`GET /operations`继续只返元信息。两类读取成功响应private/no-store，缺失不证明原写入没执行，失败不回退旧缓存。
+`000072_content_commands.sql` 保存按主体/原请求唯一的`content_command_receipts`、输入摘要、资源清理索引和冻结结构结果，强制RLS及不可变保护；`contentCommands`兼容字段须完整保存，初次额外证据/差异或有损降级拒绝，合法作品/主体清理才删除相关结果。`app/content_commands{,_memory}.go` 接入当前请求事务；`handlers_works.go`复用原typed路由并接受可选requestKey/原版本，无body删除入口兼容。`GET /api/v1/content-commands/{requestKey}`只返回当前用户原结果或null，不返回内部主体/摘要；平台对应`GET /api/admin/v1/content-commands/{requestKey}`重新核对当前管理员、MFA和逐操作权限。`GET /api/org/v1/member-commands/{requestKey}`在当前members.write下返回创建资源或冻结成员结果，`GET /operations`继续只返元信息。原结果读取成功响应private/no-store，缺失不证明原写入没执行，失败不返回部分结果或回退旧缓存。
 
-Studio `lib/content-operations.ts` 与 `components/ContentRecovery.vue` 供作品页和 `BookCreateView.vue` 查询原请求；sessionStorage仅保存用户隔离的键、操作、路径、目标、条件版本和字段名，不存正文。GET成功返回null后才开放同键/原版本显式重试，刷新用普通表单重填，重试409/429保留标识，放弃仅清除本地恢复。向导创建/角色未知时阻断新写入，保存保留串行flight和后续输入；原回执先核对，再读当前版本，显式保存新稿。账号和会话世代变化清空旧输入、列表与封面资料并隔离迟到回复。机构成员页面逐原键查询结果，保留原目标/条件，不自动重放导入或状态。专项证据入口为 `database/org_*commands*_test.go`、`org_command_backfill_test.go`、`content_commands_test.go`、应用/HTTP本组测试、Studio内容/向导/重试测试及机构成员当前构建测试；整仓Go、386项页面回归和96项实际浏览器已通过，证据登记第四十五组。其他领域直接命令和平台内容审核/编排入口、真实外部渠道仍在后续范围。
+Studio `lib/content-operations.ts` 与 `components/ContentRecovery.vue` 供作品页和 `BookCreateView.vue` 查询原请求；sessionStorage仅保存用户隔离的键、操作、路径、目标、条件版本和字段名，不存正文。GET成功返回null后才开放同键/原版本显式重试，刷新用普通表单重填，重试409/429保留标识，放弃仅清除本地恢复。向导创建/角色未知时阻断新写入，保存保留串行flight和后续输入；原回执先核对，再读当前版本，显式保存新稿。账号和会话世代变化清空旧输入、列表与封面资料并隔离迟到回复。机构成员页面逐原键查询结果，保留原目标/条件，不自动重放导入或状态。专项证据入口为 `database/org_*commands*_test.go`、`org_command_backfill_test.go`、`content_commands_test.go`、应用/HTTP本组测试、Studio内容/向导/重试测试及机构成员当前构建测试；第四十五组整仓Go、386项页面回归和96项实际浏览器已通过。第四十六组当前结果见下文，其他领域继续迁移，不以历史阶段结果代表当前全部检查。
+
+### 内容命令扩展与第四十六组已验收范围
+
+当前`content/command_actor.go`及共享引擎包含29种操作：创作者可用25种，平台专用整理和主题维护4种。管理员可共用的旧操作限`patch_work`、`restore_work`、`purge_work`，其余遵守下面的领域权限；客户端提供的角色不参与授权。
+
+| 范围 | 操作 | 规则与仓储入口 |
+|---|---|---|
+| 原作品、系列、创作设定与书内角色 | 原13种 | `content/{work_commands,character_commands}.go`、`database/content_commands*.go`、`book_commands.go` |
+| 角色库 | 创建、修改、删除、恢复历史、复制5种 | `content/library_commands.go`、`database/content_library_commands.go`、`content_library_projection.go`、`app/library_commands.go` |
+| 视频 | 创建、修改2种 | `video/commands.go`、`content/creative_commands.go`、`database/creative_commands.go`、`app/creative_commands{,_memory}.go` |
+| 卡牌 | 创建/修改套组、修改/新增/删除卡牌5种 | `cards/commands.go`、`database/creative_commands_cards.go`，套组、卡牌、作品和当前来源一起核对 |
+| 平台内容整理 | 作品分类、系列整理2种 | `content/curation_commands.go`、`database/content_curation_commands.go`，要求当前`works.write`，不改写创作正文或画布 |
+| 平台卡牌主题 | 新建/修改、删除2种 | `database/creative_commands_themes.go`、`creative_commands_media.go`，要求当前`ai.write`，全局资源不伪造用户归属 |
+
+共享准备与执行重验当前SQL用户/管理员、登记会话、组织成员与角色及目标版本。平台整理先用既有只读目录RLS查询实际作者，再派生该作者和机构写上下文，以`id + owner_id`重新查询并锁定目标；只读目录范围不会变成任意业务写权限。视频/卡牌准备捕获作品和项目、套组、卡牌或主题的精确条件，执行再次核对；原回执优先返回冻结结果，跨输入/操作复用冲突。新封面分为受保护文件准备和SQL登记关联，失败不把未提交产物装入业务记录。
+
+`000073_library_character_commands.sql` 为库角色与历史补充原时间及初始化标记，旧迁移缺列由能力检测兼容。只对与原SQL时间相符的历史恢复纳秒，未在兼容20条中的更早SQL历史保留已有微秒，不能猜造其外层精度；历史快照继续保持不可变。库删除检查真实书内来源/同ID引用和queued/running角色任务，清理精确目标的旧冻结库结果并保留删除请求；独立副本回执及仍使用的媒体继续保留。完整用户注销仅在SQL已记录该用户删除且处于兼容投影事务时允许继续清理。库JSON读取统一UTC，旧公元1年零时间不会经历史时区秒级偏移产生非法时间；正常更新时间按已知原精度读取。
+
+`000074_creative_commands.sql` 增加创作命令标记、视频/镜头/套组/卡牌/主题身份不可变保护及主题历史保护，套组来源主题和模式不能借PATCH替换。全局主题回执允许无用户owner，并由精确操作/资源条件约束；有套组使用的主题不能删除，历史和受保护引用不能任意改写。旧主题历史`{}`到已知时间元数据的真实PG回填专项已通过，快照和SQL时间保持原样，普通UPDATE/DELETE明确因不可变约束拒绝。
+
+`000075_creative_generation_source.sql` 保存视频/卡牌新任务的`creative_source_stamp`，来源在创建时从当前创作资料捕获，独立于客户端参数和原请求摘要。开始执行及运行期间分别核对来源，内容变更后不应用过期结果；重试通过新创建流程重新捕获。既有空stamp任务保留原开始时捕获和运行CAS兼容行为，不以当前内容推导旧排队历史；非空证据不得改写或降为空，也不能有损降级。
+
+原13种内容公开方法与新增库/创作方法均进入Context命令入口；无持久仓储时仅内部`*Memory`方法复用原实现，避免在命令分派器重新调用公开包装器或重入事务门。成功命令可以读取SQL已提交的兼容快照刷新本地缓存，不能把返回对象或旧缓存当作候选回写；HTTP直接命令不另存整站状态，混合旧写仍须自行标记dirty，失败响应只保存已发生的必要失败状态。
+
+Studio恢复扩展到`RolesView.vue`、`VideoCreateView.vue`、`CardWorkshopView.vue`。角色库查询原键，视频按作品/项目版本串行保存且保留在途后的文案与镜头；核对原结果后读取当前版本并暂停自动写，下一步手动保存。已有同scope保存flight可等待，失败/未知仍阻止离开。刷新通过普通表单/镜头/卡面重填，原键和条件版本不变；账号、会话世代及路由变化隔离迟到读取、上传、任务和导出回复。Admin使用独立`lib/content-operations.ts`与`components/ContentRecovery.vue`恢复作品/系列整理及主题命令，沿平台凭据与当前权限核对，不共享Studio存储。`router.go`的`adminResponseNoStore`在鉴权前为全部`/api/admin/v1/*`响应设置private/no-store和no-cache，成功、拒绝和未知结果均不会缓存。
+
+旧调用夹具同样使用真实请求上下文：`school_jobs_postgres_test.go`在`BeginStateMutationContext`返回的上下文内调用`CreateWorkContext`，不在外层兼容事务持锁时重入公开无上下文包装器。角色库与视频最新构建的3项实际浏览器专项已通过，覆盖断网后原键/版本/正文重试、双击单flight、后续稿保留及390宽度字体数字验收；这项专项结果不代表整仓终态。
+
+证据入口包括`database/content_library*_test.go`、`creative_commands*_test.go`、`content_curation_commands_test.go`、应用/HTTP专项，Studio`library-content-operations`、`video-content-operations`、`card-content-operations`状态/浏览器测试及Admin内容命令专项。第四十六组领域、真实PG/RLS、事务及当前构建专项通过，最新整仓Go测试通过（623.930秒），四端typecheck/build、408项页面回归、107项实际浏览器、2089项OpenAPI契约检查及Compose检查均通过；具体命令和截图由`UI_OPTIMIZATION.md`统一登记。
+
+整仓验证前两次出现租约替换专项的原5秒等待超时，原因尚未定位；最后完整Go与独立应用诊断在保留原等待和业务断言的情况下通过。已确认旧图片Body在dirty持久化时仍逐文件核对并经过两个文件事务，但没有证据将超时归因为该开销或本组生产实现，也不据此声称修复生产租约故障。
+
+本组完成后，完整后端重构目标仍在进行。兼容快照桥、机构课程/课时/模板/展映/配额及其他领域直接命令、正式视频音轨/产物、发票与归档持久副作用仍需推进；真实供应商账户联调需另有明确接入条件，不能用本组隔离验收代替实际外部结果。
 
 ## 1. 顶层结构
 
@@ -170,7 +203,7 @@ starpage/
 
 课程与班级页 `views/CoursesView.vue` / `views/courses/` 保留班级、课程、模板、作业及点评。`education/institution.go`、`template.go`、`exhibition.go` 提供完整输入/独立副本与时间规则；`app/org_curriculum.go` 复用 `PrepareCourse` 并检查原版本、跨课程课时 ID 和学习引用；`org_templates.go` 校验当前角色、模板内容版本和使用请求。`education.go` 校验作业班级及已分配课程，HTTP 必填评分区分缺失/null 和合法零分，点评原提交/原点评时间冲突返回 409。
 
-`orgadmin/operation.go` 与 `app/org_operations.go` 定义当前机构及操作者隔离的成功请求记录。创建成员/班级/课程/模板/作业/展映、模板使用及积分分配携带可选 `requestKey`，同锁校验摘要并记录资源标识；`GET /api/org/v1/operations/{requestKey}` 查询前确认当前快照持久化，404 不代表原操作未执行。`000039_org_operation_requests.sql` 预留唯一约束及强制 RLS；当前运行仍使用 `application_state`，未切换多进程事务仓储。快照另存 API 隐藏的账号改密要求、失败计数、锁定及注销时间，避免重启丢失安全状态。
+`orgadmin/operation.go` 与 `app/org_operations.go` 定义当前机构及操作者隔离的成功请求记录。创建成员/班级/课程/模板/作业/展映、模板使用及积分分配携带可选`requestKey`；`GET /api/org/v1/operations/{requestKey}`只返回当前权限下的成功请求元信息，404不代表原操作未执行。`000039_org_operation_requests.sql`的唯一约束和强制RLS已由`000071`扩展为直接机构命令回执，成员、班级及本阶段已迁移用例直接提交SQL；课程/课时、模板、展映和配额分配仍经兼容快照写入，尚未完成直接命令迁移。快照另存API隐藏的账号改密要求、失败计数、锁定及注销时间，避免重启丢失安全状态。
 
 校内作品 `GET /api/org/v1/works/{workID}/preview` 由 `app/org_work_preview.go` 返回真实结构化草稿及视频/卡牌项目；有效成员和教师班级范围与作品/素材列表共用。机构设置由 `identity/org_settings.go` 准备完整独立副本并推进既有更新时间。审计模型补齐既有数据库 `organization_id`，新记录按机构隔离，旧记录仅按可追溯主体归属回退。新增领域/应用回归为 `identity/org_member_test.go`、`org_settings_test.go`、`education/institution_test.go`、`app/org_console_test.go`，真实路由为 HTTP `org_console_test.go`；OpenAPI 引用及机构请求/版本校验通过 `api/openapi/verify_contracts.py` 执行。
 
@@ -360,10 +393,10 @@ orgadmin  <- education / billing / content
 | 身份 | `users`, `identities`, `sessions`, `roles`, `user_roles`, `organizations`, `org_members` |
 | 管理员认证 | `admin_users`, `sessions`, `admin_mfa_factors`, `admin_mfa_enrollments`, `admin_authentication_receipts`, `admin_mfa_command_receipts` |
 | 原领域命令 | `org_operation_requests`, `content_command_receipts` |
-| 内容 | `works`, `books`, `book_pages`, `book_characters`, `series`, `series_items` |
+| 内容 | `works`, `books`, `book_pages`, `book_characters`, `library_characters`, `library_character_versions`, `series`, `series_items` |
 | 编辑器 | `editor_documents`, `editor_revisions`, `page_audio`, `canvas_snapshots` |
 | 视频 | `video_projects`, `video_shots`, `video_exports` |
-| 卡牌 | `card_themes`, `card_sets`, `cards` |
+| 卡牌 | `card_themes`, `card_theme_versions`, `card_sets`, `cards` |
 | 媒体 | `assets`, `asset_variants`, `uploads`, `media_quota` |
 | AI | `ai_providers`, `ai_models`, `prompt_templates`, `generation_jobs`, `job_attempts`, `usage_records` |
 | 商业化 | `point_accounts`, `point_ledger`, `plans`, `plan_entitlements`, `subscriptions`, `orders`, `payments`, `invoices`, `invites` |

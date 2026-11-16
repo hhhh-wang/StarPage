@@ -144,7 +144,7 @@ func (s *Service) ListWorks(userID string, filter WorkFilter) (*WorkList, error)
 	return &WorkList{Items: items[start:end], Total: total, Page: filter.Page, PageSize: filter.PageSize, Series: series}, nil
 }
 
-func (s *Service) CreateWork(userID string, input content.CreateWorkInput) (*WorkDetail, error) {
+func (s *Service) createWorkMemory(userID string, input content.CreateWorkInput) (*WorkDetail, error) {
 	var err error
 	input, err = content.PrepareWorkInput(input)
 	if err != nil {
@@ -325,7 +325,7 @@ func (s *Service) GetWorkContext(ctx context.Context, userID, workID string) (*W
 	return result, nil
 }
 
-func (s *Service) PatchWork(userID, workID string, input PatchWorkInput) (*content.Work, error) {
+func (s *Service) patchWorkMemory(userID, workID string, input PatchWorkInput) (*content.Work, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -365,7 +365,7 @@ func (s *Service) PatchWork(userID, workID string, input PatchWorkInput) (*conte
 	return &result, nil
 }
 
-func (s *Service) DeleteWork(userID, workID string) error {
+func (s *Service) deleteWorkMemory(userID, workID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -389,7 +389,7 @@ func (s *Service) DeleteWork(userID, workID string) error {
 }
 
 // RestoreWork undoes the author's soft delete and returns the work to draft.
-func (s *Service) RestoreWork(userID, workID string) (*content.Work, error) {
+func (s *Service) restoreWorkMemory(userID, workID string) (*content.Work, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work := s.works[workID]
@@ -413,7 +413,7 @@ func (s *Service) RestoreWork(userID, workID string) (*content.Work, error) {
 
 // PurgeWork lets the author permanently delete a trashed work. Active works must
 // be trashed first so a single click cannot destroy content irreversibly.
-func (s *Service) PurgeWork(userID, workID string) error {
+func (s *Service) purgeWorkMemory(userID, workID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work := s.works[workID]
@@ -430,7 +430,7 @@ func (s *Service) PurgeWork(userID, workID string) error {
 	return nil
 }
 
-func (s *Service) DuplicateWork(userID, workID string) (*WorkDetail, error) {
+func (s *Service) duplicateWorkMemory(userID, workID string) (*WorkDetail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	original, appErr := s.currentWorkLocked(userID, workID)
@@ -506,7 +506,7 @@ func (s *Service) GetBook(userID, workID string) (*content.Book, error) {
 	return &result, nil
 }
 
-func (s *Service) PatchBook(userID, workID string, patch content.BookPatch) (*content.Book, error) {
+func (s *Service) patchBookMemory(userID, workID string, patch content.BookPatch) (*content.Book, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -580,7 +580,7 @@ func (s *Service) PatchBook(userID, workID string, patch content.BookPatch) (*co
 	return &result, nil
 }
 
-func (s *Service) AddCharacter(userID, workID string, input content.CreateCharacterInput) (*CreatedCharacter, error) {
+func (s *Service) addCharacterMemory(userID, workID string, input content.CreateCharacterInput) (*CreatedCharacter, error) {
 	if strings.TrimSpace(input.Name) == "" {
 		return nil, apperr.BadRequest("角色名称不能为空")
 	}
@@ -631,14 +631,16 @@ func (s *Service) AddCharacter(userID, workID string, input content.CreateCharac
 		RefImageURL: character.RefImageURL,
 		Actions:     append([]string(nil), character.Actions...),
 		Expressions: append([]string(nil), character.Expressions...),
+		Version:     1,
 		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	s.markDirtyLocked()
 	result := CreatedCharacter{Character: copyValue(character), BookUpdatedAt: book.UpdatedAt}
 	return &result, nil
 }
 
-func (s *Service) DeleteCharacter(userID, workID, characterID string) error {
+func (s *Service) deleteCharacterMemory(userID, workID, characterID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	work, appErr := s.currentWorkLocked(userID, workID)
@@ -698,7 +700,7 @@ func (s *Service) CharacterLibrary(userID string) ([]content.LibraryCharacter, e
 	return result, nil
 }
 
-func (s *Service) CreateLibraryCharacter(ownerID string, input content.LibraryCharacterInput) (*content.LibraryCharacter, error) {
+func (s *Service) createLibraryCharacterMemory(ownerID string, input content.LibraryCharacterInput) (*content.LibraryCharacter, error) {
 	if strings.TrimSpace(input.Name) == "" {
 		return nil, apperr.BadRequest("角色名称不能为空")
 	}
@@ -732,12 +734,13 @@ func (s *Service) CreateLibraryCharacter(ownerID string, input content.LibraryCh
 	}
 	character.ImageURL = s.createArtwork(character.Name+" "+character.Appearance, style, "1:1", ownerID)
 	s.characters[character.ID] = character
-	s.recordCharacterVersionLocked(character, "初始版本")
+	s.recordLibraryCommandVersionMemoryLocked(character, "初始版本")
+	s.markDirtyLocked()
 	result := copyValue(*character)
 	return &result, nil
 }
 
-func (s *Service) UpdateLibraryCharacter(ownerID, characterID string, input content.LibraryCharacterInput) (*content.LibraryCharacter, error) {
+func (s *Service) updateLibraryCharacterMemory(ownerID, characterID string, input content.LibraryCharacterInput) (*content.LibraryCharacter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	character := s.characters[characterID]
@@ -752,20 +755,21 @@ func (s *Service) UpdateLibraryCharacter(ownerID, characterID string, input cont
 	}
 	input.Actions = normalizeMotionSelections(input.Actions, characterActionOptions, 4)
 	input.Expressions = normalizeMotionSelections(input.Expressions, characterExpressionOptions, 4)
-	updated, err := content.ApplyCharacterInput(*character, input, time.Now().UTC())
+	updated, err := content.ApplyCharacterInput(*character, input, content.NextContentTime(character.UpdatedAt, time.Now().UTC()))
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
 	}
 	if len(s.characterVersions[characterID]) == 0 {
-		s.recordCharacterVersionLocked(character, "编辑前版本")
+		s.recordLibraryCommandVersionMemoryLocked(character, "编辑前版本")
 	}
 	s.characters[characterID] = &updated
-	s.recordCharacterVersionLocked(&updated, fmt.Sprintf("编辑版本 %d", updated.Version))
+	s.recordLibraryCommandVersionMemoryLocked(&updated, fmt.Sprintf("编辑版本 %d", updated.Version))
+	s.markDirtyLocked()
 	result := copyValue(updated)
 	return &result, nil
 }
 
-func (s *Service) DeleteLibraryCharacter(ownerID, characterID string) error {
+func (s *Service) deleteLibraryCharacterMemory(ownerID, characterID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	character := s.characters[characterID]
@@ -783,6 +787,7 @@ func (s *Service) DeleteLibraryCharacter(ownerID, characterID string) error {
 	}
 	delete(s.characters, characterID)
 	delete(s.characterVersions, characterID)
+	s.markDirtyLocked()
 	return nil
 }
 
@@ -831,23 +836,8 @@ func (s *Service) CharacterVersions(ownerID, characterID string) ([]content.Char
 	return result, nil
 }
 
-func (s *Service) RestoreCharacterVersion(ownerID, characterID, versionID string) (*content.LibraryCharacter, error) {
+func (s *Service) restoreCharacterVersionMemory(ownerID, characterID, versionID string) (*content.LibraryCharacter, error) {
 	var target *content.CharacterVersion
-	if s.contentStore != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		versions, err := s.contentStore.LoadCharacterVersions(ctx, ownerID, characterID)
-		if err != nil {
-			return nil, err
-		}
-		for _, version := range versions {
-			if version.ID == versionID {
-				value := version
-				target = &value
-				break
-			}
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	character := s.characters[characterID]
@@ -860,35 +850,27 @@ func (s *Service) RestoreCharacterVersion(ownerID, characterID, versionID string
 	if s.characterGeneratingLocked(characterID) {
 		return nil, apperr.Conflict("角色形象正在生成，请完成后再恢复版本")
 	}
-	if s.contentStore == nil {
-		for _, version := range s.characterVersions[characterID] {
-			if version.ID == versionID {
-				target = version
-				break
-			}
+	for _, version := range s.characterVersions[characterID] {
+		if version.ID == versionID {
+			target = version
+			break
 		}
 	}
 	if target == nil {
 		return nil, apperr.NotFound("角色版本不存在")
 	}
-	if target.CharacterID != characterID || target.Snapshot.ID != characterID || target.Snapshot.OwnerID != ownerID {
-		return nil, apperr.Conflict("角色历史与当前归属不一致，不能恢复")
+	restored, err := content.RestoreLibraryCharacterVersion(*character, *target, time.Now().UTC())
+	if err != nil {
+		return nil, err
 	}
-	restored := copyValue(target.Snapshot)
-	restored.ID = character.ID
-	restored.OwnerID = character.OwnerID
-	restored.UseCount = character.UseCount
-	restored.CreatedAt = character.CreatedAt
-	restored.Version = maxInt(character.Version, target.Version) + 1
-	restored.UpdatedAt = content.NextContentTime(character.UpdatedAt, time.Now().UTC())
 	s.characters[characterID] = &restored
-	s.recordCharacterVersionLocked(&restored, fmt.Sprintf("恢复至版本 %d", target.Version))
+	s.recordLibraryCommandVersionMemoryLocked(&restored, fmt.Sprintf("恢复至版本 %d", target.Version))
 	s.markDirtyLocked()
 	result := copyValue(restored)
 	return &result, nil
 }
 
-func (s *Service) DuplicateLibraryCharacter(ownerID, characterID string) (*content.LibraryCharacter, error) {
+func (s *Service) duplicateLibraryCharacterMemory(ownerID, characterID string) (*content.LibraryCharacter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	character := s.characters[characterID]
@@ -899,20 +881,15 @@ func (s *Service) DuplicateLibraryCharacter(ownerID, characterID string) (*conte
 		return nil, err
 	}
 	now := time.Now().UTC()
-	duplicate := copyValue(*character)
-	duplicate.ID = idgen.New("chr")
-	duplicate.Name = truncateRunes(character.Name+" 副本", 30)
-	duplicate.UseCount = 0
-	duplicate.Version = 1
-	duplicate.CreatedAt = now
-	duplicate.UpdatedAt = now
+	duplicate := content.DuplicateLibraryCharacter(*character, idgen.New("chr"), now)
 	s.characters[duplicate.ID] = &duplicate
-	s.recordCharacterVersionLocked(&duplicate, "复制自 "+character.Name)
+	s.recordLibraryCommandVersionMemoryLocked(&duplicate, "复制自 "+character.Name)
+	s.markDirtyLocked()
 	result := copyValue(duplicate)
 	return &result, nil
 }
 
-func (s *Service) CreateSeries(userID string, input CreateSeriesInput) (*content.Series, error) {
+func (s *Service) createSeriesMemory(userID string, input CreateSeriesInput) (*content.Series, error) {
 	var err error
 	input, err = content.PrepareSeriesInput(input)
 	if err != nil {
@@ -963,7 +940,7 @@ type SeriesPatch = content.SeriesPatch
 
 // PatchSeries lets the creator rename or publish a series. Publishing requires
 // at least one non-deleted work so an empty series never appears publicly.
-func (s *Service) PatchSeries(userID, seriesID string, input SeriesPatch) (*content.Series, error) {
+func (s *Service) patchSeriesMemory(userID, seriesID string, input SeriesPatch) (*content.Series, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	series := s.series[seriesID]
@@ -1005,11 +982,11 @@ func (s *Service) PatchSeries(userID, seriesID string, input SeriesPatch) (*cont
 
 // ReorderSeries persists the creator's chosen work order for the public series
 // page. Unknown or foreign work IDs are rejected rather than silently ignored.
-func (s *Service) ReorderSeries(userID, seriesID string, workIDs []string) (*content.Series, error) {
+func (s *Service) reorderSeriesMemory(userID, seriesID string, workIDs []string) (*content.Series, error) {
 	if len(workIDs) == 0 {
 		return nil, apperr.BadRequest("请提供系列内作品顺序")
 	}
-	return s.PatchSeries(userID, seriesID, SeriesPatch{WorkOrder: &workIDs})
+	return s.patchSeriesMemory(userID, seriesID, SeriesPatch{WorkOrder: &workIDs})
 }
 
 func (s *Service) seriesOrderLocked(userID, seriesID string, workIDs []string) ([]string, error) {

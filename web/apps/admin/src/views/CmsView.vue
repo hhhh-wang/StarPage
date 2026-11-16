@@ -5,6 +5,8 @@ import {ApiError,formatApiError} from '@starpage/api-client';
 import AdminModal from '../components/AdminModal.vue';
 import CmsRichEditor from '../components/CmsRichEditor.vue';
 import ActivityRoster from './cms/ActivityRoster.vue';
+import ContentRecovery from '../components/ContentRecovery.vue';
+import {useAdminContentOperations,type AdminContentReceipt} from '../lib/content-operations';
 import {api,API_BASE_URL,SITE_BASE_URL} from '../lib/api';
 import {downloadFile} from '../lib/download';
 import {useAdminSession} from '../stores/session';
@@ -29,13 +31,17 @@ const catalogLoading=ref(false),catalogError=ref(''),suggesting=ref(false),sugge
 const rosterOpen=ref(false),rosterBusy=ref(false),rosterActivity=ref<Data|null>(null),rosterKind=ref<'signups'|'submissions'>('signups');
 const downloading=ref(false),downloadError=ref(''),downloadKind=ref<'zip'|'csv'>('zip');
 const previewVersion=ref(0),attachmentErrors=ref<string[]>([]),attachmentVersion=ref(0),coverErrors=ref<string[]>([]);
+const seriesEditing=ref(false),seriesOriginal=ref<AdminContentReceipt|null>(null),seriesCurrent=ref<Row|null>(null);
 let disposed=false,catalogVersion=0,suggestionVersion=0,editorVersion=0;
+const seriesAction=useAdminContentOperations({adminID:()=>session.admin?.id,generation:()=>session.generation,storageID:'cms-series',canWrite:()=>session.signedIn!==false&&session.can('works.write'),confirmed:refreshSeriesAfter});
 const versions:Record<string,number>={};
 const availableTabs=computed(()=>tabs.filter(tab=>session.can(tab.read)));
 const currentTab=computed(()=>tabs.find(tab=>tab.key===active.value)!);
 const sourceTab=computed(()=>tabs.find(tab=>tab.key===source.value)!);
-const busy=computed(()=>saving.value||checking.value||rosterBusy.value);
-const locked=computed(()=>busy.value||needsCheck.value);
+const busy=computed(()=>saving.value||checking.value||rosterBusy.value||seriesAction.submitting.value||seriesAction.checking.value);
+const locked=computed(()=>busy.value||needsCheck.value||seriesAction.blocked.value);
+const seriesInputLocked=computed(()=>busy.value||needsCheck.value||seriesAction.needsCheck.value&&!seriesEditing.value);
+const seriesRecoveryOpen=computed(()=>seriesAction.needsCheck.value&&!seriesEditing.value&&!needsCheck.value);
 const stateOptions=computed(()=>{
   if(['topics','tags','banners'].includes(active.value))return [{value:'enabled',label:'启用'},{value:'disabled',label:'停用'}];
   if(active.value==='feedback')return ['pending','processing','resolved','rejected'].map(value=>({value,label:label(value)}));
@@ -102,7 +108,7 @@ function open(nextMode:Mode,row?:Row){
   previewVersion.value++;attachmentErrors.value=[];modalOpen.value=true;
   if(source.value==='topics'&&['create','edit'].includes(nextMode)){workQuery.value='';tagID.value='';works.value=[];topicTags.value=[];suggestionError.value='';void loadTopicCatalog();}
 }
-function close(){if(busy.value)return;if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
+function close(){if(busy.value)return;if(seriesAction.needsCheck.value){seriesEditing.value=false;return;}if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
 function discard(){if(locked.value)return;discardOpen.value=false;modalOpen.value=false;original.value=snapshot.value;}
 async function loadTopicCatalog(){
   if(locked.value||!modalOpen.value||source.value!=='topics')return;
@@ -145,6 +151,7 @@ function prepareBody():Data{
     if(!['review','scheduled'].includes(body.status))body.scheduledAt=null;if(target.value)body.expectedUpdatedAt=target.value.data.updatedAt;
   }
   if(mode.value==='review')body.expectedUpdatedAt=target.value?.data.updatedAt;
+  if(source.value==='series'&&mode.value==='edit')body.expectedUpdatedAt=target.value?.data.updatedAt;
   if(source.value==='activities'&&['create','edit'].includes(mode.value)&&(!body.startAt||!body.endAt||Date.parse(body.endAt)<=Date.parse(body.startAt)))throw new Error('活动结束时间必须晚于开始时间。');
   if(['create','edit'].includes(mode.value)){
     if(form.tags!==undefined){body.tags=form.tags.split(/[、,，]/).map(value=>value.trim()).filter(Boolean);if(source.value==='articles'&&(body.tags.length>12||body.tags.some((tag:string)=>Array.from(tag).length>20)))throw new Error('文章最多 12 个标签，每个标签不超过 20 个字符。');if(source.value==='series'&&body.tags.length>8)throw new Error('系列最多 8 个标签。');}
@@ -156,10 +163,11 @@ function prepareBody():Data{
   return body;
 }
 async function save(){
-  if(locked.value||mode.value==='detail'||!canRead(source.value)||!session.can(writePermission()))return;
+  if(busy.value||locked.value&&!seriesEditing.value||mode.value==='detail'||!canRead(source.value)||!session.can(writePermission()))return;
   if(!confirmed.value){actionError.value='请确认当前内容、状态和操作影响。';return;}
   if(mode.value==='delete'&&deleteName.value!==target.value?.name){actionError.value='请输入完整内容名称确认删除。';return;}
   let body:Data;try{body=prepareBody();}catch(failure){actionError.value=formatApiError(failure);return;}
+  if(source.value==='series'){if(mode.value!=='edit'){actionError.value='系列仅支持整理已有资料。';return;}await saveSeries(body);return;}
   const tab=source.value,operation=mode.value,account=identity();
   const path='/api/admin/v1'+sourceTab.value.path+(target.value?'/'+encodeURIComponent(target.value.id):'');
   saving.value=true;actionError.value='';invalidateCatalog();versions[tab]=(versions[tab]||0)+1;loading[tab]=false;
@@ -183,11 +191,50 @@ async function inspect(){
   checking.value=true;checked.value=false;actionError.value='';inspected.value=[];versions[operation.tab]=(versions[operation.tab]||0)+1;loading[operation.tab]=false;
   try{const data=await fetchRows(operation.tab);if(disposed||identity()!==account||editor!==editorVersion||!needsCheck.value||!canRead(operation.tab))return;
     rows[operation.tab]=data;loaded[operation.tab]=true;inspected.value=operation.recordId?data.filter(row=>row.id===operation.recordId):data;
+    if(operation.tab==='series')seriesCurrent.value=data.find(row=>row.id===operation.recordId)||null;
     inspectionQuery.value=operation.recordId?'':form.title||form.name||form.question||'';checked.value=true;
   }catch(failure){if(!disposed&&identity()===account&&editor===editorVersion)actionError.value=formatApiError(failure);}
   finally{checking.value=false;}
 }
-function accept(){if(!needsCheck.value||!checked.value||busy.value)return;persistPending(null);pending.value=null;needsCheck.value=false;modalOpen.value=false;original.value=snapshot.value;message.value='已读取服务器结果，继续修改请从最新列表重新打开记录。';void load(source.value);}
+function accept(){if(!needsCheck.value||!checked.value||busy.value)return;persistPending(null);pending.value=null;needsCheck.value=false;modalOpen.value=false;original.value=snapshot.value;message.value='已读取服务器结果，继续修改请从最新列表重新打开记录。';restoreSeriesContent();void load(source.value);}
+async function refreshSeriesAfter(receipt:AdminContentReceipt){
+  const account=identity();const version=versions.series=(versions.series||0)+1;loading.series=true;errors.series='';
+  try{const data=await fetchRows('series');if(disposed||account!==identity()||versions.series!==version||!canRead('series'))return;rows.series=data;loaded.series=true;seriesCurrent.value=data.find(row=>row.id===receipt.seriesId)||null;if(!seriesCurrent.value)throw new Error('原系列操作已提交，当前系列暂时无法读取，请继续查询原操作。');}
+  catch(failure){if(!disposed&&account===identity()&&versions.series===version)errors.series=formatApiError(failure);throw failure;}
+  finally{if(account===identity()&&versions.series===version)loading.series=false;}
+}
+async function saveSeries(body:Data){
+  const id=target.value?.id;if(!id||seriesEditing.value&&!seriesAction.canRetry.value)return;
+  const account=identity();saving.value=true;actionError.value='';editorVersion++;
+  try{const receipt=seriesEditing.value?await seriesAction.retryOriginal(body):await seriesAction.start({operation:'curate_series',seriesId:id,expectedUpdatedAt:target.value?.data.updatedAt},body);if(disposed||account!==identity())return;if(!receipt){actionError.value=seriesAction.error.value;if(!seriesAction.needsCheck.value&&seriesAction.failedStatus.value===409){needsCheck.value=true;checked.value=false;pending.value={tab:'series',recordId:id,operation:'edit'};persistPending(pending.value);}return;}seriesEditing.value=false;seriesOriginal.value=null;modalOpen.value=false;original.value=snapshot.value;message.value='系列整理已保存，请以最新服务器记录为准。';}
+  finally{if(account===identity())saving.value=false;}
+}
+async function inspectSeries(){
+  if(busy.value)return;const account=identity();actionError.value='';const receipt=await seriesAction.inspect();if(disposed||account!==identity())return;
+  if(!receipt){actionError.value=seriesAction.error.value;return;}source.value='series';mode.value='edit';seriesOriginal.value=receipt;seriesEditing.value=false;confirmed.value=false;modalOpen.value=true;
+}
+async function editSeries(){
+  const operation=seriesAction.pending.value;if(!operation||!seriesAction.canRetry.value)return;
+  const account=identity();checking.value=true;actionError.value='';
+  try{const data=await fetchRows('series');if(disposed||account!==identity())return;rows.series=data;loaded.series=true;const row=data.find(value=>value.id===operation.seriesId);if(!row){if(seriesAction.markTargetMissing(operation.requestKey,operation.seriesId||''))seriesCurrent.value=null;return;}source.value='series';active.value='series';mode.value='edit';target.value={...row,data:JSON.parse(JSON.stringify(row.data))};seriesCurrent.value=row;if(!seriesAction.hasOriginalBody.value)resetForm(row);seriesEditing.value=true;seriesOriginal.value=null;confirmed.value=false;modalOpen.value=true;}
+  catch(failure){if(!disposed&&account===identity())seriesAction.error.value=formatApiError(failure);}
+  finally{if(account===identity())checking.value=false;}
+}
+async function retrySeries(){
+  if(!seriesAction.canRetry.value)return;if(seriesAction.needsInput.value){await editSeries();return;}const account=identity();const receipt=await seriesAction.retryOriginal();if(disposed||account!==identity())return;if(!receipt){actionError.value=seriesAction.error.value;return;}seriesOriginal.value=receipt;seriesEditing.value=false;source.value='series';mode.value='edit';confirmed.value=false;modalOpen.value=true;
+}
+function continueSeriesDraft(){
+  if(busy.value||!seriesCurrent.value||!session.can('works.write'))return;
+  const draft=JSON.parse(snapshot.value);target.value={...seriesCurrent.value,data:JSON.parse(JSON.stringify(seriesCurrent.value.data))};resetForm(target.value);for(const key of Object.keys(form))delete form[key];Object.assign(form,draft.form);content.value=draft.content;selectedWorks.value=draft.selectedWorks;seriesOriginal.value=null;seriesEditing.value=false;needsCheck.value=false;pending.value=null;persistPending(null);checked.value=false;confirmed.value=false;actionError.value='';
+}
+function finishSeries(){if(busy.value)return;seriesOriginal.value=null;seriesEditing.value=false;modalOpen.value=false;original.value=snapshot.value;message.value='原系列操作已确认。';}
+function abandonSeries(){
+  if(!seriesAction.canAbandon.value||!window.confirm('只清除本页恢复标识，不会取消服务器操作。请核对当前记录后再决定是否重新提交。确定放弃本地恢复？'))return;
+  const id=seriesAction.pending.value?.seriesId,missing=seriesAction.targetMissing.value;if(!seriesAction.abandon()||!id)return;seriesEditing.value=false;seriesOriginal.value=null;source.value='series';mode.value='edit';checked.value=false;if(missing){needsCheck.value=false;pending.value=null;persistPending(null);modalOpen.value=false;target.value=null;seriesCurrent.value=null;for(const key of Object.keys(form))delete form[key];original.value=snapshot.value;actionError.value='';message.value='当前系列已不存在，已结束本页恢复。没有取消或重新提交服务器操作。';void load('series');return;}needsCheck.value=true;pending.value={tab:'series',recordId:id,operation:'edit'};persistPending(pending.value);modalOpen.value=true;actionError.value='已放弃本地恢复，尚未重新提交。请读取服务器当前系列。';
+}
+function restoreSeriesContent(){
+  seriesAction.restore();const operation=seriesAction.pending.value;if(!operation||pending.value)return;source.value='series';active.value='series';mode.value='edit';target.value=null;seriesEditing.value=false;seriesOriginal.value=null;seriesCurrent.value=null;modalOpen.value=true;
+}
 function openRoster(row:Row,kind:'signups'|'submissions'){
   if(locked.value||modalOpen.value||!session.can(kind==='signups'?'cms.read':'activities.read'))return;
   rosterActivity.value=JSON.parse(JSON.stringify(row.data));rosterKind.value=kind;rosterOpen.value=true;
@@ -209,7 +256,7 @@ function retryAttachment(url:string){attachmentErrors.value=attachmentErrors.val
 const detailFields:Record<string,string>={status:'状态',type:'类型',slug:'短链接',summary:'摘要',description:'说明',startAt:'开始时间',endAt:'结束时间',scheduledAt:'计划发布',updatedAt:'更新时间',createdAt:'创建时间',publishedAt:'发布时间',capacity:'名额',signupCount:'占用人数',authorName:'作者',reviewedBy:'审核人',reviewNote:'审核意见',judgingCriteria:'评审规则',allowSubmissions:'开放赛事投稿',enabled:'已启用',featured:'推荐',sort:'排序',link:'跳转路径',level:'级别',placement:'位置',category:'分类',question:'问题',answer:'答案',body:'正文',content:'内容',contact:'联系方式',userName:'提交人',reply:'最近回复',published:'已发布作品',drafts:'草稿作品',seoKeywords:'SEO 关键词',tags:'标签'};
 function detailValue(key:string,value:unknown){return key.endsWith('At')?(typeof value==='string'&&value.startsWith('0001-')?'—':date(value)):typeof value==='boolean'?(value?'是':'否'):Array.isArray(value)?value.join('、'):key==='status'||key==='type'?label(value):String(value??'—');}
 const seoSummary=computed(()=>form.summary||new DOMParser().parseFromString(content.value,'text/html').body.textContent?.trim().slice(0,160)||'尚未填写摘要或正文。');
-function beforeUnload(event:BeforeUnloadEvent){if(busy.value||needsCheck.value||modalOpen.value&&dirty.value){event.preventDefault();event.returnValue='';}}
+function beforeUnload(event:BeforeUnloadEvent){if(busy.value||needsCheck.value||seriesAction.blocked.value||modalOpen.value&&dirty.value){event.preventDefault();event.returnValue='';}}
 watch(active,()=>{query.value='';status.value='all';page.value=1;downloadError.value='';void load();});
 watch([query,status],()=>page.value=1);watch(snapshot,()=>confirmed.value=false,{flush:'sync'});
 watch(tagID,()=>{suggestionVersion++;suggesting.value=false;suggestionError.value='';},{flush:'sync'});
@@ -218,9 +265,10 @@ watch(()=>availableTabs.value.map(tab=>tab.key).join(','),()=>{
   for(const tab of tabs)if(!canRead(tab.key)){versions[tab.key]=(versions[tab.key]||0)+1;rows[tab.key]=[];loaded[tab.key]=false;loading[tab.key]=false;}
   if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;
 });
-onMounted(()=>{restorePending();if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;else void load();window.addEventListener('beforeunload',beforeUnload);});
+watch(()=>[session.admin?.id,session.generation],()=>{seriesAction.reset();seriesEditing.value=false;seriesOriginal.value=null;seriesCurrent.value=null;if(source.value==='series'){editorVersion++;target.value=null;modalOpen.value=false;needsCheck.value=false;pending.value=null;for(const key of Object.keys(form))delete form[key];content.value='';selectedWorks.value=[];rows.series=[];loaded.series=false;}restoreSeriesContent();if(active.value==='series')void load('series');});
+onMounted(()=>{restorePending();restoreSeriesContent();if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;else void load();window.addEventListener('beforeunload',beforeUnload);});
 onBeforeRouteLeave(()=>session.signedIn===false||!locked.value&&!(modalOpen.value&&dirty.value));
-onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const tab of tabs)versions[tab.key]=(versions[tab.key]||0)+1;window.removeEventListener('beforeunload',beforeUnload);});
+onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAction.reset();seriesOriginal.value=null;seriesCurrent.value=null;if(source.value==='series'){for(const key of Object.keys(form))delete form[key];content.value='';}for(const tab of tabs)versions[tab.key]=(versions[tab.key]||0)+1;window.removeEventListener('beforeunload',beforeUnload);});
 </script>
 
 <template>
@@ -275,10 +323,11 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const
       <nav v-if="pages>1" class="console-pagination"><button class="admin-secondary" :disabled="page<=1||busy" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages||busy" @click="page++">下一页</button></nav>
     </template>
 
-    <AdminModal :open="modalOpen" :title="modalTitle" width="1000px" :busy="busy" @close="close">
+    <AdminModal :open="modalOpen&&(!seriesAction.needsCheck.value||seriesEditing||needsCheck)" :title="seriesEditing?'重新填写原系列资料':modalTitle" width="1000px" :busy="busy" @close="close">
       <div class="cms-detail">
         <h3 v-if="target">{{ target.name }}</h3><p v-if="pending?.recordId" class="cms-secondary-text">记录 ID：{{ pending.recordId }}</p>
         <div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div>
+        <div v-if="seriesEditing" class="cms-note" role="status"><p>请填写上次修改的系列资料，再主动重试原操作。仍使用原操作标识和原版本；输入不同可能提示冲突。</p><button class="admin-secondary" :disabled="busy" @click="inspectSeries">查询原内容操作</button><button class="admin-secondary" :disabled="busy" @click="seriesEditing=false">返回操作核对</button><button v-if="seriesAction.canAbandon.value" class="admin-secondary" :disabled="busy" @click="abandonSeries">放弃本地恢复</button></div>
         <template v-if="needsCheck">
           <p v-if="!pending?.recordId" class="cms-note">本次创建未确认新记录 ID。请读取当前分区，对照内容、时间和审计核对；刷新后只恢复查询，不保存草稿。</p>
           <button class="admin-secondary" :disabled="checking" @click="inspect">读取服务器最新内容</button>
@@ -287,7 +336,9 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const
           <article v-for="row in inspectionRows.slice(0,20)" :key="row.id" class="cms-history"><strong>{{ row.name }} · {{ row.id }}</strong><p>{{ label(row.data.status) }} · {{ date(row.data.updatedAt) }}</p><p>{{ row.data.reviewNote||lastReply(row)||row.data.summary }}</p></article>
           <p v-if="checked&&!inspectionRows.length">本次未查到匹配内容，请核对审计后再决定后续操作。</p>
           <button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，关闭本次操作</button>
+          <button v-if="source==='series'&&checked&&seriesCurrent" class="admin-secondary" :disabled="busy" @click="continueSeriesDraft">保留本页资料继续编辑</button>
         </template>
+        <template v-else-if="seriesOriginal"><p class="cms-note" role="status">原系列操作已确认，提交时间 {{ date(seriesOriginal.updatedAt) }}。本页输入仍然保留；继续修改需要核对当前版本并明确提交。</p><dl v-if="seriesOriginal.series" class="cms-dl"><dt>原系列标题</dt><dd>{{ seriesOriginal.series.title }}</dd><dt>原说明</dt><dd>{{ seriesOriginal.series.description||'无说明' }}</dd><dt>原状态</dt><dd>{{ label(seriesOriginal.series.status) }}</dd></dl><p v-if="seriesCurrent">服务器当前：{{ seriesCurrent.name }} · {{ date(seriesCurrent.data.updatedAt) }}</p></template>
         <template v-else-if="mode==='detail'&&target">
           <dl class="cms-dl"><template v-for="(value,key) in target.data" :key="key"><template v-if="detailFields[key]&&!(source==='articles'&&key==='content')"><dt>{{ detailFields[key] }}</dt><dd>{{ detailValue(key,value) }}</dd></template></template></dl>
           <img v-if="cover(target)&&!coverErrors.includes(cover(target))" class="cms-cover-preview" v-media-src="cover(target)" :alt="`${target.name}封面`" @error="coverErrors.push(cover(target))" />
@@ -305,11 +356,11 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const
           <template v-if="mode==='delete'"><p class="cms-note">确认删除此{{ sourceTab.label }}；作品本身不会被删除，有引用限制时服务端会拒绝。</p><label class="admin-field"><span>输入完整内容名称确认删除</span><input v-model="deleteName" :disabled="busy" /></label></template>
           <template v-else>
             <template v-if="mode==='review'"><button class="admin-secondary" :disabled="busy" @click="previewVersion++">重新载入审核预览</button><iframe :key="previewVersion" v-media-srcdoc="previewHTML(content,mediaBase)" sandbox="" title="审核文章预览" class="cms-preview-frame" /></template>
-            <fieldset class="cms-fields" :disabled="locked"><div class="cms-editor-grid">
+            <fieldset class="cms-fields" :disabled="source==='series'?seriesInputLocked:locked"><div class="cms-editor-grid">
               <label v-for="field in editorFields" :key="field.key" class="admin-field" :class="{wide:field.type==='textarea'}"><span>{{ field.label }}</span>
                 <select v-if="field.type==='select'" v-model="form[field.key]" :aria-label="field.label"><option v-for="option in options(field)" :key="option.value" :value="option.value">{{ option.label }}</option></select>
                 <textarea v-else-if="field.type==='textarea'" v-model="form[field.key]" :maxlength="field.max" rows="4" />
-                <input v-else v-model="form[field.key]" :type="field.type==='datetime-local'?'datetime-local':field.type==='number'?'number':'text'" :maxlength="field.max" :min="field.type==='number'?0:undefined" :disabled="source==='articles'&&field.key==='scheduledAt'&&!['review','scheduled'].includes(form.status)" />
+                <input v-else v-model="form[field.key]" :type="field.type==='datetime-local'?'datetime-local':field.type==='number'?'number':'text'" :maxlength="field.max" :min="field.type==='number'?0:undefined" :max="source==='series'&&field.key==='sort'?9999:undefined" :disabled="source==='articles'&&field.key==='scheduledAt'&&!['review','scheduled'].includes(form.status)" /><small v-if="source==='series'&&field.key==='sort'" class="cms-secondary-text">0–9999，数值越小越靠前。</small>
               </label>
             </div></fieldset>
             <CmsRichEditor v-if="source==='articles'&&['create','edit'].includes(mode)" :key="target?.id||'new'" v-model="content" :disabled="locked" />
@@ -327,11 +378,12 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();for(const
               <div class="cms-work-list"><label v-for="work in availableWorks" :key="work.id"><input type="checkbox" :disabled="locked" :checked="selectedWorks.includes(work.id)" @change="toggleWork(work.id)" /><span>{{ work.title }} · {{ work.ownerName }} · {{ label(work.status) }}</span></label></div>
             </div>
           </template>
-          <label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="locked" /><span>已核对内容、状态及操作影响，确认提交。</span></label>
+          <label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="source==='series'?seriesInputLocked:locked" /><span>已核对内容、状态及操作影响，确认提交。</span></label>
         </template>
       </div>
-      <template #footer><button class="admin-secondary" :disabled="busy" @click="close">关闭</button><button v-if="mode!=='detail'&&!needsCheck&&session.can(writePermission())" class="admin-primary" :disabled="locked||!confirmed||suggesting||catalogLoading||mode==='delete'&&deleteName!==target?.name" @click="save">{{ saving?'提交中…':'确认提交' }}</button></template>
+      <template #footer><button class="admin-secondary" :disabled="busy" @click="close">关闭</button><template v-if="seriesOriginal"><button class="admin-secondary" :disabled="busy||!seriesCurrent" @click="continueSeriesDraft">保留本页资料继续编辑</button><button class="admin-primary" :disabled="busy" @click="finishSeries">已核对，结束操作</button></template><button v-else-if="mode!=='detail'&&!needsCheck&&session.can(writePermission())" class="admin-primary" :disabled="(source==='series'?seriesInputLocked:locked)||!confirmed||seriesEditing&&!seriesAction.canRetry.value||suggesting||catalogLoading||mode==='delete'&&deleteName!==target?.name" @click="save">{{ saving||busy?'提交中…':seriesEditing?'使用重填资料重试原操作':'确认提交' }}</button></template>
     </AdminModal>
+    <ContentRecovery :open="seriesRecoveryOpen" :busy="busy" :error="seriesAction.error.value" :can-retry="seriesAction.canRetry.value" :needs-input="seriesAction.needsInput.value" :can-abandon="seriesAction.canAbandon.value" :target-missing="seriesAction.targetMissing.value" :target="target?.name||seriesAction.pending.value?.seriesId" title="系列整理核对" @inspect="inspectSeries" @retry="retrySeries" @edit="editSeries" @abandon="abandonSeries" />
     <AdminModal :open="discardOpen" title="放弃未保存内容？" width="440px" :busy="busy" @close="discardOpen=false"><p class="cms-note">本次编辑尚未提交，放弃后服务器内容不会改变。</p><template #footer><button class="admin-secondary" @click="discardOpen=false">继续编辑</button><button class="admin-primary" :disabled="locked" @click="discard">放弃修改</button></template></AdminModal>
     <ActivityRoster :open="rosterOpen" :activity="rosterActivity" :kind="rosterKind" @busy="rosterBusy=$event" @close="closeRoster" @changed="load('activities')" />
   </div>

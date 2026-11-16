@@ -16,9 +16,9 @@ func TestPostgresCommunityPublishReviewReadAndDraftRemainIndependent(t *testing.
 	session, _ := identityRepositoryTestUser(t, s)
 	actor := identityRepositorySuperActor(t, s)
 	var work *WorkDetail
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		work, err = s.CreateWork(session.User.ID, content.CreateWorkInput{Type: "book", Title: "关系仓储公开阅读", Ratio: "4:3"})
+		work, err = s.CreateWorkContext(mutation, identity.Actor{UserID: session.User.ID}, content.CreateWorkInput{Type: "book", Title: "关系仓储公开阅读", Ratio: "4:3"}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)

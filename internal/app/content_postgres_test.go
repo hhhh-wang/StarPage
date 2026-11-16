@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hhhh-wang/starpage/internal/content"
+	"github.com/hhhh-wang/starpage/internal/identity"
 )
 
 func TestPostgresContentServiceReadsCommittedStorySeriesAndCharacters(t *testing.T) {
@@ -34,8 +35,8 @@ func TestPostgresContentServiceReadsCommittedStorySeriesAndCharacters(t *testing
 		t.Fatal(err)
 	}
 	story := "真实 SQL 的创作故事"
-	if err := service.runStateStep(ctx, func() error {
-		_, err := service.PatchBook(owner, workID, content.BookPatch{Story: &story, ExpectedUpdatedAt: &before.UpdatedAt})
+	if err := service.runStateStepContext(ctx, func(mutation context.Context) error {
+		_, err := service.PatchBookContext(mutation, identity.Actor{UserID: owner}, workID, content.BookPatch{Story: &story, ExpectedUpdatedAt: &before.UpdatedAt}, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -66,8 +67,8 @@ func TestPostgresContentServiceReadsCommittedStorySeriesAndCharacters(t *testing
 		}
 		name := "真实仓储中的系列名称"
 		order := []string{workID}
-		if err := service.runStateStep(ctx, func() error {
-			_, err := service.PatchSeries(owner, seriesID, SeriesPatch{Title: &name, WorkOrder: &order, ExpectedUpdatedAt: &currentSeries.Series.UpdatedAt})
+		if err := service.runStateStepContext(ctx, func(mutation context.Context) error {
+			_, err := service.PatchSeriesContext(mutation, identity.Actor{UserID: owner}, seriesID, SeriesPatch{Title: &name, WorkOrder: &order, ExpectedUpdatedAt: &currentSeries.Series.UpdatedAt}, "")
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -109,9 +110,9 @@ func TestPostgresContentCopyPreservesPageLinksAndLibrarySource(t *testing.T) {
 		t.Fatal(err)
 	}
 	var copied *WorkDetail
-	if err := service.runStateStep(ctx, func() error {
+	if err := service.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		copied, err = service.DuplicateWork(owner, workID)
+		copied, err = service.DuplicateWorkContext(mutation, identity.Actor{UserID: owner}, workID, "")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -152,9 +153,9 @@ func TestPostgresCharacterRestoreUsesRetainedSQLHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var restored *content.LibraryCharacter
-	if err := service.runStateStep(ctx, func() error {
+	if err := service.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		restored, err = service.RestoreCharacterVersion(owner, characterID, "retained-only-in-sql")
+		restored, err = service.RestoreCharacterVersionContext(mutation, identity.Actor{UserID: owner}, characterID, "retained-only-in-sql", "restore-retained-sql-history")
 		return err
 	}); err != nil {
 		t.Fatal("已显示的 SQL 历史无法恢复", err)

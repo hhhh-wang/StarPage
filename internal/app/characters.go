@@ -10,7 +10,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
 )
 
-func (s *Service) UseLibraryCharacter(ownerID, characterID, workID string) (*content.Character, error) {
+func (s *Service) useLibraryCharacterMemory(ownerID, characterID, workID string) (*content.Character, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	source := s.characters[characterID]

@@ -5,7 +5,9 @@ import { ApiError, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import ContentRecovery from "../components/ContentRecovery.vue";
 import { api, downloadPrivateFile } from "../lib/api";
+import { useContentOperations, type ContentOperation, type ContentReceipt } from "../lib/content-operations";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
@@ -55,8 +57,14 @@ const savedCards = new Map<string, string>();
 let loadVersion = 0;
 let estimateVersion = 0;
 let disposed = false;
+const contentReentry = ref(false), retryingContent = ref(false), recoveryInputError = ref("");
+const savePaused = ref(false);
+let inspectingContent = false, locatingContent = false;
+let submittedContent: { scope: string; operation: string; cardId?: string; snapshot?: string } | null = null;
+const contentAction = reactive(useContentOperations({ userID: () => session.user?.id, generation: () => session.generation, storageID: "card-workshop", confirmed: acceptContentReceipt }));
 const busy = computed(() => exporting.value || publishing.value || mutating.value || Boolean(generatingCardID.value));
-const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value);
+const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || contentAction.blocked);
+const inputLocked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || retryingContent.value || contentAction.checking || contentAction.needsCheck && !contentAction.submitting && !contentReentry.value);
 
 const workID = computed(() => String(route.params.id || ""));
 const selectedCard = computed(() => project.value?.cards[selectedIndex.value] || null);
@@ -95,8 +103,135 @@ function cardSnapshot(card: CardItem) {
 }
 function hasChanges() { return Boolean(project.value && (setSnapshot() !== savedSet || project.value.cards.some((card) => cardSnapshot(card) !== savedCards.get(card.id)))); }
 
+function cardScope() { return `${session.user?.id || ""}:${session.generation || 0}:${loadVersion}:${workID.value}`; }
+function currentCardScope(scope: string) { return !disposed && scope === cardScope(); }
+
+async function acceptContentReceipt(receipt: ContentReceipt) {
+  if (receipt.operation === "create_card_set" || !receipt.workId || receipt.workId !== workID.value) return;
+  const scope = cardScope();
+  const [latest, detail] = await Promise.all([
+    api.get<CardProject>(`/api/v1/cards/${receipt.workId}`),
+    api.get<WorkDetail>(`/api/v1/works/${receipt.workId}`),
+  ]);
+  if (!currentCardScope(scope)) return;
+  if (!project.value || latest.set.workId !== receipt.workId || detail.work.id !== receipt.workId || latest.set.ownerId !== session.user?.id) throw new Error("卡组原结果与当前资源不一致，请继续核对。");
+  const original = submittedContent?.scope === scope && submittedContent.operation === receipt.operation ? submittedContent : null;
+  const currentCard = receipt.cardId ? latest.cards.find(card => card.id === receipt.cardId) : undefined;
+  const newer = receipt.operation === "patch_card_set" ? latest.set.updatedAt !== receipt.updatedAt : receipt.operation === "patch_card" ? currentCard?.updatedAt !== receipt.updatedAt : false;
+  applyingProject = true;
+  work.value = detail.work;
+  project.value.set.updatedAt = latest.set.updatedAt;
+  project.value.set.cardCount = latest.set.cardCount;
+  const versions = new Map(latest.cards.map(card => [card.id, card.updatedAt]));
+  for (const card of project.value.cards) if (versions.has(card.id)) card.updatedAt = versions.get(card.id)!;
+  if (["add_card", "delete_card"].includes(receipt.operation)) {
+    const drafts = new Map(project.value.cards.map(card => [card.id, card]));
+    project.value.cards = latest.cards.map(card => drafts.has(card.id) ? { ...drafts.get(card.id)!, updatedAt: card.updatedAt } : card);
+    for (const card of project.value.cards) if (!savedCards.has(card.id)) savedCards.set(card.id, cardSnapshot(card));
+    for (const id of savedCards.keys()) if (!versions.has(id)) savedCards.delete(id);
+    if (receipt.operation === "add_card" && receipt.cardId) selectedIndex.value = Math.max(0, project.value.cards.findIndex(card => card.id === receipt.cardId));
+    else selectedIndex.value = Math.min(selectedIndex.value, Math.max(0, project.value.cards.length - 1));
+  }
+  if (original?.snapshot && receipt.operation === "patch_card_set") savedSet = original.snapshot;
+  if (original?.snapshot && receipt.operation === "patch_card" && original.cardId === receipt.cardId) savedCards.set(receipt.cardId!, original.snapshot);
+  applyingProject = false;
+  dirty.value = hasChanges();
+  if (inspectingContent || retryingContent.value || newer) {
+    savePaused.value = true;
+    saveError.value = newer ? "服务器已有更新，已保留本页输入。请核对后手动保存。" : "原请求已核对，本页输入已保留。需要时请手动保存下一版。";
+  }
+}
+
+async function performContent(operation: ContentOperation, body: Record<string, unknown> = {}, snapshot?: string) {
+  if (contentAction.blocked) throw new Error(contentAction.error || "请先核对原内容操作。");
+  const scope = cardScope();
+  submittedContent = { scope, operation: operation.operation, cardId: operation.cardId, snapshot };
+  const receipt = await contentAction.start(operation, body);
+  if (!currentCardScope(scope)) return null;
+  if (!receipt) throw new Error(contentAction.error || "内容操作尚未完成，请核对原请求。");
+  return receipt;
+}
+
+async function finishContentRecovery(receipt: ContentReceipt | null) {
+  if (!receipt) return;
+  contentReentry.value = false; recoveryInputError.value = "";
+  if (receipt.workId && receipt.workId !== workID.value) {
+    locatingContent = true;
+    try { await router.replace(`/cards/${encodeURIComponent(receipt.workId)}`); }
+    finally { locatingContent = false; }
+  }
+}
+
+async function inspectContentOperation() {
+  const scope = cardScope(); inspectingContent = true;
+  try {
+    const receipt = await contentAction.inspect();
+    if (currentCardScope(scope)) await finishContentRecovery(receipt);
+  } finally { if (currentCardScope(scope)) inspectingContent = false; }
+}
+
+async function retryContentOperation() {
+  if (!contentAction.canRetry || retryingContent.value) return;
+  const scope = cardScope(); retryingContent.value = true;
+  try {
+    const receipt = await contentAction.retryOriginal();
+    if (currentCardScope(scope)) await finishContentRecovery(receipt);
+  } finally { if (currentCardScope(scope)) retryingContent.value = false; }
+}
+
+async function editContentOperation() {
+  const scope = cardScope();
+  const pending = contentAction.pending;
+  if (!pending || !contentAction.canRetry) return;
+  if (pending.workId && pending.workId !== workID.value) {
+    locatingContent = true;
+    try { await router.replace(`/cards/${encodeURIComponent(pending.workId)}`); }
+    finally { locatingContent = false; }
+    return;
+  }
+  if (pending.operation === "patch_card" && pending.cardId) {
+    const index = project.value?.cards.findIndex(card => card.id === pending.cardId) ?? -1;
+    if (index < 0) { recoveryInputError.value = "原卡牌暂时无法读取，请继续核对原结果。"; return; }
+    selectedIndex.value = index;
+    step.value = 3;
+  }
+  if (pending.operation === "patch_card_set") step.value = 2;
+  if (pending.operation === "create_card_set" && !themes.value.length) await loadThemes();
+  if (!currentCardScope(scope)) return;
+  contentReentry.value = true; recoveryInputError.value = "";
+}
+
+async function submitReenteredContent() {
+  const pending = contentAction.pending;
+  if (!pending || !contentAction.canRetry || retryingContent.value) return;
+  let body: Record<string, unknown> = {}, snapshot: string | undefined;
+  if (pending.operation === "create_card_set") body = { themeId: startForm.themeId, name: startForm.name.trim(), description: startForm.description.trim(), cardCount: Number(startForm.cardCount), mode: startForm.mode };
+  else if (pending.operation === "patch_card_set" && project.value) { snapshot = setSnapshot(); body = JSON.parse(snapshot); }
+  else if (pending.operation === "patch_card") {
+    const card = project.value?.cards.find(card => card.id === pending.cardId);
+    if (!card) { recoveryInputError.value = "原卡牌暂时无法读取，请继续查询。"; return; }
+    snapshot = cardSnapshot(card); body = JSON.parse(snapshot);
+  } else if (!["add_card", "delete_card"].includes(pending.operation)) { recoveryInputError.value = "请先定位原卡组并重新填写原资料。"; return; }
+  if (!window.confirm("将按当前填写的原资料重试，使用原操作标识和原版本。继续？")) return;
+  const scope = cardScope();
+  submittedContent = { scope, operation: pending.operation, cardId: pending.cardId, snapshot };
+  retryingContent.value = true;
+  try {
+    const receipt = await contentAction.retryOriginal(body);
+    if (currentCardScope(scope)) await finishContentRecovery(receipt);
+  } finally { if (currentCardScope(scope)) retryingContent.value = false; }
+}
+
+function abandonContentOperation() {
+  if (!contentAction.canAbandon || !window.confirm("只清除本页恢复标识，服务器操作不会被取消。确认放弃本地恢复？")) return;
+  if (contentAction.abandon()) { contentReentry.value = false; recoveryInputError.value = ""; savePaused.value = true; saveError.value = "已放弃本地恢复，请核对当前卡组后再手动保存。"; }
+}
+
 async function loadThemes() {
-  themes.value = await api.get<CardTheme[]>("/api/v1/catalog/card-themes");
+  const scope = cardScope();
+  const values = await api.get<CardTheme[]>("/api/v1/catalog/card-themes");
+  if (!currentCardScope(scope)) return;
+  themes.value = values;
   if (themes.value[0] && !themes.value.some((item) => item.id === startForm.themeId)) {
     startForm.themeId = themes.value[0].id;
   }
@@ -104,6 +239,7 @@ async function loadThemes() {
 
 async function load() {
   const version = ++loadVersion;
+  const scope = cardScope();
   watcher?.cancel();
   loading.value = true;
   loadError.value = "";
@@ -114,7 +250,7 @@ async function load() {
       api.get<CardProject>(`/api/v1/cards/${workID.value}`),
       api.get<WorkDetail>(`/api/v1/works/${workID.value}`),
     ]);
-    if (disposed || version !== loadVersion) return;
+    if (!currentCardScope(scope) || version !== loadVersion) return;
     if (detail.work.type !== "card") {
       await router.replace("/works");
       return;
@@ -123,67 +259,72 @@ async function load() {
     applyProject(cardProject);
     saveError.value = ""; unconfirmed.value = false;
   } catch (error) {
-    if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
+    if (currentCardScope(scope) && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
-    if (!disposed && version === loadVersion) loading.value = false;
+    if (currentCardScope(scope) && version === loadVersion) loading.value = false;
   }
 }
 
 async function startCreate() {
-  if (creating.value || !selectedTheme.value || unconfirmed.value) return;
+  if (creating.value || !selectedTheme.value || unconfirmed.value || contentAction.blocked) return;
+  const scope = cardScope();
   createError.value = "";
   creating.value = true;
   try {
-    const detail = await api.post<WorkDetail>("/api/v1/cards", {
+    const receipt = await performContent({ operation: "create_card_set", path: "/api/v1/cards", method: "POST" }, {
       themeId: startForm.themeId,
       name: startForm.name.trim(),
       description: startForm.description.trim(),
       cardCount: Number(startForm.cardCount),
       mode: startForm.mode,
     });
-    await router.replace(`/cards/${detail.work.id}`);
+    if (currentCardScope(scope)) await finishContentRecovery(receipt);
   } catch (error) {
-    createError.value = formatApiError(error);
-    if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true;
+    if (currentCardScope(scope)) createError.value = formatApiError(error);
   } finally {
-    creating.value = false;
+    if (currentCardScope(scope)) creating.value = false;
   }
 }
 
 async function saveAll(silent = true) {
   if (!project.value || !workID.value || disposed) return;
-  if (unconfirmed.value) throw new Error("上次保存结果未确认，请先查询服务器版本再继续。");
+  if (unconfirmed.value || contentAction.needsCheck) throw new Error("上次保存结果未确认，请先查询原请求再继续。");
+  if (savePaused.value) throw new Error(saveError.value || "请核对当前版本后手动保存。");
+  const scope = cardScope();
   if (!saveFlight) {
     const id = workID.value;
     saving.value = true; saveError.value = "";
     saveFlight = (async () => {
       // 套组响应含旧卡面，保存时只确认提交快照，不能整体回填覆盖本地编辑。
-      while (!disposed && workID.value === id && project.value && hasChanges()) {
+      while (currentCardScope(scope) && workID.value === id && project.value && hasChanges()) {
         const setState = setSnapshot();
         if (setState !== savedSet) {
-          await api.patch(`/api/v1/cards/${id}`, JSON.parse(setState));
-          savedSet = setState;
+          await performContent({ operation: "patch_card_set", path: `/api/v1/cards/${encodeURIComponent(id)}`, method: "PATCH", workId: id, expectedUpdatedAt: project.value.set.updatedAt }, JSON.parse(setState), setState);
+          if (!currentCardScope(scope)) return;
+          if (savePaused.value) throw new Error(saveError.value);
         }
         for (const card of project.value.cards) {
           const state = cardSnapshot(card);
           if (state === savedCards.get(card.id)) continue;
-          await api.patch(`/api/v1/cards/${id}/cards/${card.id}`, JSON.parse(state));
-          savedCards.set(card.id, state);
+          await performContent({ operation: "patch_card", path: `/api/v1/cards/${encodeURIComponent(id)}/cards/${encodeURIComponent(card.id)}`, method: "PATCH", workId: id, cardId: card.id, expectedUpdatedAt: card.updatedAt }, JSON.parse(state), state);
+          if (!currentCardScope(scope)) return;
+          if (savePaused.value) throw new Error(saveError.value);
         }
       }
-      dirty.value = hasChanges();
+      if (currentCardScope(scope)) dirty.value = hasChanges();
     })().catch((error) => {
-      if (!disposed) { saveError.value = formatApiError(error); dirty.value = true; if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+      if (currentCardScope(scope)) { saveError.value = formatApiError(error); dirty.value = true; if (contentAction.failedStatus === 409) savePaused.value = true; }
       throw error;
-    }).finally(() => { saving.value = false; saveFlight = null; });
+    }).finally(() => { if (currentCardScope(scope)) { saving.value = false; saveFlight = null; } });
   }
   await saveFlight;
-  if (!silent) toast.success("卡组与卡牌已保存");
+  if (currentCardScope(scope) && !silent) toast.success("卡组与卡牌已保存");
 }
 
-async function saveManually() { try { await saveAll(false); } catch { /* 保存错误持续显示在页面。 */ } }
+async function saveManually() { if (contentAction.blocked) return; savePaused.value = false; try { await saveAll(false); } catch { /* 保存错误持续显示在页面。 */ } }
 async function loadServerCopy() {
-  if (busy.value || !window.confirm("载入服务器版本会替换本页尚未保存的修改，请先复制需要保留的文字。继续？")) return;
+  if (busy.value || contentAction.blocked || !window.confirm("载入服务器版本会替换本页尚未保存的修改，请先复制需要保留的文字。继续？")) return;
+  savePaused.value = false;
   await load();
 }
 function recordActionError(error: unknown) {
@@ -215,116 +356,128 @@ async function selectCard(index: number) {
 
 async function generateArt(card: CardItem) {
   if (!workID.value || locked.value) return;
+  const scope = cardScope();
   generationTarget.value = card;
   const version = ++estimateVersion;
   estimateLoading.value = true; estimateError.value = ""; estimate.value = null;
   try {
     const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: workID.value, capability: "card", prompt: card.name, parameters: { cardId: card.id, style: "卡牌幻想插画", ratio: "1:1" } });
-    if (!disposed && version === estimateVersion) estimate.value = result;
-  } catch (error) { if (!disposed && version === estimateVersion) estimateError.value = formatApiError(error); }
-  finally { if (!disposed && version === estimateVersion) estimateLoading.value = false; }
+    if (currentCardScope(scope) && version === estimateVersion) estimate.value = result;
+  } catch (error) { if (currentCardScope(scope) && version === estimateVersion) estimateError.value = formatApiError(error); }
+  finally { if (currentCardScope(scope) && version === estimateVersion) estimateLoading.value = false; }
 }
 
 async function confirmGenerate() {
   const card = generationTarget.value;
   if (!card || locked.value || estimateLoading.value || !estimate.value?.canRun) return;
+  const scope = cardScope(), id = workID.value;
   generationTarget.value = null;
   generatingCardID.value = card.id;
   actionError.value = "";
   try {
     await saveAll();
-    const job = await api.post<Job>(`/api/v1/cards/${workID.value}/cards/${card.id}/generate`);
+    if (!currentCardScope(scope)) return;
+    const job = await api.post<Job>(`/api/v1/cards/${id}/cards/${card.id}/generate`);
+    if (!currentCardScope(scope)) return;
     activeJob.value = job;
     watcher?.cancel();
     watcher = watchJob(job.id, (progress) => {
-      activeJob.value = progress;
+      if (currentCardScope(scope)) activeJob.value = progress;
     });
     await watcher.promise;
-    if (disposed) return;
-    const refreshed = await api.get<CardProject>(`/api/v1/cards/${workID.value}`);
+    if (!currentCardScope(scope)) return;
+    const refreshed = await api.get<CardProject>(`/api/v1/cards/${id}`);
+    if (!currentCardScope(scope)) return;
     applyProject(refreshed);
     toast.success("卡面主图已生成");
-    try { await session.refreshProfile(); } catch { toast.info("卡面已生成，积分余额稍后刷新。"); }
+    try { await session.refreshProfile(); } catch { if (currentCardScope(scope)) toast.info("卡面已生成，积分余额稍后刷新。"); }
   } catch (error) {
-    if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued", "running"].includes(activeJob.value.status)); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+    if (currentCardScope(scope)) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued", "running"].includes(activeJob.value.status)); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
   } finally {
-    generatingCardID.value = "";
-    watcher = null;
+    if (currentCardScope(scope)) { generatingCardID.value = ""; watcher = null; }
   }
 }
 
 async function reconnectGeneration() {
   if (!activeJob.value || generatingCardID.value) return;
+  const scope = cardScope(), id = workID.value;
   const parameters = activeJob.value.input?.parameters as Record<string, unknown> | undefined;
   generatingCardID.value = String(parameters?.cardId || "reconnecting"); observationInterrupted.value = false; actionError.value = "";
   watcher?.cancel();
-  watcher = watchJob(activeJob.value.id, (job) => { if (!disposed) activeJob.value = job; });
+  watcher = watchJob(activeJob.value.id, (job) => { if (currentCardScope(scope)) activeJob.value = job; });
   try {
     await watcher.promise;
-    const refreshed = await api.get<CardProject>(`/api/v1/cards/${workID.value}`);
-    if (!disposed) applyProject(refreshed);
-  } catch (error) { if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued","running"].includes(activeJob.value.status)); } }
-  finally { generatingCardID.value = ""; watcher = null; }
+    if (!currentCardScope(scope)) return;
+    const refreshed = await api.get<CardProject>(`/api/v1/cards/${id}`);
+    if (currentCardScope(scope)) applyProject(refreshed);
+  } catch (error) { if (currentCardScope(scope)) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued","running"].includes(activeJob.value.status)); } }
+  finally { if (currentCardScope(scope)) { generatingCardID.value = ""; watcher = null; } }
 }
 
 async function addCard() {
   if (!workID.value || locked.value || !project.value || project.value.cards.length >= 24) return;
+  const scope = cardScope(), id = workID.value;
   mutating.value = true; actionError.value = "";
   try {
     await saveAll();
-    const card = await api.post<CardItem>(`/api/v1/cards/${workID.value}/cards`);
-    project.value?.cards.push(card);
-    if (project.value) project.value.set.cardCount = project.value.cards.length;
-    selectedIndex.value = (project.value?.cards.length || 1) - 1;
+    if (!currentCardScope(scope) || !project.value) return;
+    await performContent({ operation: "add_card", path: `/api/v1/cards/${encodeURIComponent(id)}/cards`, method: "POST", workId: id, expectedUpdatedAt: project.value.set.updatedAt });
+    if (!currentCardScope(scope)) return;
     step.value = 3;
-    savedCards.set(card.id, cardSnapshot(card));
     toast.success("已添加一张卡牌");
   } catch (error) {
-    recordActionError(error);
-  } finally { mutating.value = false; }
+    if (currentCardScope(scope)) recordActionError(error);
+  } finally { if (currentCardScope(scope)) mutating.value = false; }
 }
 
 async function removeCard(card: CardItem) {
   if (!workID.value || locked.value || !project.value || project.value.cards.length <= 1 || !window.confirm(`删除「${card.name}」？`)) return;
+  const scope = cardScope(), id = workID.value;
   mutating.value = true; actionError.value = "";
   try {
     await saveAll();
-    await api.delete(`/api/v1/cards/${workID.value}/cards/${card.id}`);
-    const refreshed = await api.get<CardProject>(`/api/v1/cards/${workID.value}`);
-    applyProject(refreshed);
+    if (!currentCardScope(scope)) return;
+    await performContent({ operation: "delete_card", path: `/api/v1/cards/${encodeURIComponent(id)}/cards/${encodeURIComponent(card.id)}`, method: "DELETE", workId: id, cardId: card.id, expectedUpdatedAt: card.updatedAt });
+    if (!currentCardScope(scope)) return;
     toast.success("卡牌已删除");
   } catch (error) {
-    recordActionError(error);
-  } finally { mutating.value = false; }
+    if (currentCardScope(scope)) recordActionError(error);
+  } finally { if (currentCardScope(scope)) mutating.value = false; }
 }
 
 async function exportCards() {
   if (!workID.value || locked.value) return;
+  const scope = cardScope(), id = workID.value;
   exporting.value = true;
   try {
     await saveAll(true);
-    const artifact = await api.get<Artifact>(`/api/v1/cards/${workID.value}/export`);
+    if (!currentCardScope(scope)) return;
+    const artifact = await api.get<Artifact>(`/api/v1/cards/${id}/export`);
+    if (!currentCardScope(scope)) return;
     await downloadPrivateFile(artifact.url, artifact.name);
-    toast.success("卡组已导出");
+    if (currentCardScope(scope)) toast.success("卡组已导出");
   } catch (error) {
-    actionError.value = formatApiError(error);
+    if (currentCardScope(scope)) actionError.value = formatApiError(error);
   } finally {
-    exporting.value = false;
+    if (currentCardScope(scope)) exporting.value = false;
   }
 }
 
 async function publishCards() {
   if (!workID.value || locked.value || !window.confirm("提交卡组审核？审核通过后才会公开。")) return;
+  const scope = cardScope(), id = workID.value;
   publishing.value = true;
   try {
     await saveAll(true);
-    const result = await api.post<{ message: string }>(`/api/v1/works/${workID.value}/publish`);
+    if (!currentCardScope(scope)) return;
+    const result = await api.post<{ message: string }>(`/api/v1/works/${id}/publish`);
+    if (!currentCardScope(scope)) return;
     toast.success(result.message || "卡组已提交审核");
     if (work.value) work.value.status = "pending";
   } catch (error) {
-    recordActionError(error);
+    if (currentCardScope(scope)) recordActionError(error);
   } finally {
-    publishing.value = false;
+    if (currentCardScope(scope)) publishing.value = false;
   }
 }
 
@@ -342,39 +495,67 @@ function markDirty() {
 
 function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value) { event.preventDefault(); event.returnValue = ""; } }
 async function beforeNavigate() {
+  if (session.signedIn === false || locatingContent) return true;
+  if (contentAction.blocked) { actionError.value = "请先核对原内容操作后再离开。"; return false; }
   if (!project.value) return true;
   if (busy.value) { actionError.value = "请等待当前操作完成后再离开。"; return false; }
   try { await saveAll(); return true; } catch { return false; }
 }
 
 watch(
-  () => route.params.id,
-  () => void load(),
+  [() => route.params.id, () => session.user?.id, () => session.generation],
+  () => {
+    loadVersion++; estimateVersion++; watcher?.cancel(); watcher = null;
+    project.value = null; work.value = null; themes.value = []; activeJob.value = null; generationTarget.value = null;
+    saveFlight = null; savedSet = ""; savedCards.clear(); submittedContent = null;
+    contentReentry.value = false; retryingContent.value = false; recoveryInputError.value = ""; inspectingContent = false;
+    creating.value = false; saving.value = false; mutating.value = false; exporting.value = false; publishing.value = false; generatingCardID.value = "";
+    estimate.value = null; estimateError.value = ""; estimateLoading.value = false; observationInterrupted.value = false;
+    dirty.value = false; unconfirmed.value = false; savePaused.value = false; createError.value = ""; saveError.value = ""; actionError.value = "";
+    Object.assign(startForm, { themeId: "cth-shanhai", name: "", description: "", cardCount: 12, mode: "preset" });
+    selectedIndex.value = 0; step.value = 2; cardFace.value = "front";
+    contentAction.restore();
+    void load();
+  },
 );
 watch([project, step], markDirty, { deep: true, flush: "sync" });
 onBeforeRouteLeave(beforeNavigate);
 onBeforeRouteUpdate(beforeNavigate);
-onMounted(() => { window.addEventListener("beforeunload", beforeUnload); void load(); });
+onMounted(() => { contentAction.restore(); window.addEventListener("beforeunload", beforeUnload); void load(); });
 onBeforeUnmount(() => { disposed = true; loadVersion++; estimateVersion++; watcher?.cancel(); window.removeEventListener("beforeunload", beforeUnload); });
 </script>
 
 <template>
+  <div v-if="contentReentry" class="creation-error card-content-reentry" role="status">
+    <p>请在普通表单中重新填写原资料，重试仍使用原操作标识和原版本。输入与已完成的原请求不同时会提示冲突。</p>
+    <template v-if="contentAction.pending?.operation === 'patch_card_set' && project">
+      <label class="field"><span>原套组简介</span><textarea v-model="project.set.description" rows="2" :disabled="retryingContent" /></label>
+      <label class="field"><span>原流程步骤</span><select v-model.number="step" :disabled="retryingContent"><option :value="1">主题</option><option :value="2">套组</option><option :value="3">卡牌</option></select></label>
+    </template>
+    <p v-if="recoveryInputError || contentAction.error" role="alert">{{ recoveryInputError || contentAction.error }}</p>
+    <div class="card-content-reentry-actions">
+      <button class="secondary-button" :disabled="contentAction.checking || retryingContent" @click="inspectContentOperation">查询原内容操作</button>
+      <button class="primary-button" :disabled="!contentAction.canRetry || retryingContent" @click="submitReenteredContent">{{ retryingContent ? '正在提交原请求…' : '按原资料重试' }}</button>
+      <button class="secondary-button" :disabled="retryingContent" @click="contentReentry = false">返回操作核对</button>
+      <button v-if="contentAction.canAbandon" class="ghost-button" @click="abandonContentOperation">放弃本地恢复</button>
+    </div>
+  </div>
   <div v-if="loading" class="card-loading" role="status" aria-busy="true" aria-label="正在加载卡牌工坊"><div class="skeleton card-loading-head" /><div class="card-loading-grid"><div class="skeleton" /><div class="skeleton" /></div></div>
   <div v-else-if="loadError" class="page-load-error" role="alert"><strong>卡牌工坊暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="load">重新加载</button><RouterLink to="/works" class="ghost-button">我的作品</RouterLink></div>
-  <div v-else-if="!workID" class="card-start-page">
+  <div v-else-if="!workID || contentReentry && contentAction.pending?.operation === 'create_card_set'" class="card-start-page">
     <section class="card-start-head">
       <p class="eyebrow">卡牌工坊</p>
       <h2>从一方世界开始，<br /><em>做一套可以讲故事的卡牌。</em></h2>
       <p>选择主题和数量，创建套组，再逐张编辑角色、道具、场景与双面卡背。</p>
     </section>
     <section class="card-theme-picker">
-      <button v-for="item in themes" :key="item.id" class="card-theme-option" :disabled="creating" :aria-pressed="startForm.themeId === item.id" :class="{ active: startForm.themeId === item.id }" :style="{ '--theme-color': item.color }" @click="startForm.themeId = item.id">
+      <button v-for="item in themes" :key="item.id" class="card-theme-option" :disabled="creating || inputLocked" :aria-pressed="startForm.themeId === item.id" :class="{ active: startForm.themeId === item.id }" :style="{ '--theme-color': item.color }" @click="startForm.themeId = item.id">
         <span class="card-theme-art" v-media-background="item.coverUrl"><i>{{ item.faction }}</i></span>
         <span class="card-theme-copy"><strong>{{ item.name }}</strong><p>{{ item.description }}</p><small>{{ item.tags.join(" · ") }}</small></span>
         <span class="card-theme-check"><AppIcon name="check" :size="15" /></span>
       </button>
     </section>
-    <section class="card-start-form" :inert="creating">
+    <section class="card-start-form" :inert="creating || inputLocked">
       <p v-if="createError" class="creation-error" role="alert">{{ createError }}</p>
       <RouterLink v-if="unconfirmed" class="secondary-button" to="/works">到作品列表核对创建结果</RouterLink>
       <div><p class="eyebrow">SET UP</p><h3>{{ selectedTheme?.name }}</h3><p>{{ selectedTheme?.description }}</p></div>
@@ -384,7 +565,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; estimateVersion++; watch
         <label class="field"><span>卡牌数量</span><select v-model.number="startForm.cardCount"><option :value="8">8 张 · 轻量套组</option><option :value="12">12 张 · 标准套组</option><option :value="16">16 张 · 扩展套组</option></select></label>
         <label class="field"><span>创建方式</span><select v-model="startForm.mode"><option value="preset">预设套组</option><option value="custom">自定义空白套组</option></select></label>
       </div>
-      <button class="start-button" :disabled="creating || !selectedTheme || unconfirmed" @click="startCreate"><AppIcon name="cards" :size="18" />{{ creating ? "正在创建…" : "创建卡牌套组" }}</button>
+      <button v-if="!contentReentry" class="start-button" :disabled="creating || !selectedTheme || unconfirmed || contentAction.blocked" @click="startCreate"><AppIcon name="cards" :size="18" />{{ creating ? "正在创建…" : "创建卡牌套组" }}</button>
       <p class="start-cost">创建免费 · 每次生成前显示所需积分</p>
       <p v-if="!themes.length" class="creation-error">暂时没有可选主题，请稍后重试。</p>
     </section>
@@ -393,7 +574,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; estimateVersion++; watch
   <div v-else-if="project && work" class="card-workshop-shell">
     <header class="card-topbar">
       <button class="wizard-back" @click="router.push('/works')"><AppIcon name="chevron-left" :size="18" /> 我的作品</button>
-      <div class="card-title-block"><input v-model="project.set.name" :disabled="locked" maxlength="40" aria-label="卡组名称" /><span role="status">{{ saveError ? "保存尚未完成" : saving ? "保存中…" : dirty ? "有未保存修改" : "进度已保存" }}</span></div>
+      <div class="card-title-block"><input v-model="project.set.name" :disabled="inputLocked" maxlength="40" aria-label="卡组名称" /><span role="status">{{ saveError ? "保存尚未完成" : saving ? "保存中…" : dirty ? "有未保存修改" : "进度已保存" }}</span></div>
       <div class="card-top-actions"><span class="balance-note"><span class="points-gem">✦</span>{{ session.balance }} 积分</span><span class="badge" :class="work.status">{{ statusLabel(work.status) }}</span><button class="secondary-button" :disabled="saving || locked" @click="saveManually"><AppIcon name="save" :size="15" /> 保存</button><button class="secondary-button" :disabled="locked" @click="exportCards"><AppIcon name="download" :size="15" /> {{ exporting ? '导出中…' : '导出' }}</button><button class="primary-button" :disabled="locked || work.status === 'pending'" @click="publishCards"><AppIcon name="upload" :size="15" /> {{ publishing ? "提交中…" : "发布" }}</button></div>
     </header>
     <div v-if="saveError || actionError" class="creation-error" role="alert"><span>{{ saveError || actionError }}</span><button v-if="unconfirmed" class="secondary-button" :disabled="busy" @click="loadServerCopy">核对服务器版本</button><button v-else-if="saveError" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button><button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button></div>
@@ -404,7 +585,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; estimateVersion++; watch
 
     <div v-if="activeJob" class="wizard-job-banner card-job-banner" role="status"><span class="job-orbit"><AppIcon name="sparkles" :size="17" /></span><div><strong>{{ activeJob.stage }}</strong><span>卡面生成任务</span></div><div class="job-progress-track"><i :style="{ width: `${activeJob.progress}%` }" /></div><b>{{ activeJob.progress }}%</b><RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }" target="_blank" rel="noopener noreferrer">查看任务</RouterLink></div>
 
-    <div :inert="locked">
+    <div :inert="inputLocked">
     <section v-if="step === 1" class="card-panel card-theme-step">
       <div class="card-theme-hero" v-media-background="theme?.coverUrl" :style="{ '--theme-color': theme?.color}">
         <div class="card-theme-hero-shade" /><div class="card-theme-hero-copy"><p class="eyebrow">WORLD & FACTION</p><h3>{{ theme?.name }}</h3><p>{{ theme?.description }}</p><div><span v-for="tag in theme?.tags" :key="tag">{{ tag }}</span></div></div><span class="card-faction-seal">{{ theme?.faction }}</span>
@@ -473,6 +654,7 @@ onBeforeUnmount(() => { disposed = true; loadVersion++; estimateVersion++; watch
       <template #footer><button class="secondary-button" @click="generationTarget = null">返回编辑</button><button class="primary-button" :disabled="estimateLoading || !estimate?.canRun || locked" @click="confirmGenerate">确认生成</button></template>
     </AppModal>
   </div>
+  <ContentRecovery :open="(contentAction.needsCheck && !contentAction.submitting || retryingContent) && !creating && !contentReentry" :busy="contentAction.checking" :error="recoveryInputError || contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" :retry-busy="retryingContent" @inspect="inspectContentOperation" @retry="retryContentOperation" @edit="editContentOperation" @abandon="abandonContentOperation" />
 </template>
 
 <style scoped src="./cards/workshop.css"></style>

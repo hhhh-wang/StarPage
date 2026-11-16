@@ -317,8 +317,18 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 			return err
 		}
 	}
+	if versions.LibraryCommand >= 0 {
+		if err := backfillLibraryCommandProjection(ctx, tx, payload, versions.LibraryCommand == 0); err != nil {
+			return err
+		}
+	}
 	if versions.ContentCommand >= 0 {
 		if err := syncContentCommandProjection(ctx, tx, payload, previousPayload, versions.ContentCommand == 0); err != nil {
+			return err
+		}
+	}
+	if versions.CreativeCommand >= 0 {
+		if err := backfillCreativeCommandProjection(ctx, tx, payload, versions.CreativeCommand == 0); err != nil {
 			return err
 		}
 	}

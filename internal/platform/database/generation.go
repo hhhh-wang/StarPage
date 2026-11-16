@@ -15,12 +15,12 @@ import (
 var _ ai.Repository = (*StateStore)(nil)
 var _ billing.Repository = (*StateStore)(nil)
 
-const generationJobColumns = `id,owner_id,business_work_id,capability,provider_key,model_key,status,progress,stage,input,output,cost_points,original_cost_points,discount_percent,error,dead_letter,attempts,upstream_cost_micros,queue_name,retry_of,retry_request_key,retry_admin_id,created_at,started_at,completed_at,request_key,request_hash,request_id,source_timestamps`
+const generationJobColumns = `id,owner_id,business_work_id,capability,provider_key,model_key,status,progress,stage,input,output,cost_points,original_cost_points,discount_percent,error,dead_letter,attempts,upstream_cost_micros,queue_name,retry_of,retry_request_key,retry_admin_id,created_at,started_at,completed_at,request_key,request_hash,request_id,source_timestamps,COALESCE(to_jsonb(generation_jobs)->>'creative_source_stamp','')`
 
 func scanGenerationJob(row pgx.Row) (ai.Job, error) {
 	var job ai.Job
 	var input, output, timestamps []byte
-	err := row.Scan(&job.ID, &job.OwnerID, &job.WorkID, &job.Capability, &job.Provider, &job.Model, &job.Status, &job.Progress, &job.Stage, &input, &output, &job.Cost, &job.OriginalCost, &job.Discount, &job.Error, &job.DeadLetter, &job.Attempts, &job.CostMicros, &job.QueueName, &job.RetryOf, &job.RetryRequestKey, &job.RetryAdminID, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.RequestKey, &job.RequestHash, &job.RequestID, &timestamps)
+	err := row.Scan(&job.ID, &job.OwnerID, &job.WorkID, &job.Capability, &job.Provider, &job.Model, &job.Status, &job.Progress, &job.Stage, &input, &output, &job.Cost, &job.OriginalCost, &job.Discount, &job.Error, &job.DeadLetter, &job.Attempts, &job.CostMicros, &job.QueueName, &job.RetryOf, &job.RetryRequestKey, &job.RetryAdminID, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.RequestKey, &job.RequestHash, &job.RequestID, &timestamps, &job.CreativeSourceStamp)
 	if err != nil {
 		return job, err
 	}

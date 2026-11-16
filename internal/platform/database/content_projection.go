@@ -269,6 +269,10 @@ func syncBookShots(ctx context.Context, tx pgx.Tx, book *content.Book, initial b
 func syncLibraryCharacter(ctx context.Context, tx pgx.Tx, character *content.LibraryCharacter, initial bool) error {
 	actions, _ := json.Marshal(character.Actions)
 	expressions, _ := json.Marshal(character.Expressions)
+	available, err := libraryCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if initial {
 		matches, err := existingProjectionRow(ctx, tx, "library_characters", character.ID, map[string]any{
 			"owner_id": character.OwnerID, "name": character.Name, "category": character.Category, "role": character.Role, "age": character.Age,
@@ -283,10 +287,32 @@ func syncLibraryCharacter(ctx context.Context, tx pgx.Tx, character *content.Lib
 			return nil
 		}
 	}
-	command, err := tx.Exec(ctx, `INSERT INTO library_characters(id,owner_id,name,category,role,age,gender,appearance,style,prompt,image_url,ref_image_url,actions,expressions,use_count,version,created_at,updated_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18)
-		ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,category=EXCLUDED.category,role=EXCLUDED.role,age=EXCLUDED.age,gender=EXCLUDED.gender,appearance=EXCLUDED.appearance,style=EXCLUDED.style,prompt=EXCLUDED.prompt,image_url=EXCLUDED.image_url,ref_image_url=EXCLUDED.ref_image_url,actions=EXCLUDED.actions,expressions=EXCLUDED.expressions,use_count=EXCLUDED.use_count,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at WHERE library_characters.owner_id=EXCLUDED.owner_id`,
-		character.ID, character.OwnerID, character.Name, character.Category, character.Role, character.Age, character.Gender, character.Appearance, character.Style, character.Prompt, character.ImageURL, character.RefImageURL, string(actions), string(expressions), character.UseCount, character.Version, character.CreatedAt, character.UpdatedAt)
+	columns, placeholders, update := "", "", ""
+	args := []any{character.ID, character.OwnerID, character.Name, character.Category, character.Role, character.Age, character.Gender, character.Appearance, character.Style, character.Prompt, character.ImageURL, character.RefImageURL, string(actions), string(expressions), character.UseCount, character.Version, character.CreatedAt, character.UpdatedAt}
+	if available {
+		var rowBody []byte
+		if err := tx.QueryRow(ctx, `SELECT to_jsonb(c) FROM library_characters c WHERE id=$1`, character.ID).Scan(&rowBody); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		} else if err == nil {
+			var row map[string]any
+			if err := json.Unmarshal(rowBody, &row); err != nil {
+				return err
+			}
+			if err := validateSourceTimestampFields("library_characters", row, map[string]any{"created_at": character.CreatedAt}); err != nil {
+				return err
+			}
+		}
+		metadata, err := json.Marshal(timestampsFromFields(map[string]any{"created_at": character.CreatedAt, "updated_at": character.UpdatedAt}))
+		if err != nil {
+			return err
+		}
+		args = append(args, string(metadata))
+		columns, placeholders = ",source_timestamps", ",$19::jsonb"
+		update = `,source_timestamps=jsonb_build_object('schemaVersion',1,'values',COALESCE(library_characters.source_timestamps->'values','{}'::jsonb)||(EXCLUDED.source_timestamps->'values'))`
+	}
+	command, err := tx.Exec(ctx, `INSERT INTO library_characters(id,owner_id,name,category,role,age,gender,appearance,style,prompt,image_url,ref_image_url,actions,expressions,use_count,version,created_at,updated_at`+columns+`)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18`+placeholders+`)
+		ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,category=EXCLUDED.category,role=EXCLUDED.role,age=EXCLUDED.age,gender=EXCLUDED.gender,appearance=EXCLUDED.appearance,style=EXCLUDED.style,prompt=EXCLUDED.prompt,image_url=EXCLUDED.image_url,ref_image_url=EXCLUDED.ref_image_url,actions=EXCLUDED.actions,expressions=EXCLUDED.expressions,use_count=EXCLUDED.use_count,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at`+update+` WHERE library_characters.owner_id=EXCLUDED.owner_id`, args...)
 	if err != nil {
 		return fmt.Errorf("save library character: %w", err)
 	}
@@ -297,6 +323,10 @@ func syncLibraryCharacter(ctx context.Context, tx pgx.Tx, character *content.Lib
 }
 
 func syncLibraryVersions(ctx context.Context, tx pgx.Tx, character *content.LibraryCharacter, versions []*content.CharacterVersion) error {
+	available, err := libraryCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, version := range versions {
 		if version == nil || version.ID == "" || version.CharacterID != character.ID || version.Snapshot.ID != character.ID || version.Snapshot.OwnerID != character.OwnerID || version.Version < 1 || version.Snapshot.Version != version.Version || seen[version.ID] {
@@ -314,7 +344,17 @@ func syncLibraryVersions(ctx context.Context, tx pgx.Tx, character *content.Libr
 		if matches {
 			continue
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO library_character_versions(id,character_id,version,label,snapshot,created_at) VALUES($1,$2,$3,$4,$5::jsonb,$6)", version.ID, character.ID, version.Version, version.Label, string(body), version.CreatedAt); err != nil {
+		columns, placeholders := "", ""
+		args := []any{version.ID, character.ID, version.Version, version.Label, string(body), version.CreatedAt}
+		if available {
+			metadata, err := json.Marshal(timestampsFromFields(map[string]any{"created_at": version.CreatedAt}))
+			if err != nil {
+				return err
+			}
+			args = append(args, string(metadata))
+			columns, placeholders = ",source_timestamps", ",$7::jsonb"
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO library_character_versions(id,character_id,version,label,snapshot,created_at"+columns+") VALUES($1,$2,$3,$4,$5::jsonb,$6"+placeholders+")", args...); err != nil {
 			return err
 		}
 	}

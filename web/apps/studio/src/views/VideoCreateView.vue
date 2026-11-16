@@ -5,7 +5,9 @@ import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import ContentRecovery from "../components/ContentRecovery.vue";
 import { api } from "../lib/api";
+import { useContentOperations, type ContentReceipt } from "../lib/content-operations";
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
@@ -27,6 +29,12 @@ const route = useRoute();
 const router = useRouter();
 const session = useSessionStore();
 const toast = useToastStore();
+const contentAction = reactive(useContentOperations({ userID: () => session.user?.id, generation: () => session.generation, storageID: "video-create" }));
+const videoReentry = ref(false);
+const reentryAgreementVersion = ref("");
+const autosavePaused = ref(false);
+const requiresCurrentRead = ref(false);
+const recoveryNotice = ref("");
 
 const loading = ref(true);
 const loadError = ref("");
@@ -75,17 +83,22 @@ let autosaveTimer: number | undefined;
 let applyingProject = false;
 let savedState = "";
 let saveFlight: Promise<void> | null = null;
+let saveFlightScope = "";
 let loadVersion = 0;
 let estimateVersion = 0;
 let disposed = false;
+let scopeEpoch = 0;
+const currentScope = () => `${session.user?.id || ""}:${session.generation || 0}:${String(route.params.id || "")}:${scopeEpoch}`;
+const scopeActive = (scope: string) => !disposed && scope === currentScope();
 let activeRecorder: MediaRecorder | null = null;
 let exportStream: MediaStream | null = null;
 let exportMediaRead: AbortController | undefined;
-const exportMediaReleases = new Set<() => void>();
+let exportMediaReleases = new Set<() => void>();
 const stopMediaObservation = api.observeMedia?.(() => { exportCanceled = true; exportMediaRead?.abort(); });
 let exportCanceled = false;
 const busy = computed(() => generating.value || exporting.value || uploadingCover.value || navigating.value);
-const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value);
+const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || contentAction.blocked);
+const editLocked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || contentAction.checking || contentAction.needsCheck && !saving.value && !videoReentry.value || videoReentry.value && contentAction.submitting);
 const allShotsReady = computed(() => shots.value.length > 0 && readyShots.value.length === shots.value.length);
 
 const form = reactive({
@@ -154,6 +167,8 @@ const subtitleStyles = [
 ];
 
 async function loadCatalogs() {
+  if (!session.user?.id) return;
+  const scope = currentScope();
   catalogError.value = "";
   const [styleData, voiceData, musicData, agreementData] = await Promise.allSettled([
     api.get<Style[]>("/api/v1/catalog/styles"),
@@ -161,7 +176,7 @@ async function loadCatalogs() {
     api.get<Music[]>("/api/v1/catalog/music"),
     api.get<AgreementItem[]>("/api/v1/me/agreements"),
   ]);
-  if (disposed) return;
+  if (!scopeActive(scope)) return;
   if (styleData.status === "fulfilled") styles.value = styleData.value;
   if (voiceData.status === "fulfilled") voices.value = voiceData.value;
   if (musicData.status === "fulfilled") music.value = musicData.value;
@@ -199,8 +214,13 @@ function applyProject(value: VideoProject) {
 
 function videoSnapshot() { return JSON.stringify({ title: workTitle.value, project: videoPatch() }); }
 
+function serverVideoSnapshot(value: VideoProject, title: string) {
+  return JSON.stringify({ title, project: { step: Math.min(4, Math.max(1, value.step || 1)), theme: value.theme || "", genre: value.genre || "成长故事", script: value.script || "", summary: value.summary || "", moral: value.moral || "", style: value.style || "柔光手绘", ratio: value.ratio || "16:9", voice: value.voice || "star-gentle", musicId: value.musicId || "", musicTitle: value.musicTitle || "", subtitleStyle: value.subtitleStyle || "candy", subtitleFontSize: value.subtitleFontSize || 42, subtitlePosition: value.subtitlePosition || "bottom", coverTitle: value.coverTitle || title, coverSubtitle: value.coverSubtitle || "", coverUrl: value.coverUrl || "", shots: (value.shots || []).map(shot => ({ ...shot })) } });
+}
+
 async function load() {
   const version = ++loadVersion;
+  const scope = currentScope(), id = workId.value;
   stopPlayback();
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   loading.value = true;
@@ -208,10 +228,11 @@ async function load() {
   loadError.value = "";
   project.value = null; detail.value = null;
   try {
+    if (!session.user?.id) return;
     void loadCatalogs();
-    if (!workId.value) return;
-    const response = await api.get<WorkDetail>(`/api/v1/works/${workId.value}`);
-    if (disposed || version !== loadVersion) return;
+    if (!id) return;
+    const response = await api.get<WorkDetail>(`/api/v1/works/${encodeURIComponent(id)}`);
+    if (!scopeActive(scope) || version !== loadVersion) return;
     if (response.work.type !== "video" || !response.video) {
       throw new Error("该作品不是视频项目");
     }
@@ -219,16 +240,17 @@ async function load() {
     workTitle.value = response.work.title;
     applyProject(response.video);
     playerIndex.value = 0;
-    saveError.value = ""; unconfirmed.value = false;
+    saveError.value = "";
+    autosavePaused.value = contentAction.needsCheck;
   } catch (error) {
-    if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
+    if (scopeActive(scope) && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
-    if (!disposed && version === loadVersion) { loading.value = false; autoSaveReady.value = Boolean(project.value); }
+    if (scopeActive(scope) && version === loadVersion) { loading.value = false; autoSaveReady.value = Boolean(project.value); }
   }
 }
 
 async function startCreate() {
-  if (creating.value || unconfirmed.value) return;
+  if (!session.user?.id || creating.value || unconfirmed.value || contentAction.blocked) return;
   createError.value = "";
   if (!startForm.theme.trim()) {
     createError.value = "先写下视频想讲的故事。";
@@ -240,8 +262,9 @@ async function startCreate() {
     return;
   }
   creating.value = true;
+  const scope = currentScope();
   try {
-    const response = await api.post<WorkDetail>("/api/v1/videos", {
+    const response = await contentAction.start({ operation: "create_video", path: "/api/v1/videos", method: "POST" }, {
       title: startForm.title.trim() || "未命名视频",
       theme: startForm.theme.trim(),
       genre: startForm.genre,
@@ -250,12 +273,13 @@ async function startCreate() {
       agreementAccepted: true,
       agreementVersion: agreementVersion.value,
     });
-    await router.replace(`/create/video/${response.work.id}`);
+    if (!scopeActive(scope)) return;
+    if (!response?.work?.id) { createError.value = contentAction.error; return; }
+    await router.replace(`/create/video/${encodeURIComponent(response.work.id)}`);
   } catch (error) {
-    createError.value = formatApiError(error);
-    if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true;
+    if (scopeActive(scope)) createError.value = formatApiError(error);
   } finally {
-    creating.value = false;
+    if (scopeActive(scope)) creating.value = false;
   }
 }
 
@@ -284,83 +308,200 @@ function videoPatch() {
 
 async function saveVideo(silent = false) {
   if (!workId.value || !autoSaveReady.value || disposed) return;
-  if (unconfirmed.value) throw new Error("上次保存结果未确认，请先查询服务器版本。");
+  const scope = currentScope();
+  if (saveFlight && saveFlightScope === scope) {
+    await saveFlight;
+    if (!scopeActive(scope)) return;
+    if (unconfirmed.value || contentAction.needsCheck) throw new Error("上次保存结果未确认，请先查询原请求。");
+    if (!silent) toast.success("视频进度已保存");
+    return;
+  }
+  if (saveFlight && saveFlightScope !== scope) { saveFlight = null; saveFlightScope = ""; }
+  if (unconfirmed.value || contentAction.blocked) throw new Error("上次保存结果未确认，请先查询原请求。");
+  if (autosavePaused.value) throw new Error("本页草稿已保留，请先核对当前版本后手动保存。");
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   if (!saveFlight) {
     const id = workId.value;
     saving.value = true; saveError.value = "";
-    saveFlight = (async () => {
-      while (!disposed && workId.value === id && videoSnapshot() !== savedState) {
+    const flight: Promise<void> = (async () => {
+      while (scopeActive(scope) && videoSnapshot() !== savedState) {
         const snapshot = videoSnapshot();
         const input = JSON.parse(snapshot) as { title: string; project: ReturnType<typeof videoPatch> };
         if (input.title.trim() && input.title.trim() !== work.value?.title) {
-          await api.patch(`/api/v1/works/${id}`, { title: input.title.trim() });
-          if (detail.value) detail.value.work.title = input.title.trim();
+          const result = await contentAction.start({ operation: "patch_work", path: `/api/v1/works/${encodeURIComponent(id)}`, method: "PATCH", workId: id, expectedUpdatedAt: work.value?.updatedAt }, { title: input.title.trim() });
+          if (!scopeActive(scope)) return;
+          if (!result?.work) throw new Error(contentAction.error || "标题保存结果未确认，请查询原请求。");
+          if (detail.value) detail.value.work = result.work;
         }
-        const updated = await api.patch<VideoProject>(`/api/v1/works/${id}/video`, input.project);
+        const receipt = await contentAction.start({ operation: "patch_video", path: `/api/v1/works/${encodeURIComponent(id)}/video`, method: "PATCH", workId: id, expectedUpdatedAt: project.value?.updatedAt }, input.project);
+        if (!scopeActive(scope)) return;
+        const updated = receipt?.video;
+        if (!updated) throw new Error(contentAction.error || "视频保存结果未确认，请查询原请求。");
         project.value = updated;
         savedState = snapshot;
+        dirty.value = videoSnapshot() !== savedState;
+        const current = await api.get<WorkDetail>(`/api/v1/works/${encodeURIComponent(id)}`);
+        if (!scopeActive(scope)) return;
+        if (!current.video || current.video.updatedAt !== updated.updatedAt) { requiresCurrentRead.value = true; throw new Error("视频又有新的修改。本页草稿已保留，请读取当前版本后手动保存。"); }
+        detail.value = current;
       }
-      dirty.value = videoSnapshot() !== savedState;
+      if (scopeActive(scope)) dirty.value = videoSnapshot() !== savedState;
     })().catch((error) => {
-      if (!disposed) { saveError.value = formatApiError(error); dirty.value = true; if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+      if (scopeActive(scope)) { saveError.value = formatApiError(error); dirty.value = true; autosavePaused.value = true; requiresCurrentRead.value = !contentAction.needsCheck; }
       throw error;
-    }).finally(() => { saving.value = false; saveFlight = null; });
+    }).finally(() => { if (scopeActive(scope) && saveFlight === flight) { saving.value = false; saveFlight = null; saveFlightScope = ""; } });
+    saveFlight = flight; saveFlightScope = scope;
   }
   await saveFlight;
-  if (!silent) toast.success("视频进度已保存");
+  if (scopeActive(scope) && !silent) toast.success("视频进度已保存");
 }
 
-async function saveManually() { try { await saveVideo(); } catch { /* 保存错误持续显示在原页。 */ } }
+async function saveManually() {
+  if (contentAction.blocked || unconfirmed.value) return;
+  if (requiresCurrentRead.value) { await readCurrentVideoVersions(); return; }
+  autosavePaused.value = false;
+  recoveryNotice.value = "";
+  try { await saveVideo(); } catch { /* 保存错误持续显示在原页。 */ }
+}
 async function loadServerCopy() {
-  if (busy.value || !window.confirm("载入服务器版本会替换当前未保存的修改，请先复制需要保留的文案。继续？")) return;
+  if (busy.value || contentAction.blocked || !window.confirm("载入服务器版本会替换当前未保存的修改，请先复制需要保留的文案。继续？")) return;
   await load();
+}
+
+async function readCurrentVideoVersions() {
+  if (!workId.value || contentAction.blocked) return false;
+  const scope = currentScope(), id = workId.value;
+  autosavePaused.value = true;
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
+  try {
+    const current = await api.get<WorkDetail>(`/api/v1/works/${encodeURIComponent(id)}`);
+    if (!scopeActive(scope)) return false;
+    if (current.work.id !== id || current.work.type !== "video" || !current.video) throw new Error("当前视频版本无法读取");
+    detail.value = current; project.value = current.video;
+    savedState = serverVideoSnapshot(current.video, current.work.title);
+    dirty.value = videoSnapshot() !== savedState;
+    requiresCurrentRead.value = false; saveError.value = "";
+    recoveryNotice.value = "当前版本已读取，本页输入仍然保留。请核对文案、镜头与封面后手动保存；本页不会自动重新写入。";
+    return true;
+  } catch (error) {
+    if (scopeActive(scope)) { saveError.value = formatApiError(error); requiresCurrentRead.value = true; }
+    return false;
+  }
+}
+
+const retryOnCurrentRoute = computed(() => {
+  const pending = contentAction.pending;
+  return Boolean(pending && (pending.operation === "create_video" && !workId.value || ["patch_work", "patch_video"].includes(pending.operation) && pending.workId === workId.value));
+});
+
+async function acceptOriginalVideoReceipt(receipt: ContentReceipt, scope: string) {
+  if (!scopeActive(scope)) return;
+  videoReentry.value = false;
+  if (receipt.operation === "create_video" && !workId.value && receipt.work?.id) {
+    await router.replace(`/create/video/${encodeURIComponent(receipt.work.id)}`);
+    return;
+  }
+  if (receipt.workId === workId.value && ["patch_work", "patch_video"].includes(receipt.operation)) {
+    await readCurrentVideoVersions();
+  } else {
+    recoveryNotice.value = "原视频操作已确认。当前页面的草稿保持原样。";
+  }
+}
+
+async function inspectVideoOperation() {
+  const scope = currentScope();
+  const receipt = await contentAction.inspect();
+  if (scopeActive(scope) && receipt) await acceptOriginalVideoReceipt(receipt, scope);
+}
+
+function beginVideoReentry() {
+  if (!contentAction.canRetry || !retryOnCurrentRoute.value) return;
+  autosavePaused.value = true;
+  if (autosaveTimer) window.clearTimeout(autosaveTimer);
+  reentryAgreementVersion.value = agreementVersion.value;
+  videoReentry.value = true;
+  recoveryNotice.value = "请在原视频表单中重新填写上次的资料与镜头，再使用原请求重试。原操作标识和原版本保持一致。";
+}
+
+async function retryVideoOperation(reentered = false) {
+  const pending = contentAction.pending;
+  if (!pending || !contentAction.canRetry || !retryOnCurrentRoute.value) return;
+  let body: Record<string, unknown> | undefined;
+  if (reentered) {
+    if (pending.operation === "create_video") {
+      if (!startForm.theme.trim() || !startForm.agreementAccepted) { createError.value = "请重新填写原主题并确认服务协议。"; return; }
+      body = { title: startForm.title.trim() || "未命名视频", theme: startForm.theme.trim(), genre: startForm.genre, style: startForm.style, ratio: startForm.ratio, agreementAccepted: true, agreementVersion: reentryAgreementVersion.value };
+    } else if (pending.operation === "patch_work") {
+      if (!workTitle.value.trim()) { saveError.value = "请重新填写原视频标题。"; return; }
+      body = { title: workTitle.value.trim() };
+    } else body = JSON.parse(JSON.stringify(videoPatch())) as Record<string, unknown>;
+  }
+  const scope = currentScope();
+  const receipt = await contentAction.retryOriginal(body);
+  if (!scopeActive(scope)) return;
+  if (!receipt) { saveError.value = contentAction.error; return; }
+  await acceptOriginalVideoReceipt(receipt, scope);
+}
+
+function abandonVideoOperation() {
+  if (!contentAction.canAbandon || !window.confirm("只放弃本页的恢复标识，服务器上的原操作仍可能完成。确认已核对当前视频后继续？")) return;
+  if (contentAction.abandon()) {
+    videoReentry.value = false; autosavePaused.value = true;
+    requiresCurrentRead.value = Boolean(workId.value);
+    recoveryNotice.value = "本地恢复标识已清除，当前输入保留。请读取当前视频版本后再决定是否保存。";
+  }
 }
 
 function scheduleVideoAutosave() {
   if (!autoSaveReady.value || loading.value || applyingProject || !workId.value) return;
   dirty.value = videoSnapshot() !== savedState;
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
-  if (dirty.value && !busy.value && !unconfirmed.value) autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 1200);
+  if (dirty.value && !busy.value && !unconfirmed.value && !contentAction.blocked && !autosavePaused.value && !videoReentry.value) autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 1200);
 }
 
 async function autoSaveVideo() {
-  if (!autoSaveReady.value || unconfirmed.value || disposed) return;
+  if (!autoSaveReady.value || unconfirmed.value || contentAction.blocked || autosavePaused.value || disposed) return;
+  const scope = currentScope();
   try {
     await saveVideo(true);
   } catch {
-    dirty.value = true;
+    if (scopeActive(scope)) dirty.value = true;
   }
 }
 
 async function goStep(nextStep: number) {
+  if (videoReentry.value && !editLocked.value) { step.value = Math.min(4, Math.max(1, nextStep)); stopPlayback(); return; }
   if (!workId.value || locked.value || saving.value) return;
   const previous = step.value;
+  const scope = currentScope();
   navigating.value = true;
   try {
     step.value = Math.min(4, Math.max(1, nextStep));
     await saveVideo(true);
+    if (!scopeActive(scope)) return;
     stopPlayback(); playerIndex.value = 0;
     window.scrollTo({ top: 0, behavior: "smooth" });
-  } catch { step.value = previous; }
-  finally { navigating.value = false; }
+  } catch { if (scopeActive(scope)) step.value = previous; }
+  finally { if (scopeActive(scope)) navigating.value = false; }
 }
 
 async function runGeneration(kind: "script" | "storyboard" | "cover", shot?: VideoShot) {
   if (!workId.value || locked.value) return;
+  const scope = currentScope(), id = workId.value;
   generationRequest.value = { kind, shot };
   const version = ++estimateVersion;
   estimating.value = true; generationEstimate.value = null; estimateError.value = "";
   try {
-    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: workId.value, capability: "video", prompt: shot?.visual || form.theme, parameters: { stage: shot ? "shot" : kind, shotId: shot?.id, style: form.style, ratio: form.ratio } });
-    if (!disposed && version === estimateVersion) generationEstimate.value = result;
-  } catch (error) { if (!disposed && version === estimateVersion) estimateError.value = formatApiError(error); }
-  finally { if (!disposed && version === estimateVersion) estimating.value = false; }
+    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: id, capability: "video", prompt: shot?.visual || form.theme, parameters: { stage: shot ? "shot" : kind, shotId: shot?.id, style: form.style, ratio: form.ratio } });
+    if (scopeActive(scope) && version === estimateVersion) generationEstimate.value = result;
+  } catch (error) { if (scopeActive(scope) && version === estimateVersion) estimateError.value = formatApiError(error); }
+  finally { if (scopeActive(scope) && version === estimateVersion) estimating.value = false; }
 }
 
 async function confirmGeneration() {
   if (!generationRequest.value || locked.value || estimating.value || !generationEstimate.value?.canRun) return;
   const { kind, shot } = generationRequest.value;
+  const scope = currentScope(), id = workId.value;
   generationRequest.value = null;
   generating.value = true;
   actionError.value = ""; activeJob.value = null;
@@ -368,43 +509,46 @@ async function confirmGeneration() {
     kind === "script" ? "正在理解故事主题…" : kind === "storyboard" ? "正在拆分镜头与旁白…" : "正在准备封面画面…";
   try {
     await saveVideo(true);
+    if (!scopeActive(scope)) return;
     let job: Job;
     if (kind === "script") {
-      job = await api.post<Job>(`/api/v1/works/${workId.value}/video/script/generate`);
+      job = await api.post<Job>(`/api/v1/works/${encodeURIComponent(id)}/video/script/generate`);
     } else if (kind === "storyboard") {
-      job = await api.post<Job>(`/api/v1/works/${workId.value}/video/storyboard/generate`);
+      job = await api.post<Job>(`/api/v1/works/${encodeURIComponent(id)}/video/storyboard/generate`);
     } else if (shot) {
-      job = await api.post<Job>(`/api/v1/works/${workId.value}/video/shots/${shot.id}/generate`);
+      job = await api.post<Job>(`/api/v1/works/${encodeURIComponent(id)}/video/shots/${encodeURIComponent(shot.id)}/generate`);
       generateStage.value = `正在为「${shot.title}」生成画面…`;
     } else {
-      job = await api.post<Job>(`/api/v1/works/${workId.value}/video/cover/generate`, {
+      job = await api.post<Job>(`/api/v1/works/${encodeURIComponent(id)}/video/cover/generate`, {
         prompt: `${form.coverTitle || workTitle.value}，${form.theme}，${form.style}，电影感封面`,
       });
     }
+    if (!scopeActive(scope)) return;
     activeJob.value = job;
     activeWatcher?.cancel();
-    activeWatcher = watchJob(job.id, (progress) => {
+    const watcher = watchJob(job.id, (progress) => {
+      if (!scopeActive(scope)) return;
       activeJob.value = progress;
       if (kind === "storyboard" && progress.progress > 45) generateStage.value = "正在为每个镜头生成画面…";
       if (shot && progress.progress > 60) generateStage.value = "正在统一角色与光线…";
     });
-    await activeWatcher.promise;
-    if (disposed) return;
+    activeWatcher = watcher;
+    await watcher.promise;
+    if (!scopeActive(scope)) return;
     await load();
+    if (!scopeActive(scope)) return;
     if (kind === "storyboard") step.value = 2;
     if (!loadError.value) toast.success(shot ? "镜头画面已生成" : kind === "script" ? "视频脚本已生成" : kind === "storyboard" ? "分镜与镜头画面已生成" : "封面已生成");
-    try { await session.refreshProfile(); } catch { toast.info("生成已完成，积分余额稍后刷新。"); }
+    try { await session.refreshProfile(); } catch { if (scopeActive(scope)) toast.info("生成已完成，积分余额稍后刷新。"); }
   } catch (error) {
-    if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued", "running"].includes(activeJob.value.status)); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+    if (scopeActive(scope)) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued", "running"].includes(activeJob.value.status)); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
   } finally {
-    generating.value = false;
-    generateStage.value = "";
-    activeWatcher = null;
+    if (scopeActive(scope)) { generating.value = false; generateStage.value = ""; activeWatcher = null; }
   }
 }
 
 function addShot() {
-  if (locked.value) return;
+  if (editLocked.value) return;
   const index = shots.value.length + 1;
   shots.value.push({
     id: `vsh_local_${createRequestKey()}`,
@@ -424,7 +568,7 @@ function addShot() {
 }
 
 function removeShot(index: number) {
-  if (locked.value) return;
+  if (editLocked.value) return;
   if (!window.confirm("删除这个镜头？")) return;
   shots.value.splice(index, 1);
   shots.value.forEach((shot, itemIndex) => {
@@ -434,7 +578,7 @@ function removeShot(index: number) {
 }
 
 function moveShot(index: number, direction: -1 | 1) {
-  if (locked.value) return;
+  if (editLocked.value) return;
   const target = index + direction;
   if (target < 0 || target >= shots.value.length) return;
   const [shot] = shots.value.splice(index, 1);
@@ -446,19 +590,22 @@ function moveShot(index: number, direction: -1 | 1) {
 }
 
 async function uploadCover(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
   if (!file || locked.value) return;
   uploadingCover.value = true;
+  const scope = currentScope();
   try {
     const asset = await api.upload<{ url: string; name: string }>("/api/v1/media/uploads", file);
+    if (!scopeActive(scope)) return;
     form.coverUrl = asset.url;
     await saveVideo(true);
+    if (!scopeActive(scope)) return;
     toast.success("视频封面已更新");
   } catch (error) {
-    actionError.value = formatApiError(error);
+    if (scopeActive(scope)) actionError.value = formatApiError(error);
   } finally {
-    uploadingCover.value = false;
-    (event.target as HTMLInputElement).value = "";
+    if (scopeActive(scope)) { uploadingCover.value = false; input.value = ""; }
   }
 }
 
@@ -536,15 +683,16 @@ function formatDuration(value: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-async function loadImage(url: string) {
-  const media = await api.mediaSource(url, exportMediaRead?.signal);
-  exportMediaReleases.add(media.release);
+async function loadImage(url: string, controller = exportMediaRead, releases = exportMediaReleases, scope = currentScope()) {
+  const media = await api.mediaSource(url, controller?.signal);
+  if (!scopeActive(scope)) { media.release(); throw new Error("视频会话已变化"); }
+  releases.add(media.release);
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
-    const timeout = window.setTimeout(() => { image.onload = null; image.onerror = null; media.release(); exportMediaReleases.delete(media.release); reject(new Error("镜头图片加载超时，请检查网络后重试")); }, 20000);
+    const timeout = window.setTimeout(() => { image.onload = null; image.onerror = null; media.release(); releases.delete(media.release); reject(new Error("镜头图片加载超时，请检查网络后重试")); }, 20000);
     image.crossOrigin = "anonymous";
-    image.onload = () => { window.clearTimeout(timeout); resolve(image); };
-    image.onerror = () => { window.clearTimeout(timeout); media.release(); exportMediaReleases.delete(media.release); reject(new Error("镜头图片加载失败，请检查网络后重试")); };
+    image.onload = () => { window.clearTimeout(timeout); if (scopeActive(scope)) resolve(image); else { media.release(); releases.delete(media.release); reject(new Error("视频会话已变化")); } };
+    image.onerror = () => { window.clearTimeout(timeout); media.release(); releases.delete(media.release); reject(new Error("镜头图片加载失败，请检查网络后重试")); };
     image.src = media.url;
   });
 }
@@ -686,16 +834,23 @@ async function exportVideo() {
     return;
   }
   exporting.value = true;
-  exportMediaRead = new AbortController();
+  const scope = currentScope(), id = workId.value;
+  const controller = new AbortController(), releases = new Set<() => void>();
+  let recorderForExport: MediaRecorder | null = null, streamForExport: MediaStream | null = null;
+  exportMediaRead = controller; exportMediaReleases = releases;
   exportCanceled = false; actionError.value = ""; stopPlayback();
   exportProgress.value = 0;
   exportStatus.value = "正在检查导出权益…";
   try {
     await saveVideo(true);
-    const ticket = await api.post<VideoExportTicket>(`/api/v1/works/${workId.value}/video/export-ticket`);
+    if (!scopeActive(scope)) return;
+    const ticket = await api.post<VideoExportTicket>(`/api/v1/works/${encodeURIComponent(id)}/video/export-ticket`);
+    if (!scopeActive(scope)) return;
     exportStatus.value = "正在准备镜头与封面…";
-    const shotImages = await Promise.all(ticket.shots.map((shot) => loadImage(shot.imageUrl)));
-    const coverImage = form.coverUrl ? await loadImage(form.coverUrl).catch(() => null) : null;
+    const shotImages = await Promise.all(ticket.shots.map((shot) => loadImage(shot.imageUrl, controller, releases, scope)));
+    if (!scopeActive(scope)) return;
+    const coverImage = form.coverUrl ? await loadImage(form.coverUrl, controller, releases, scope).catch(() => null) : null;
+    if (!scopeActive(scope)) return;
     const canvas = document.createElement("canvas");
     canvas.width = ticket.width;
     canvas.height = ticket.height;
@@ -705,11 +860,13 @@ async function exportVideo() {
     if (!mimeType) throw new Error("浏览器不支持所需的视频编码，请换用最新 Chrome 或 Edge。");
     const stream = canvas.captureStream(30);
     exportStream = stream;
+    streamForExport = stream;
     const recorder = new MediaRecorder(stream, {
       ...(mimeType ? { mimeType } : {}),
       videoBitsPerSecond: 4_000_000,
     });
     activeRecorder = recorder;
+    recorderForExport = recorder;
     const chunks: BlobPart[] = [];
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) chunks.push(event.data);
@@ -730,7 +887,7 @@ async function exportVideo() {
       const duration = Math.max(1, scene.duration);
       const startedAt = performance.now();
       while (performance.now() - startedAt < duration * 1000) {
-        if (disposed || exportCanceled) throw new Error("本次导出已停止，编辑内容仍保留。");
+        if (!scopeActive(scope) || exportCanceled) throw new Error("本次导出已停止，编辑内容仍保留。");
         if (recorderError) throw new Error(recorderError);
         const elapsed = performance.now() - startedAt;
         context.clearRect(0, 0, canvas.width, canvas.height);
@@ -757,6 +914,7 @@ async function exportVideo() {
     }
     recorder.stop();
     await stopped;
+    if (!scopeActive(scope)) return;
     if (recorderError) throw new Error(recorderError);
     const blob = new Blob(chunks, { type: mimeType.split(";")[0] || "video/webm" });
     if (!blob.size) throw new Error("浏览器没有生成有效的视频文件");
@@ -773,17 +931,17 @@ async function exportVideo() {
     exportStatus.value = "视频已生成";
     toast.success(`视频已导出为 ${extension.toUpperCase()}`);
   } catch (error) {
-    exportStatus.value = "导出未完成";
-    actionError.value = formatApiError(error);
-    if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true;
+    if (scopeActive(scope)) { exportStatus.value = "导出未完成"; actionError.value = formatApiError(error); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
   } finally {
-    exportMediaRead?.abort(); exportMediaRead = undefined;
-    for (const release of exportMediaReleases) release();
-    exportMediaReleases.clear();
-    if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
-    exportStream?.getTracks().forEach((track) => track.stop());
-    activeRecorder = null; exportStream = null;
-    exporting.value = false;
+    controller.abort();
+    for (const release of releases) release();
+    releases.clear();
+    if (recorderForExport && recorderForExport.state !== "inactive") recorderForExport.stop();
+    streamForExport?.getTracks().forEach((track) => track.stop());
+    if (exportMediaRead === controller) exportMediaRead = undefined;
+    if (activeRecorder === recorderForExport) activeRecorder = null;
+    if (exportStream === streamForExport) exportStream = null;
+    if (scopeActive(scope)) exporting.value = false;
   }
 }
 
@@ -793,30 +951,53 @@ function safeFilename(value: string) {
 
 async function reconnectGeneration() {
   if (!activeJob.value || generating.value) return;
+  const scope = currentScope();
   generating.value = true; observationInterrupted.value = false; actionError.value = "";
   activeWatcher?.cancel();
-  activeWatcher = watchJob(activeJob.value.id, (job) => { if (!disposed) activeJob.value = job; });
-  try { await activeWatcher.promise; if (!disposed) await load(); }
-  catch (error) { if (!disposed) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued","running"].includes(activeJob.value.status)); } }
-  finally { generating.value = false; activeWatcher = null; }
+  const watcher = watchJob(activeJob.value.id, (job) => { if (scopeActive(scope)) activeJob.value = job; });
+  activeWatcher = watcher;
+  try { await watcher.promise; if (scopeActive(scope)) await load(); }
+  catch (error) { if (scopeActive(scope)) { actionError.value = formatApiError(error); observationInterrupted.value = Boolean(activeJob.value && ["queued","running"].includes(activeJob.value.status)); } }
+  finally { if (scopeActive(scope) && activeWatcher === watcher) { generating.value = false; activeWatcher = null; } }
 }
-async function saveAndExit() { try { await saveVideo(true); await router.push('/works'); } catch { /* 留在页面处理保存错误。 */ } }
-function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value || exporting.value) { event.preventDefault(); event.returnValue = ""; } }
-async function beforeNavigate() {
+async function saveAndExit() { const scope = currentScope(); try { await saveVideo(true); if (scopeActive(scope)) await router.push('/works'); } catch { /* 留在页面处理保存错误。 */ } }
+function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value || exporting.value || contentAction.needsCheck) { event.preventDefault(); event.returnValue = ""; } }
+async function beforeNavigate(to?: { params?: Record<string, unknown>; path?: string }) {
+  if (contentAction.needsCheck) return Boolean(contentAction.pending?.workId && String(to?.params?.id || "") === contentAction.pending.workId);
+  if (unconfirmed.value && !dirty.value && !saving.value && to?.path === "/jobs") return true;
+  if (autosavePaused.value && !dirty.value && !saving.value && !unconfirmed.value && !busy.value) return true;
   if (!project.value) return true;
   if (busy.value) { actionError.value = "请等待当前操作结束后再离开。"; return false; }
   try { await saveVideo(true); return true; } catch { return false; }
 }
 
-watch(
-  () => route.params.id,
-  () => void load(),
-);
+watch(() => [session.user?.id, session.generation, route.params.id], () => {
+  scopeEpoch++; loadVersion++; estimateVersion++;
+  activeWatcher?.cancel(); activeWatcher = null;
+  exportCanceled = true; exportMediaRead?.abort(); exportMediaRead = undefined;
+  for (const release of exportMediaReleases) release(); exportMediaReleases.clear();
+  if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
+  exportStream?.getTracks().forEach(track => track.stop()); activeRecorder = null; exportStream = null;
+  stopPlayback();
+  if (autosaveTimer) window.clearTimeout(autosaveTimer); autosaveTimer = undefined;
+  applyingProject = true;
+  savedState = ""; saveFlight = null; saveFlightScope = ""; dirty.value = false; autoSaveReady.value = false;
+  project.value = null; detail.value = null; shots.value = []; workTitle.value = ""; step.value = 1;
+  creating.value = false; saving.value = false; navigating.value = false; generating.value = false; uploadingCover.value = false; exporting.value = false;
+  activeJob.value = null; generationRequest.value = null; generationEstimate.value = null; estimating.value = false; observationInterrupted.value = false; unconfirmed.value = false;
+  videoReentry.value = false; autosavePaused.value = true; requiresCurrentRead.value = false; recoveryNotice.value = ""; reentryAgreementVersion.value = "";
+  saveError.value = ""; actionError.value = ""; createError.value = ""; estimateError.value = ""; generateStage.value = ""; exportProgress.value = 0; exportStatus.value = "";
+  styles.value = []; voices.value = []; music.value = []; agreements.value = [];
+  Object.assign(form, { theme: "", genre: "成长故事", script: "", summary: "", moral: "", style: "柔光手绘", ratio: "16:9", voice: "star-gentle", musicId: "", musicTitle: "", subtitleStyle: "candy", subtitleFontSize: 42, subtitlePosition: "bottom", coverTitle: "", coverSubtitle: "", coverUrl: "" });
+  Object.assign(startForm, { title: "", theme: "", genre: "成长故事", style: "柔光手绘", ratio: "16:9", agreementAccepted: false });
+  applyingProject = false;
+  contentAction.restore(); void load();
+}, { flush: "sync" });
 watch([form, shots, workTitle, step], scheduleVideoAutosave, { deep: true, flush: "sync" });
 onBeforeRouteLeave(beforeNavigate); onBeforeRouteUpdate(beforeNavigate);
-onMounted(() => { window.addEventListener("beforeunload", beforeUnload); void load(); });
+onMounted(() => { window.addEventListener("beforeunload", beforeUnload); contentAction.restore(); void load(); });
 onBeforeUnmount(() => {
-  disposed = true; loadVersion++; estimateVersion++; exportCanceled = true;
+  disposed = true; scopeEpoch++; loadVersion++; estimateVersion++; exportCanceled = true; contentAction.reset();
   exportMediaRead?.abort();
   stopMediaObservation?.();
   for (const release of exportMediaReleases) release();
@@ -847,7 +1028,7 @@ onBeforeUnmount(() => {
       <div class="video-start-note"><AppIcon name="shield" :size="16" /> 所有公开视频都需要内容审核，并使用 AIGC 标识。</div>
     </section>
 
-    <section class="video-start-form" :inert="creating">
+    <section class="video-start-form" :inert="creating || contentAction.needsCheck && !videoReentry">
       <p v-if="createError" class="creation-error" role="alert">{{ createError }}</p>
       <RouterLink v-if="unconfirmed" class="secondary-button" to="/works">到作品列表核对创建结果</RouterLink>
       <div v-if="catalogError" class="creation-error"><span>{{ catalogError }}</span><button class="text-button" @click="loadCatalogs">重新加载资料</button></div>
@@ -879,7 +1060,7 @@ onBeforeUnmount(() => {
         <input v-model="startForm.agreementAccepted" type="checkbox" />
         <span>我已阅读并同意《视频服务协议》《AIGC 内容规范》，并确认不使用他人肖像、声音或受版权保护素材进行未授权创作。</span>
       </label>
-      <button class="start-button" :disabled="creating || !startForm.agreementAccepted || unconfirmed" @click="startCreate">
+      <button class="start-button" :disabled="creating || !startForm.agreementAccepted || unconfirmed || contentAction.blocked" @click="startCreate">
         <AppIcon name="sparkles" :size="18" />{{ creating ? "正在创建…" : "开始视频创作" }}
       </button>
       <p class="start-cost">创建免费 · 脚本、分镜与镜头画面按生成任务计费</p>
@@ -889,19 +1070,19 @@ onBeforeUnmount(() => {
   <div v-else-if="work && project" class="video-shell">
     <header class="video-topbar">
       <button class="wizard-back" @click="router.push('/works')"><AppIcon name="chevron-left" :size="18" /> 我的作品</button>
-      <input v-model="workTitle" class="video-title-input" :disabled="locked" maxlength="40" aria-label="视频标题" />
-      <span class="video-save-state" role="status">{{ saveError ? '保存尚未完成' : saving ? "保存中…" : dirty ? "等待自动保存…" : "进度已保存" }}</span>
+      <input v-model="workTitle" class="video-title-input" :disabled="editLocked" maxlength="40" aria-label="视频标题" />
+      <span class="video-save-state" role="status">{{ saveError ? '保存尚未完成' : saving ? "保存中…" : autosavePaused && dirty ? "草稿待手动保存" : dirty ? "等待自动保存…" : "进度已保存" }}</span>
       <div class="video-top-actions">
         <span class="balance-note"><span class="points-gem">✦</span>{{ session.balance }} 积分</span>
         <button class="secondary-button" :disabled="saving || locked" @click="saveManually"><AppIcon name="save" :size="15" /> 保存</button>
         <button class="primary-button" :disabled="locked" @click="goStep(4)">预览 <AppIcon name="play" :size="15" /></button>
       </div>
     </header>
-    <div v-if="saveError || actionError" class="creation-error" role="alert"><span>{{ saveError || actionError }}</span><button v-if="unconfirmed" class="secondary-button" :disabled="busy" @click="loadServerCopy">核对服务器版本</button><button v-else-if="saveError" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button><button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button></div>
+    <div v-if="saveError || actionError" class="creation-error" role="alert"><span>{{ saveError || actionError }}</span><button v-if="requiresCurrentRead && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="readCurrentVideoVersions">读取当前版本并保留草稿</button><button v-else-if="saveError && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button><RouterLink v-if="unconfirmed" class="secondary-button" to="/jobs">到任务中心核对生成</RouterLink><button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button></div>
     <div v-if="catalogError" class="creation-error" role="alert"><span>{{ catalogError }}</span><button class="secondary-button" @click="loadCatalogs">重试资料加载</button></div>
 
     <div class="video-progress">
-      <button v-for="item in stepDefs" :key="item.index" :disabled="locked || saving" :aria-current="step === item.index ? 'step' : undefined" :class="{ active: step === item.index }" @click="goStep(item.index)">
+      <button v-for="item in stepDefs" :key="item.index" :disabled="busy || saving || locked && !videoReentry" :aria-current="step === item.index ? 'step' : undefined" :class="{ active: step === item.index }" @click="goStep(item.index)">
         <span class="step-node">{{ item.index }}</span>
         <span><strong>{{ item.label }}</strong><small>{{ item.hint }}</small></span>
         <i v-if="item.index < 4" />
@@ -917,11 +1098,11 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="exporting" class="video-export-status" role="status"><span>{{ exportStatus }}</span><b>{{ exportProgress }}%</b><button class="secondary-button" @click="exportCanceled = true">停止导出</button></div>
-    <div class="video-body" :inert="locked">
+    <div class="video-body" :inert="editLocked">
       <section v-if="step === 1" class="video-panel video-story-step">
         <div class="video-panel-head">
           <div><p class="eyebrow">STEP 01 · STORY</p><h3>故事与旁白</h3><p>先确定情绪和节奏。AI 会写出一版可直接录制的旁白文案，每一句都能继续修改。</p></div>
-          <button class="secondary-button" :disabled="!canGenerateScript" @click="runGeneration('script')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ form.script ? "重新生成文案" : "AI 生成文案" }}</button>
+          <button class="secondary-button" :disabled="!canGenerateScript || locked" @click="runGeneration('script')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ form.script ? "重新生成文案" : "AI 生成文案" }}</button>
         </div>
         <div class="video-theme-card">
           <textarea v-model="form.theme" rows="3" maxlength="1500" aria-label="视频主题" placeholder="写下主题、角色或你脑海中的一个镜头……" />
@@ -934,8 +1115,8 @@ onBeforeUnmount(() => {
             <textarea v-model="form.script" rows="18" aria-label="视频旁白文案" placeholder="故事文案会出现在这里。换行会作为智能分镜的旁白断点。" />
           </div>
           <aside class="video-story-aside">
-            <label class="field compact"><span>故事类型</span><select v-model="form.genre"><option>成长故事</option><option>神话</option><option>成语故事</option><option>历史故事</option><option>科普故事</option></select></label>
-            <label class="field compact"><span>画面风格</span><select v-model="form.style"><option v-for="style in styles" :key="style.id" :value="style.name">{{ style.name }}</option><option v-if="!styles.length">柔光手绘</option></select></label>
+            <label class="field compact"><span>故事类型</span><input v-if="videoReentry" v-model="form.genre" aria-label="原视频故事类型" /><select v-else v-model="form.genre"><option v-if="!['成长故事','神话','成语故事','历史故事','科普故事'].includes(form.genre)">{{ form.genre }}</option><option>成长故事</option><option>神话</option><option>成语故事</option><option>历史故事</option><option>科普故事</option></select></label>
+            <label class="field compact"><span>画面风格</span><input v-if="videoReentry" v-model="form.style" aria-label="原视频画风" /><select v-else v-model="form.style"><option v-if="!styles.some(style => style.name === form.style)">{{ form.style }}</option><option v-for="style in styles" :key="style.id" :value="style.name">{{ style.name }}</option></select></label>
             <label class="field compact"><span>视频尺寸</span><select v-model="form.ratio"><option v-for="ratio in ratios" :key="ratio.value" :value="ratio.value">{{ ratio.label }} · {{ ratio.hint }}</option></select></label>
             <label class="field compact"><span>故事梗概</span><textarea v-model="form.summary" rows="4" placeholder="一句话说明这支视频" /></label>
             <label class="field compact"><span>想留下的余味</span><textarea v-model="form.moral" rows="3" placeholder="看完以后，希望观众记住什么？" /></label>
@@ -948,7 +1129,7 @@ onBeforeUnmount(() => {
       <section v-else-if="step === 2" class="video-panel video-shots-step">
         <div class="video-panel-head">
           <div><p class="eyebrow">STEP 02 · SHOTS</p><h3>镜头与画面</h3><p>调整顺序、旁白和时长。每个镜头的一张主画面会组成最终视频。</p></div>
-          <div class="video-head-buttons"><button class="secondary-button" @click="addShot"><AppIcon name="plus" :size="15" /> 添加镜头</button><button class="primary-button" :disabled="!canGenerateStoryboard" @click="runGeneration('storyboard')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ shots.length ? "重新智能分镜" : "智能生成分镜" }}</button></div>
+          <div class="video-head-buttons"><button class="secondary-button" @click="addShot"><AppIcon name="plus" :size="15" /> 添加镜头</button><button class="primary-button" :disabled="!canGenerateStoryboard || locked" @click="runGeneration('storyboard')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ shots.length ? "重新智能分镜" : "智能生成分镜" }}</button></div>
         </div>
         <div v-if="shots.length" class="video-shot-list">
           <article v-for="(shot, index) in shots" :key="shot.id" class="video-shot-card">
@@ -1057,6 +1238,13 @@ onBeforeUnmount(() => {
       <template #footer><button class="secondary-button" @click="generationRequest = null">返回编辑</button><button class="primary-button" :disabled="estimating || !generationEstimate?.canRun || locked" @click="confirmGeneration">确认生成</button></template>
     </AppModal>
   </div>
+  <div v-if="recoveryNotice" class="creation-error video-recovery-note" role="status"><span>{{ recoveryNotice }}</span><template v-if="videoReentry"><label v-if="contentAction.pending?.operation === 'create_video'" class="field"><span>原服务协议版本</span><input v-model="reentryAgreementVersion" aria-label="原服务协议版本" /></label><button class="secondary-button" :disabled="contentAction.checking || contentAction.submitting" @click="videoReentry = false">返回原请求核对</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryVideoOperation(true)">{{ contentAction.submitting ? '正在提交原请求…' : '使用原请求重试' }}</button></template></div>
+  <ContentRecovery :open="contentAction.needsCheck && !videoReentry && !saving && !creating" :busy="contentAction.checking" :retry-busy="contentAction.submitting" :error="contentAction.error" :can-retry="contentAction.canRetry && retryOnCurrentRoute" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" @inspect="inspectVideoOperation" @retry="retryVideoOperation()" @edit="beginVideoReentry" @abandon="abandonVideoOperation"><RouterLink v-if="contentAction.pending?.workId && !retryOnCurrentRoute" class="secondary-button" :to="`/create/video/${encodeURIComponent(contentAction.pending.workId)}`">返回原视频核对</RouterLink></ContentRecovery>
 </template>
 
 <style scoped src="./video/workspace.css"></style>
+<style scoped>
+.video-recovery-note { flex-wrap: wrap; margin: 16px 0; }
+.video-recovery-note > span { flex: 1 1 100%; overflow-wrap: anywhere; }
+.video-recovery-note .field { flex: 1 1 220px; min-width: 0; }
+</style>
