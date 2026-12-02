@@ -19,7 +19,7 @@ import (
 func institutionCommandRows(t *testing.T, connection *pgx.Conn) map[string]string {
 	t.Helper()
 	result := map[string]string{}
-	for _, table := range []string{"classes", "class_courses", "org_members", "org_member_classes", "class_members", "users", "sessions", "assignments", "submissions", "course_lesson_progress", "org_featured_works", "organizations", "org_operation_requests", "audit_logs", "user_notifications", "application_state", "application_state_commits"} {
+	for _, table := range []string{"courses", "lessons", "org_templates", "org_exhibitions", "classes", "class_courses", "org_members", "org_member_classes", "class_members", "users", "sessions", "point_accounts", "point_ledger", "assignments", "submissions", "course_lesson_progress", "org_featured_works", "organizations", "org_operation_requests", "audit_logs", "user_notifications", "application_state", "application_state_commits"} {
 		var body string
 		if err := connection.QueryRow(context.Background(), `SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]'::jsonb)::text FROM `+pgx.Identifier{table}.Sanitize()+` r`).Scan(&body); err != nil {
 			t.Fatal(err)

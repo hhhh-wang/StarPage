@@ -20,6 +20,8 @@ const organization = (extra = {}) => ({ id: 'org-test', name: '测试星页学�
 const member = (id = 1, extra = {}) => ({ userId: 'user-' + id, name: '测试成员 ' + id, role: 'student', balance: 40, lifetime: 10, ...extra });
 const quota = (extra = {}) => ({ organizationId: 'org-test', scope: 'organization', quotaPoints: 1000, usedPoints: 100, remaining: 900, storageQuotaMb: 4096, allocations: [member()], ...extra });
 const audit = (extra = {}) => ({ id: 'audit-test', organizationId: 'org-test', actorId: 'principal-test', actorName: '测试机构管理员', actorType: 'org_admin', action: 'org.settings.update', resourceType: 'organization', resourceId: 'org-test', summary: '更新机构设置', createdAt: '2026-01-01T01:00:00Z', ...extra });
+const quotaReceipt = (input, extra = {}) => ({ schemaVersion: 1, requestKey: input.requestKey, organizationId: 'org-test', actorId: 'principal-test', kind: 'quota.allocate', resourceId: input.userId, userId: input.userId, points: input.points, scope: 'organization', status: 'succeeded', createdAt: '2026-01-01T00:00:00Z', memberBalanceAfter: 50, usedPointsAfter: 110, remainingAfter: 890, ...extra });
+const quotaCommandResult = (input, value = quota({ usedPoints: 110, remaining: 890, allocations: [member(1, { balance: 50 })] }), extra = {}) => ({ quota: value, receipt: quotaReceipt(input, extra) });
 function sessionFixture(allowed = permissions) {
   return vue.reactive({ admin: { id: 'principal-test', organizationId: 'org-test', displayName: '测试机构管理员', role: 'org_admin', status: 'active' }, organization: organization(), generation: 0, signedIn: true, permissions: [...allowed],
     can(permission) { return this.permissions.includes(permission); },
@@ -37,11 +39,13 @@ function evaluate(source, modules, globals = {}) {
   });
   return exports;
 }
+const recoverySource = fs.readFileSync(path.join(__dirname, '../src/lib/org-command-recovery.ts'), 'utf8');
 function mount(name, api, session = sessionFixture(), storage = memoryStorage()) {
   const listeners = new Map(), notices = [], guards = [];
   const globals = { sessionStorage: storage, window: { addEventListener: (name, handler) => listeners.set(name, handler), removeEventListener: name => listeners.delete(name) } };
   const folder = name === 'QuotaView' ? 'quota' : 'settings';
-  const model = evaluate(fs.readFileSync(path.join(__dirname, '../src/views', folder, 'model.ts'), 'utf8'), {}, globals);
+  const commandRecovery = evaluate(recoverySource, {}, globals);
+  const model = evaluate(fs.readFileSync(path.join(__dirname, '../src/views', folder, 'model.ts'), 'utf8'), { '../../lib/org-command-recovery': commandRecovery }, globals);
   const filename = path.join(__dirname, '../src/views', name + '.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
   const component = evaluate(compileScript(descriptor, { id: name }).content, {
@@ -50,11 +54,12 @@ function mount(name, api, session = sessionFixture(), storage = memoryStorage())
     '../lib/api': { api }, '../stores/session': { useOrgSession: () => session },
     '../stores/toast': { useOrgToast: () => ({ success: text => notices.push(text), error: text => notices.push(text) }) },
     ['./' + folder + '/model']: model,
+    '../lib/org-command-recovery': commandRecovery,
   }, globals).default;
   let state;
   const app = renderer.createApp({ ...component, setup(props, context) { state = component.setup(props, context); return () => null; } });
   app.mount({});
-  return { state, session, storage, notices, guards, listeners, model, unmount: () => app.unmount() };
+  return { state, session, storage, notices, guards, listeners, model, commandRecovery, unmount: () => app.unmount() };
 }
 
 test('配额读取：独立失败重试保留上次结果，乱序响应不覆盖新结果，错误范围拒绝回填', async t => {
@@ -85,27 +90,55 @@ test('积分分配：整数字段、余额和长度校验，提交快照、重�
   app.state.allocatePoints.value = 10; app.state.allocateReason.value = '中'.repeat(201); await app.state.allocate(); assert.equal(writes, 0);
   app.state.allocateReason.value = '  课堂创作配额  '; const saving = app.state.allocate(); await settle(); await app.state.allocate(); app.state.closeAllocate();
   assert.equal(writes, 1); assert.equal(app.state.allocateOpen.value, true); assert.equal(body.reason, '课堂创作配额'); assert.match(body.requestKey, /^[\da-f-]{36}$/);
-  app.state.allocatePoints.value = 77; pending.resolve(quota({ usedPoints: 110, remaining: 890, allocations: [member(1, { balance: 50 })] })); await saving;
+  app.state.allocatePoints.value = 77; pending.resolve(quotaCommandResult(body)); await saving;
   assert.equal(app.state.allocateOpen.value, false); assert.equal(app.state.data.value.remaining, 890); assert.match(app.notices[0], /10/);
 });
 
-test('积分分配：未知结果只查询，同额余额/404/其他操作者不能解锁，返回成功操作后刷新', async t => {
-  let writes = 0, body, operation;
+test('积分分配：未知结果只查询原分配回执，同额余额/404/错误操作者不能解锁', async t => {
+  let writes = 0, body, receipt = null;
   const app = mount('QuotaView', { get: async url => {
-    if (url.includes('/operations/')) { if (!operation) throw new ApiError('尚未找到', 404); return clone(operation); }
+    if (url.includes('/quota/commands/')) { if (!receipt) throw new ApiError('尚未找到', 404); return clone(receipt); }
     return quota({ remaining: 890, usedPoints: 110, allocations: [member(1, { balance: 50 })] });
   }, post: async (url, input) => { writes++; body = clone(input); throw new ApiError('提交结果未确认', 503, 1504); } }); t.after(app.unmount); await settle();
   app.state.openAllocate(app.state.data.value.allocations[0]); app.state.allocatePoints.value = 10; app.state.allocateReason.value = '课堂创作配额'; await app.state.allocate();
   assert.ok(app.state.pendingAllocation.value); await app.state.checkAllocation(); await app.state.allocate(); assert.equal(writes, 1); assert.ok(app.state.pendingAllocation.value);
-  operation = { requestKey: body.requestKey, organizationId: 'org-test', actorId: 'other-actor', kind: 'quota.allocate', resourceId: 'user-1', userId: 'user-1', points: 10, status: 'succeeded', createdAt: '2026-01-01T00:00:00Z' };
+  receipt = quotaReceipt(body, { actorId: 'other-actor' });
   await app.state.checkAllocation(); assert.ok(app.state.pendingAllocation.value);
-  operation.actorId = 'principal-test'; await app.state.checkAllocation(); assert.equal(app.state.pendingAllocation.value, null); assert.equal(writes, 1); assert.equal(app.state.data.value.remaining, 890);
+  receipt.actorId = 'principal-test'; await app.state.checkAllocation(); assert.equal(app.state.pendingAllocation.value, null); assert.equal(writes, 1); assert.equal(app.state.data.value.remaining, 890);
+  assert.equal(receipt.memberBalanceAfter, 50);
+});
+
+test('积分人工结束：明确 404 后才开放，取消保留，确认只清本地恢复元数据', async t => {
+  const storage = memoryStorage(); let writes = 0, commandReads = 0;
+  const app = mount('QuotaView', {
+    get: async url => {
+      if (url.includes('/quota/commands/')) { commandReads++; throw new ApiError('原回执不存在', 404); }
+      return quota();
+    },
+    post: async () => { writes++; throw new ApiError('分配结果未确认', 503, 1504); },
+  }, sessionFixture(), storage); t.after(app.unmount); await settle();
+  app.state.openAllocate(app.state.data.value.allocations[0]); app.state.allocatePoints.value = 10; app.state.allocateReason.value = '等待明确 404 的分配'; await app.state.allocate();
+  assert.ok(app.state.pendingAllocation.value); assert.equal(app.state.manualEndAvailable.value, false);
+  app.state.openManualEnd(); assert.equal(app.state.manualEndOpen.value, false);
+  await app.state.checkAllocation();
+  const pendingKey = app.model.allocationStorageKey('org-test', 'principal-test');
+  assert.equal(commandReads, 1); assert.equal(app.state.manualEndAvailable.value, true); assert.ok(storage.getItem(pendingKey));
+  app.state.openManualEnd(); assert.equal(app.state.manualEndOpen.value, true); app.state.cancelManualEnd();
+  assert.ok(app.state.pendingAllocation.value); assert.equal(app.state.mutationLocked.value, true); assert.ok(storage.getItem(pendingKey));
+  const readsBeforeConfirm = commandReads;
+  app.state.openManualEnd(); app.state.confirmManualEnd();
+  assert.equal(app.state.pendingAllocation.value, null); assert.equal(app.state.mutationLocked.value, false); assert.equal(storage.getItem(pendingKey), null);
+  assert.equal(app.state.allocateReason.value, '等待明确 404 的分配'); assert.equal(writes, 1); assert.equal(commandReads, readsBeforeConfirm);
 });
 
 test('积分分配：未知标识跨重载保留且按机构/操作者隔离，已确认拒绝保留输入可重试', async t => {
   const storage = memoryStorage(); let writes = 0;
-  const api = { get: async url => { if (url.includes('/operations/')) throw new ApiError('尚未找到', 404); return quota(); }, post: async () => { writes++; throw new Error('连接中断'); } };
-  const first = mount('QuotaView', api, sessionFixture(), storage); await settle(); first.state.openAllocate(first.state.data.value.allocations[0]); first.state.allocateReason.value = '课堂创作'; await first.state.allocate(); first.unmount();
+  const api = { get: async url => { if (url.includes('/quota/commands/')) throw new ApiError('尚未找到', 404); return quota(); }, post: async () => { writes++; throw new Error('连接中断'); } };
+  const first = mount('QuotaView', api, sessionFixture(), storage); await settle(); first.state.openAllocate(first.state.data.value.allocations[0]); first.state.allocateReason.value = '课堂创作'; await first.state.allocate();
+  await first.state.checkAllocation(); assert.equal(first.state.manualEndAvailable.value, true);
+  first.session.admin.id = 'other-actor'; first.session.generation++; await settle();
+  assert.equal(first.state.pendingAllocation.value, null); assert.equal(first.state.manualEndAvailable.value, false); assert.equal(first.state.manualEndOpen.value, false);
+  assert.ok(storage.getItem(first.model.allocationStorageKey('org-test', 'principal-test'))); first.unmount();
   const second = mount('QuotaView', api, sessionFixture(), storage); t.after(second.unmount); await settle(); assert.ok(second.state.pendingAllocation.value); second.state.openAllocate(member()); await second.state.allocate(); assert.equal(writes, 1);
   const otherSession = sessionFixture(); otherSession.admin.id = 'other-actor'; const other = mount('QuotaView', api, otherSession, storage); t.after(other.unmount); await settle(); assert.equal(other.state.pendingAllocation.value, null);
   const rejected = mount('QuotaView', { get: async () => quota(), post: async () => { throw new ApiError('配额不足', 409); } }); t.after(rejected.unmount); await settle(); rejected.state.openAllocate(member()); rejected.state.allocateReason.value = '课堂创作'; await rejected.state.allocate(); assert.equal(rejected.state.pendingAllocation.value, null); assert.equal(rejected.state.allocateReason.value, '课堂创作'); assert.match(rejected.state.allocateError.value, /配额不足/);

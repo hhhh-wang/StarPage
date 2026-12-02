@@ -4,11 +4,13 @@ import { onBeforeRouteLeave } from "vue-router";
 import { ApiError, formatApiError } from "@starpage/api-client";
 import OrgIcon from "../components/OrgIcon.vue";
 import OrgModal from "../components/OrgModal.vue";
+import OrgUnknownCommandExitModal from "../components/OrgUnknownCommandExitModal.vue";
 import { api } from "../lib/api";
 import { useOrgSession } from "../stores/session";
 import { useOrgToast } from "../stores/toast";
 import type { QuotaData } from "../types";
-import { allocationInput, operationMatches, readPendingAllocation, readQuota, removePendingAllocation, storePendingAllocation } from "./quota/model";
+import { orgCommandEndpoint, readQuotaCommandReceipt } from "../lib/org-command-recovery";
+import { allocationInput, readPendingAllocation, readQuota, readQuotaCommandResponse, removePendingAllocation, storePendingAllocation } from "./quota/model";
 import type { PendingAllocation } from "./quota/model";
 import "./quota/quota.css";
 
@@ -18,6 +20,7 @@ const query = ref(""), role = ref("all"), page = ref(1);
 const allocateOpen = ref(false), allocateTarget = ref<QuotaData["allocations"][number] | null>(null);
 const allocatePoints = ref<number | string>(100), allocateReason = ref(""), allocateError = ref("");
 const allocating = ref(false), checking = ref(false), pendingAllocation = ref<PendingAllocation | null>(null), checkError = ref(""), storageError = ref("");
+const receiptLookupNotFound = ref(false), manualEndOpen = ref(false), manualEndError = ref("");
 const discardOpen = ref(false), discardKind = ref<"close" | "route">("close");
 let readVersion = 0, writeVersion = 0, checkVersion = 0, disposed = false, initialPoints = 100;
 let resolveLeave: ((allow: boolean) => void) | null = null;
@@ -26,6 +29,7 @@ const canRead = computed(() => session.can("quota.read"));
 const canWrite = computed(() => canRead.value && session.can("quota.write"));
 const isTeacherScope = computed(() => session.admin?.role === "teacher");
 const mutationLocked = computed(() => allocating.value || checking.value || !!pendingAllocation.value || !!storageError.value);
+const manualEndAvailable = computed(() => !!pendingAllocation.value && receiptLookupNotFound.value && !allocating.value && !checking.value && canWrite.value);
 const available = computed(() => Math.max(0, data.value?.remaining ?? 0));
 const usedPercent = computed(() => data.value?.quotaPoints ? Math.min(100, Math.max(0, Math.round(data.value.usedPoints / data.value.quotaPoints * 100))) : 0);
 const totalAllocated = computed(() => (data.value?.allocations ?? []).reduce((sum, item) => sum + item.balance, 0));
@@ -40,10 +44,16 @@ function identity() { return `${session.organization?.id || ""}:${session.admin?
 function current(account: string) { return !disposed && account === identity() && canRead.value; }
 function restorePending() {
   if (!canRead.value || !session.organization?.id || !session.admin?.id) return;
-  try { pendingAllocation.value = readPendingAllocation(session.organization.id, session.admin.id); }
+  try {
+    pendingAllocation.value = readPendingAllocation(session.organization.id, session.admin.id);
+    receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = "";
+  }
   catch (error) { storageError.value = formatApiError(error); }
 }
-function clearPending(pending: PendingAllocation) { removePendingAllocation(pending); pendingAllocation.value = null; }
+function clearPending(pending: PendingAllocation) {
+  removePendingAllocation(pending);
+  pendingAllocation.value = null; receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = "";
+}
 
 async function loadQuota() {
   if (!canRead.value || disposed || allocating.value) return;
@@ -64,6 +74,7 @@ function openAllocate(item: QuotaData["allocations"][number]) {
   if (!target || isTeacherScope.value && target.role !== "student") return;
   allocateTarget.value = { ...target }; initialPoints = Math.min(100, available.value);
   allocatePoints.value = initialPoints; allocateReason.value = ""; allocateError.value = ""; allocateOpen.value = true;
+  receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = "";
 }
 function closeAllocate() {
   if (allocating.value || checking.value) return;
@@ -91,13 +102,13 @@ async function allocate() {
   catch { allocateError.value = "无法保存本次分配进度，请刷新页面后再试。"; return; }
   const account = identity(), version = ++writeVersion, targetName = target.name;
   ++readVersion; loading.value = false; allocating.value = true; pendingAllocation.value = pending;
-  allocateError.value = ""; checkError.value = ""; message.value = "";
+  allocateError.value = ""; checkError.value = ""; message.value = ""; receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = "";
   try {
     const response = await api.post<unknown>("/api/org/v1/quota/allocate", input);
     if (!current(account) || !canWrite.value || version !== writeVersion) return;
-    const snapshot = readQuota(response, pending.organizationId, isTeacherScope.value);
-    clearPending(pending); data.value = snapshot; allocateOpen.value = false; allocateReason.value = "";
-    message.value = `已向 ${targetName} 分配 ${input.points.toLocaleString()} 积分。`;
+    const command = readQuotaCommandResponse(response, pending, isTeacherScope.value);
+    clearPending(pending); data.value = command.quota; allocateOpen.value = false; allocateReason.value = "";
+    message.value = `已向 ${targetName} 分配 ${input.points.toLocaleString()} 积分，成员余额 ${command.receipt.memberBalanceAfter!.toLocaleString()}。`;
     toast.success(message.value);
   } catch (failure) {
     if (!current(account) || version !== writeVersion) return;
@@ -115,20 +126,49 @@ async function checkAllocation() {
   const pending = pendingAllocation.value;
   if (!pending || !canWrite.value || allocating.value || checking.value) return;
   const account = identity(), version = ++checkVersion, targetName = pendingName.value;
-  checking.value = true; checkError.value = "";
+  checking.value = true; checkError.value = ""; receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = "";
   try {
-    const response = await api.get<unknown>(`/api/org/v1/operations/${encodeURIComponent(pending.requestKey)}`);
+    const response = await api.get<unknown>(orgCommandEndpoint("quota", pending.requestKey));
     if (!current(account) || !canWrite.value || version !== checkVersion || pendingAllocation.value?.requestKey !== pending.requestKey) return;
-    if (!operationMatches(response, pending)) throw new Error("返回的操作记录与原分配不一致，暂时不能确认结果。");
+    const receipt = readQuotaCommandReceipt(response, pending.organizationId, pending.requestKey, pending.userId);
+    if (receipt.actorId !== pending.actorId || receipt.points !== pending.points) throw new Error("返回的原分配回执与本次请求不一致，暂时不能确认结果。");
     clearPending(pending); allocateOpen.value = false; allocateReason.value = ""; allocateError.value = "";
-    message.value = `已确认向 ${targetName} 分配 ${pending.points.toLocaleString()} 积分成功。`;
+    message.value = receipt.legacy
+      ? `已找到向 ${targetName} 分配 ${pending.points.toLocaleString()} 积分的旧回执；旧记录不含当时余额，不按当前余额推断历史。`
+      : `已确认向 ${targetName} 分配 ${pending.points.toLocaleString()} 积分成功，成员余额 ${receipt.memberBalanceAfter!.toLocaleString()}。`;
     toast.success(message.value);
     await loadQuota();
   } catch (failure) {
-    if (current(account) && version === checkVersion) checkError.value = failure instanceof ApiError && failure.status === 404
-      ? "尚未找到原操作记录，结果仍待确认。请稍后再次查询；余额变化不能证明本次操作是否完成。"
-      : formatApiError(failure);
+    if (current(account) && version === checkVersion) {
+      receiptLookupNotFound.value = failure instanceof ApiError && failure.status === 404 && !failure.commitUnconfirmed;
+      checkError.value = receiptLookupNotFound.value
+        ? "原积分分配回执当前返回 404。404 不能证明分配未执行，请先核对余额与积分流水，再决定继续查询或人工结束本地未知状态。"
+        : formatApiError(failure);
+    }
   } finally { if (version === checkVersion && current(account)) checking.value = false; }
+}
+function openManualEnd() {
+  if (!manualEndAvailable.value) return;
+  manualEndError.value = "";
+  manualEndOpen.value = true;
+}
+function cancelManualEnd() {
+  if (checking.value || allocating.value) return;
+  manualEndOpen.value = false;
+  manualEndError.value = "";
+}
+function confirmManualEnd() {
+  const pending = pendingAllocation.value;
+  if (!pending || !manualEndAvailable.value) return;
+  manualEndError.value = "";
+  try { removePendingAllocation(pending); }
+  catch {
+    manualEndError.value = "无法清除本地分配恢复元数据，写锁尚未解除；请检查浏览器存储后重试。";
+    return;
+  }
+  pendingAllocation.value = null; receiptLookupNotFound.value = false; manualEndOpen.value = false; checkError.value = "";
+  message.value = "已结束本地未知积分分配状态；服务端回执、余额和积分流水未改动。";
+  toast.success(message.value);
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {
@@ -145,7 +185,7 @@ watch(identity, () => {
   ++readVersion; ++writeVersion; ++checkVersion;
   data.value = null; loading.value = false; allocating.value = false; checking.value = false;
   quotaError.value = ""; allocateError.value = ""; checkError.value = ""; storageError.value = ""; message.value = "";
-  pendingAllocation.value = null; allocateOpen.value = false; allocateTarget.value = null; allocateReason.value = "";
+  pendingAllocation.value = null; receiptLookupNotFound.value = false; manualEndOpen.value = false; manualEndError.value = ""; allocateOpen.value = false; allocateTarget.value = null; allocateReason.value = "";
   query.value = ""; role.value = "all"; page.value = 1; cancelDiscard(); restorePending(); void loadQuota();
 }, { flush: "sync" });
 onMounted(() => { restorePending(); void loadQuota(); window.addEventListener("beforeunload", beforeUnload); });
@@ -160,7 +200,7 @@ onBeforeUnmount(() => { disposed = true; ++readVersion; ++writeVersion; ++checkV
       <div v-if="quotaError" class="org-quota-feedback error" role="alert"><div><strong>配额读取失败</strong><p>{{ quotaError }}</p><p v-if="data">下方保留上次读取的结果。重新读取成功后可继续分配。</p></div><button class="org-secondary" :disabled="loading || allocating || checking" @click="loadQuota">重新读取配额</button></div>
       <div v-if="message" class="org-quota-feedback success" role="status">{{ message }}</div>
       <div v-if="storageError" class="org-quota-feedback error" role="alert">{{ storageError }}</div>
-      <section v-if="pendingAllocation && !allocating" class="org-quota-pending" aria-label="待确认的积分分配"><div><span class="org-status pending">结果待确认</span><h3>{{ pendingName }} · {{ pendingAllocation.points.toLocaleString() }} 积分</h3><p>本次分配已发出。请查询原操作结果，确认前无法再次分配。</p><p v-if="!canWrite">当前账号没有分配权限，请由同一操作者恢复权限后继续核对。</p><p v-if="checkError" role="alert">{{ checkError }}</p></div><button class="org-secondary" :disabled="checking || !canWrite" @click="checkAllocation">{{ checking ? '查询中…' : '查询原分配结果' }}</button></section>
+      <section v-if="pendingAllocation && !allocating" class="org-quota-pending" aria-label="待确认的积分分配"><div><span class="org-status pending">结果待确认</span><h3>{{ pendingName }} · {{ pendingAllocation.points.toLocaleString() }} 积分</h3><p>本次分配已发出。请查询原操作结果，确认前无法再次分配。</p><p v-if="!canWrite">当前账号没有分配权限，请由同一操作者恢复权限后继续核对。</p><p v-if="checkError" role="alert">{{ checkError }}</p></div><button class="org-secondary" :disabled="checking || !canWrite" @click="checkAllocation">{{ checking ? '查询中…' : '查询原分配结果' }}</button><button v-if="manualEndAvailable" class="org-text-btn danger" @click="openManualEnd">人工结束未知状态</button></section>
       <div v-if="loading && !data" class="org-panel org-quota-empty" role="status" aria-live="polite"><div class="skeleton org-skeleton-block" /><p>正在读取当前机构的积分与成员余额…</p></div>
       <template v-if="data">
         <section class="org-quota-summary"><div class="org-quota-main"><p class="org-eyebrow">{{ isTeacherScope ? 'TEACHER CLASSROOM POINTS' : 'ANNUAL POINT POOL' }}</p><div class="org-quota-big"><strong>{{ available.toLocaleString() }}</strong><span>可分配积分</span></div><div v-if="!isTeacherScope" class="org-quota-line" role="progressbar" aria-label="机构年度积分已用比例" :aria-valuenow="usedPercent" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: `${usedPercent}%` }" /></div><div class="org-quota-legend wide"><span>{{ isTeacherScope ? '来自你的个人积分账户' : `年度已用 ${data.usedPoints.toLocaleString()} 积分` }}</span><span v-if="!isTeacherScope">年度总额 {{ data.quotaPoints.toLocaleString() }} 积分</span></div><p v-if="available === 0" class="org-quota-zero">{{ isTeacherScope ? '个人账户暂无可分配积分。' : data.quotaPoints === 0 ? '机构尚未配置年度积分额度。' : '本期可分配积分已用完。' }}</p></div><div class="org-quota-split"><div><span>{{ isTeacherScope ? '负责班级学生余额' : '成员账户余额合计' }}</span><strong>{{ totalAllocated.toLocaleString() }}</strong><small>账户余额以成员实际账户为准</small></div><div><span>积分来源</span><strong>{{ isTeacherScope ? '个人课堂积分' : '机构年度积分池' }}</strong><small>{{ isTeacherScope ? '仅向负责班级的学生发放' : '仅向本机构有效成员分配' }}</small></div></div><div class="org-quota-note"><OrgIcon name="shield" :size="20" /><div><strong>{{ isTeacherScope ? '课堂积分范围' : '分配记录' }}</strong><p>{{ isTeacherScope ? '发放从你的个人余额扣除，双方积分账本和机构审计保留记录。' : '分配从机构年度积分池扣除，成员积分账本和机构审计保留记录。' }}</p></div></div></section>
@@ -175,8 +215,9 @@ onBeforeUnmount(() => { disposed = true; ++readVersion; ++writeVersion; ++checkV
 
     <OrgModal :open="allocateOpen" :title="isTeacherScope ? '发放课堂积分' : '分配机构积分'" subtitle="ALLOCATE POINTS" width="580px" :busy="allocating || checking" @close="closeAllocate">
       <div class="org-quota-dialog"><div v-if="allocateTarget" class="org-allocate-target"><span class="org-avatar" aria-hidden="true">{{ allocateTarget.name.slice(0, 1) }}</span><div><strong>{{ allocateTarget.name }}</strong><small>当前余额 {{ allocateTarget.balance.toLocaleString() }} 积分</small></div></div><form id="org-allocate-form" novalidate @submit.prevent="allocate"><fieldset :disabled="mutationLocked || !canWrite"><label class="org-field"><span>分配积分</span><input v-model.number="allocatePoints" type="number" min="1" :max="Math.min(available, 1000000000)" step="1" inputmode="numeric" :aria-invalid="!!allocateError" /></label><label class="org-field"><span>分配原因</span><textarea v-model="allocateReason" rows="3" maxlength="200" placeholder="例如：本周课堂创作配额" :aria-invalid="!!allocateError" /></label></fieldset></form><p class="org-quota-debit">{{ isTeacherScope ? '从你的个人积分账户扣除' : '从机构年度积分池扣除' }}。当前可分配 <strong>{{ available.toLocaleString() }}</strong> 积分，成功后记入成员账户与机构审计。</p><div v-if="allocateError" class="org-quota-feedback error" role="alert">{{ allocateError }}</div><p v-if="pendingAllocation && !allocating" class="org-quota-muted">{{ checkError || '请查询原分配结果后继续。' }}</p></div>
-      <template #footer><button class="org-secondary" :disabled="allocating || checking" @click="closeAllocate">{{ pendingAllocation ? '收起' : '取消' }}</button><button v-if="pendingAllocation && !allocating" class="org-primary" :disabled="checking || !canWrite" @click="checkAllocation">{{ checking ? '查询中…' : '查询原分配结果' }}</button><button v-else class="org-primary" type="submit" form="org-allocate-form" :disabled="allocating || mutationLocked || !canWrite">{{ allocating ? '分配中…' : '确认分配' }}</button></template>
+      <template #footer><button class="org-secondary" :disabled="allocating || checking" @click="closeAllocate">{{ pendingAllocation ? '收起' : '取消' }}</button><button v-if="pendingAllocation && !allocating" class="org-primary" :disabled="checking || !canWrite" @click="checkAllocation">{{ checking ? '查询中…' : '查询原分配结果' }}</button><button v-if="manualEndAvailable" class="org-text-btn danger" @click="openManualEnd">人工结束未知状态</button><button v-else-if="!pendingAllocation" class="org-primary" type="submit" form="org-allocate-form" :disabled="allocating || mutationLocked || !canWrite">{{ allocating ? '分配中…' : '确认分配' }}</button></template>
     </OrgModal>
     <OrgModal :open="discardOpen" :title="discardKind === 'route' ? '离开积分页面？' : '放弃本次编辑？'" width="480px" @close="cancelDiscard"><div class="org-quota-dialog"><p>{{ pendingAllocation ? '原分配仍在等待核对。离开后会保留进度，回到本页可继续查询原操作。' : '积分分配尚未提交，离开会丢失本次输入。' }}</p></div><template #footer><button class="org-secondary" @click="cancelDiscard">继续核对</button><button class="org-primary" @click="confirmDiscard">{{ discardKind === 'route' ? '确认离开' : '放弃编辑' }}</button></template></OrgModal>
+    <OrgUnknownCommandExitModal :open="manualEndOpen && !!pendingAllocation" :busy="allocating || checking" :error="manualEndError" @close="cancelManualEnd" @confirm="confirmManualEnd" />
   </div>
 </template>

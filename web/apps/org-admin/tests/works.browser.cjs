@@ -75,9 +75,9 @@ test('作品构建：四分区独立恢复、搜索分页、四档布局、微�
 });
 
 test('作品构建：推荐忙碌确认、未保存保护、未知创建核对、展映冲突与删除', { timeout: 60000 }, async t => {
-  const scenario = { featureSlow: false, createUnknown: false, operationFound: false, patchConflict: false, deleteUnknown: false };
+  const scenario = { featureSlow: false, createUnknown: false, updateUnknown: false, patchConflict: false, deleteUnknown: false, operationReads: 0 };
   const data = { works: Array.from({ length: 25 }, (_, i) => work(i + 1)), featured: [feature(1)], exhibitions: [exhibition(1)], assets: [] };
-  const featureSending = deferred(); let featurePosts = 0, exhibitionPosts = 0, deletes = 0, createdInput, patchInput;
+  const commands = new Map(), visibleCommands = new Set(), featureSending = deferred(); let featurePosts = 0, exhibitionPosts = 0, exhibitionPatches = 0, deletes = 0, createdInput, patchInput, deleteInput;
   const app = await prepare(t, async (request, url) => {
     if (url.pathname === '/api/org/v1/works') return { data: data.works };
     if (url.pathname === '/api/org/v1/works/featured') return { data: data.featured };
@@ -92,15 +92,30 @@ test('作品构建：推荐忙碌确认、未保存保护、未知创建核对�
     if (url.pathname === '/api/org/v1/exhibitions' && request.method() === 'POST') {
       exhibitionPosts++; createdInput = request.postDataJSON(); assert.match(createdInput.requestKey, /^[\da-f-]{36}$/);
       const created = exhibition(2, { ...createdInput, coverUrl: createdInput.coverUrl || cover, updatedAt: '2026-01-08T09:12:13.234567891Z' }); data.exhibitions = [...data.exhibitions, created];
+      commands.set(createdInput.requestKey, { kind: 'exhibition.create', requestKey: createdInput.requestKey, organizationId: 'org-test', exhibitionId: created.id, exhibition: created, deleted: false, createdAt: '2026-01-08T09:00:00Z', updatedAt: created.updatedAt, legacy: true });
       return scenario.createUnknown ? { status: 503, code: 1504, message: '创建响应暂未确认' } : { data: created };
     }
-    if (url.pathname.startsWith('/api/org/v1/operations/')) return scenario.operationFound ? { data: { requestKey: createdInput.requestKey, organizationId: 'org-test', actorId: 'principal-test', kind: 'exhibition.create', resourceId: 'exhibition-2', status: 'succeeded', createdAt: '2026-01-08T09:00:00Z' } } : { status: 404, code: 1404, message: '本次操作记录尚未可读' };
     if (url.pathname === '/api/org/v1/exhibitions/exhibition-1' && request.method() === 'PATCH') {
       patchInput = request.postDataJSON(); if (scenario.patchConflict) { scenario.patchConflict = false; data.exhibitions = data.exhibitions.map(item => item.id === 'exhibition-1' ? { ...item, title: '最新展映标题', description: '其他管理员的最新简介', updatedAt: '2026-01-10T09:00:00.234567891Z' } : item); return { status: 409, message: '展映已被修改，请核对' }; }
       assert.equal(patchInput.expectedUpdatedAt, data.exhibitions.find(item => item.id === 'exhibition-1').updatedAt);
-      const updated = exhibition(1, { ...patchInput, updatedAt: '2026-01-11T09:00:00.234567891Z' }); data.exhibitions = data.exhibitions.map(item => item.id === updated.id ? updated : item); return { data: updated };
+      exhibitionPatches++;
+      const updated = exhibition(1, { ...patchInput, updatedAt: '2026-01-11T09:00:00.234567891Z' }); data.exhibitions = data.exhibitions.map(item => item.id === updated.id ? updated : item);
+      commands.set(patchInput.requestKey, { kind: 'exhibition.update', requestKey: patchInput.requestKey, organizationId: 'org-test', exhibitionId: updated.id, exhibition: updated, deleted: false, createdAt: '2026-01-07T00:00:00Z', updatedAt: updated.updatedAt });
+      return scenario.updateUnknown ? { status: 503, code: 1504, message: '更新响应暂未确认' } : { data: updated };
     }
-    if (url.pathname === '/api/org/v1/exhibitions/exhibition-2' && request.method() === 'DELETE') { deletes++; data.exhibitions = data.exhibitions.filter(item => item.id !== 'exhibition-2'); return scenario.deleteUnknown ? { status: 503, code: 1504, message: '删除响应暂未确认' } : { data: { deleted: true } }; }
+    if (url.pathname === '/api/org/v1/exhibitions/exhibition-2' && request.method() === 'DELETE') {
+      deletes++; deleteInput = request.postDataJSON(); data.exhibitions = data.exhibitions.filter(item => item.id !== 'exhibition-2');
+      commands.set(deleteInput.requestKey, { kind: 'exhibition.delete', requestKey: deleteInput.requestKey, organizationId: 'org-test', exhibitionId: 'exhibition-2', deleted: true, createdAt: '2026-01-12T09:00:00Z', updatedAt: '2026-01-12T09:00:00Z' });
+      return scenario.deleteUnknown ? { status: 503, code: 1504, message: '删除响应暂未确认' } : { data: { deleted: true } };
+    }
+    if (url.pathname.startsWith('/api/org/v1/exhibition-commands/')) {
+      const key = decodeURIComponent(url.pathname.slice('/api/org/v1/exhibition-commands/'.length));
+      return visibleCommands.has(key) ? { data: commands.get(key) } : { status: 404, code: 1404, message: '本次操作记录尚未可读' };
+    }
+    if (url.pathname.startsWith('/api/org/v1/operations/')) {
+      scenario.operationReads++;
+      return { status: 500, message: '展映恢复不得读取通用操作记录' };
+    }
     return { status: 404 };
   }, scenario);
   const { page } = app; await page.goto('http://starpage.test/works'); await page.locator('.works-card').first().waitFor();
@@ -120,13 +135,31 @@ test('作品构建：推荐忙碌确认、未保存保护、未知创建核对�
   assert.equal(await create.getByRole('list', { name: '已选参展作品', exact: true }).locator('li').count(), 2); await create.getByRole('searchbox', { name: '搜索参展作品', exact: true }).fill('校园观察 25'); await create.locator('.works-picker-list').getByText('校园观察 25', { exact: true }).waitFor(); assert.equal(await create.getByRole('list', { name: '已选参展作品', exact: true }).locator('li').count(), 2);
   await app.widths('/works exhibition form', create); await assertUIFonts(page, 'dialog[open]'); await app.capture('org-works-exhibition-form-mobile'); await page.setViewportSize({ width: 1440, height: 900 });
   await create.getByRole('button', { name: '保存展映', exact: true }).click(); await create.getByRole('button', { name: '查询展映保存结果', exact: true }).waitFor(); assert.equal(exhibitionPosts, 1); assert.equal(await create.getByLabel(/^展映标题/).isDisabled(), true); assert.equal(await create.getByRole('button', { name: '保存展映', exact: true }).count(), 0);
+  await create.getByText(/当前查询返回 404/).waitFor(); await create.getByRole('button', { name: '人工结束未知状态', exact: true }).click();
+  const manualExit = page.getByRole('dialog', { name: '人工结束未知状态？', exact: true }); await manualExit.waitFor(); await manualExit.getByText('404 不能证明操作没有写入。', { exact: true }).waitFor();
+  await app.widths('/works unknown exit', manualExit); await page.setViewportSize({ width: 1440, height: 900 });
+  await manualExit.getByRole('button', { name: '继续核对', exact: true }).click(); await manualExit.waitFor({ state: 'hidden' });
   await create.getByRole('button', { name: '查询展映保存结果', exact: true }).click(); await create.getByRole('button', { name: '查询展映保存结果', exact: true }).waitFor(); assert.equal(exhibitionPosts, 1); assert.equal(await create.getByLabel(/^展映标题/).inputValue(), '新的校园联展');
-  scenario.operationFound = true; await create.getByRole('button', { name: '查询展映保存结果', exact: true }).click(); await create.waitFor({ state: 'hidden' }); assert.equal(exhibitionPosts, 1);
+  visibleCommands.add(createdInput.requestKey); await create.getByRole('button', { name: '查询展映保存结果', exact: true }).click(); await create.waitFor({ state: 'hidden' });
+  await page.locator('.works-success').getByText('已读取旧展映创建回执的当前权威记录，未重复提交。', { exact: true }).waitFor();
+  assert.equal(exhibitionPosts, 1); assert.equal(scenario.operationReads, 0, '展映恢复必须使用强类型命令回执入口');
   await page.getByRole('tab', { name: /^跨班展映/ }).click(); const originalRow = page.locator('.works-exhibition-card').filter({ has: page.getByRole('heading', { name: '校园成长联展 1', exact: true }) }); await originalRow.getByRole('button', { name: '编辑', exact: true }).click();
   const edit = page.getByRole('dialog', { name: '编辑校内展映', exact: true }); await edit.waitFor(); await edit.getByLabel(/^展映标题/).fill('未保存的本地展映标题');
   scenario.patchConflict = true; await edit.getByRole('button', { name: '保存展映', exact: true }).click(); await edit.getByRole('heading', { name: '展映版本已变化', exact: true }).waitFor(); assert.equal(await edit.getByLabel(/^展映标题/).inputValue(), '未保存的本地展映标题'); assert.equal(patchInput.expectedUpdatedAt, '2026-01-07T09:12:13.123456789Z'); assert.equal(patchInput.startAt, '2026-01-07T08:12:33.123456789Z');
-  await edit.getByRole('button', { name: '重新载入最新版本', exact: true }).click(); await discard.waitFor(); await discard.getByRole('button', { name: '使用最新记录', exact: true }).click(); assert.equal(await edit.getByLabel(/^展映标题/).inputValue(), '最新展映标题'); await edit.getByLabel(/^展映简介/).fill('核对后新的展映简介'); await edit.getByRole('button', { name: '保存展映', exact: true }).click(); await edit.waitFor({ state: 'hidden' }); assert.equal(patchInput.expectedUpdatedAt, '2026-01-10T09:00:00.234567891Z');
-  scenario.deleteUnknown = true; const createdRow = page.locator('.works-exhibition-card').filter({ has: page.getByRole('heading', { name: '新的校园联展', exact: true }) }); await createdRow.getByRole('button', { name: '删除', exact: true }).click(); const deleteDialog = page.getByRole('dialog', { name: '删除校内展映？', exact: true }); await deleteDialog.waitFor(); await deleteDialog.getByRole('button', { name: '确认删除展映', exact: true }).click(); await deleteDialog.waitFor({ state: 'hidden' }); assert.equal(deletes, 2); assert.equal(await page.getByRole('heading', { name: '新的校园联展', exact: true }).count(), 0); assert.equal(data.works.length, 25);
+  await edit.getByRole('button', { name: '重新载入最新版本', exact: true }).click(); await discard.waitFor(); await discard.getByRole('button', { name: '使用最新记录', exact: true }).click(); assert.equal(await edit.getByLabel(/^展映标题/).inputValue(), '最新展映标题'); await edit.getByLabel(/^展映简介/).fill('核对后新的展映简介');
+  scenario.updateUnknown = true; await edit.getByRole('button', { name: '保存展映', exact: true }).click(); await edit.getByRole('button', { name: '查询展映保存结果', exact: true }).waitFor();
+  const updateKey = patchInput.requestKey; assert.equal(patchInput.expectedUpdatedAt, '2026-01-10T09:00:00.234567891Z'); assert.equal(exhibitionPatches, 1);
+  visibleCommands.add(updateKey); await edit.getByRole('button', { name: '查询展映保存结果', exact: true }).click(); await edit.waitFor({ state: 'hidden' });
+  assert.equal(exhibitionPatches, 1); assert.equal(scenario.operationReads, 0);
+  scenario.updateUnknown = false; scenario.deleteUnknown = true;
+  const createdRow = page.locator('.works-exhibition-card').filter({ has: page.getByRole('heading', { name: '新的校园联展', exact: true }) }); await createdRow.getByRole('button', { name: '删除', exact: true }).click();
+  const deleteDialog = page.getByRole('dialog', { name: '删除校内展映？', exact: true }); await deleteDialog.waitFor(); await deleteDialog.getByRole('button', { name: '确认删除展映', exact: true }).click(); await deleteDialog.getByRole('button', { name: '查询当前状态', exact: true }).waitFor();
+  await deleteDialog.getByRole('button', { name: '查询当前状态', exact: true }).click(); await deleteDialog.getByText(/当前查询返回 404/).waitFor();
+  await deleteDialog.getByRole('button', { name: '人工结束未知状态', exact: true }).click(); await manualExit.waitFor();
+  const deletesBeforeManualExit = deletes; await manualExit.getByRole('button', { name: '我已核对，结束本地未知状态', exact: true }).click(); await manualExit.waitFor({ state: 'hidden' });
+  assert.equal(deletes, deletesBeforeManualExit); assert.equal(await deleteDialog.getByRole('button', { name: '确认删除展映', exact: true }).isEnabled(), true);
+  await deleteDialog.getByRole('button', { name: '取消', exact: true }).click(); await deleteDialog.waitFor({ state: 'hidden' });
+  assert.equal(data.works.length, 25); assert.equal(scenario.operationReads, 0);
   app.finish();
 });
 

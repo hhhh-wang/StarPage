@@ -37,6 +37,24 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.repository_projection','1',true)`); err != nil {
 		return err
 	}
+	curriculumSchema, err := orgCurriculumCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if initial && curriculumSchema {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.org_curriculum_backfill','1',true)`); err != nil {
+			return err
+		}
+	}
+	exhibitionSchema, err := orgExhibitionCommandSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if initial && exhibitionSchema {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.org_exhibition_initial_projection','1',true)`); err != nil {
+			return err
+		}
+	}
 	orgSchema, err := orgCommandSchema(ctx, tx)
 	if err != nil {
 		return err
@@ -299,40 +317,51 @@ func syncEducationProjection(ctx context.Context, tx pgx.Tx, payload, previousPa
 			return err
 		}
 	}
-	for _, id := range sortedIDs(current.Exhibitions) {
-		value := current.Exhibitions[id]
-		if value == nil || value.ID != id || current.Organizations[value.OrganizationID] == nil {
-			return errors.New("institution exhibition tenant is invalid")
-		}
-		if !initial && projectionEqual(value, previous.Exhibitions[id]) {
-			continue
-		}
-		if err := setOwnerContext(ctx, tx, "", value.OrganizationID); err != nil {
+	if !initial && exhibitionSchema {
+		if err := syncOrgExhibitionCommandProjection(ctx, tx, payload, previousPayload, false); err != nil {
 			return err
 		}
-		fields := map[string]any{"id": id, "organization_id": value.OrganizationID, "title": value.Title, "description": value.Description, "cover_url": value.CoverURL, "work_ids": value.WorkIDs, "start_at": value.StartAt, "end_at": value.EndAt, "status": value.Status, "sort": value.Sort, "created_by": value.CreatedBy, "created_at": value.CreatedAt, "updated_at": value.UpdatedAt}
-		if initial {
-			if err := validateIdentityInitial(ctx, tx, "org_exhibitions", id, fields, nil, false); err != nil {
+	} else {
+		for _, id := range sortedIDs(current.Exhibitions) {
+			value := current.Exhibitions[id]
+			if value == nil || value.ID != id || current.Organizations[value.OrganizationID] == nil {
+				return errors.New("institution exhibition tenant is invalid")
+			}
+			if !initial && projectionEqual(value, previous.Exhibitions[id]) {
+				continue
+			}
+			if err := setOwnerContext(ctx, tx, "", value.OrganizationID); err != nil {
+				return err
+			}
+			fields := map[string]any{"id": id, "organization_id": value.OrganizationID, "title": value.Title, "description": value.Description, "cover_url": value.CoverURL, "work_ids": value.WorkIDs, "start_at": value.StartAt, "end_at": value.EndAt, "status": value.Status, "sort": value.Sort, "created_by": value.CreatedBy, "created_at": value.CreatedAt, "updated_at": value.UpdatedAt}
+			if initial {
+				if err := validateIdentityInitial(ctx, tx, "org_exhibitions", id, fields, nil, false); err != nil {
+					return err
+				}
+			}
+			if err := upsertDomainFields(ctx, tx, "org_exhibitions", "id", fields); err != nil {
 				return err
 			}
 		}
-		if err := upsertDomainFields(ctx, tx, "org_exhibitions", "id", fields); err != nil {
-			return err
+		for _, id := range sortedIDs(previous.Exhibitions) {
+			if current.Exhibitions[id] != nil {
+				continue
+			}
+			value := previous.Exhibitions[id]
+			if value == nil {
+				return errors.New("previous exhibition is invalid")
+			}
+			if err := setOwnerContext(ctx, tx, "", value.OrganizationID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM org_exhibitions WHERE id=$1 AND organization_id=$2`, id, value.OrganizationID); err != nil {
+				return err
+			}
 		}
-	}
-	for _, id := range sortedIDs(previous.Exhibitions) {
-		if current.Exhibitions[id] != nil {
-			continue
-		}
-		value := previous.Exhibitions[id]
-		if value == nil {
-			return errors.New("previous exhibition is invalid")
-		}
-		if err := setOwnerContext(ctx, tx, "", value.OrganizationID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM org_exhibitions WHERE id=$1 AND organization_id=$2`, id, value.OrganizationID); err != nil {
-			return err
+		if initial && exhibitionSchema {
+			if err := syncOrgExhibitionCommandProjection(ctx, tx, payload, previousPayload, true); err != nil {
+				return err
+			}
 		}
 	}
 	for _, key := range sortedIDs(current.Featured) {

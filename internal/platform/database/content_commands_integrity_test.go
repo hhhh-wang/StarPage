@@ -475,7 +475,23 @@ func TestContentCommandsRealRLSAndMigrationEvidenceProtection(t *testing.T) {
 	}
 	_, err = limited.ApplyContentCommand(ctx, identity.Actor{UserID: "foreign"}, content.Command{Operation: "duplicate_work", RequestKey: "content-foreign-rls-copy", WorkID: created.WorkID}, content.CommandRuntime{})
 	requireCommandBusinessError(t, err, 404)
-	if _, err := connection.Exec(ctx, `INSERT INTO org_exhibitions(id,organization_id,title,work_ids,start_at,end_at) VALUES('content-foreign-exhibition','org-b','另一机构仍在引用',$1,clock_timestamp(),clock_timestamp()+interval '1 hour')`, []string{created.WorkID}); err != nil {
+	foreignExhibitionTx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `ALTER TABLE org_exhibitions DISABLE TRIGGER org_exhibitions_command_guard`); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `INSERT INTO org_exhibitions(id,organization_id,title,work_ids,start_at,end_at) VALUES('content-foreign-exhibition','org-b','另一机构仍在引用',$1,clock_timestamp(),clock_timestamp()+interval '1 hour')`, []string{created.WorkID}); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `ALTER TABLE org_exhibitions ENABLE TRIGGER org_exhibitions_command_guard`); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := foreignExhibitionTx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := limited.ApplyContentCommand(ctx, actor, content.Command{Operation: "delete_work", RequestKey: "content-real-rls-delete", WorkID: created.WorkID}, content.CommandRuntime{}); err != nil {
@@ -487,7 +503,23 @@ func TestContentCommandsRealRLSAndMigrationEvidenceProtection(t *testing.T) {
 	if !reflect.DeepEqual(before, contentCommandRows(t, connection)) {
 		t.Fatal("RLS隐藏了另一机构展映引用或留下删除部分结果")
 	}
-	if _, err := connection.Exec(ctx, `DELETE FROM org_exhibitions WHERE id='content-foreign-exhibition'`); err != nil {
+	foreignExhibitionTx, err = connection.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `ALTER TABLE org_exhibitions DISABLE TRIGGER org_exhibitions_command_guard`); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `DELETE FROM org_exhibitions WHERE id='content-foreign-exhibition'`); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := foreignExhibitionTx.Exec(ctx, `ALTER TABLE org_exhibitions ENABLE TRIGGER org_exhibitions_command_guard`); err != nil {
+		_ = foreignExhibitionTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := foreignExhibitionTx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec(ctx, `INSERT INTO org_featured_works(organization_id,work_id,sort,featured_at) VALUES('org-b',$1,1,clock_timestamp())`, created.WorkID); err != nil {

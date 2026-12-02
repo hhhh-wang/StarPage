@@ -15,6 +15,7 @@ class ApiError extends Error {
 const clone = value => JSON.parse(JSON.stringify(value));
 const settle = async () => { await vue.nextTick(); await new Promise(setImmediate); await vue.nextTick(); };
 const deferred = () => { let resolve, reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };
+function memoryStorage() { const entries = new Map(); return { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, String(value)), removeItem: key => entries.delete(key) }; }
 const work = (index = 1, extra = {}) => ({ id: 'work-' + index, ownerId: 'student-' + index, ownerName: '测试创作者 ' + index, type: 'book', title: '观察日记 ' + index, coverUrl: '', style: '水彩', ratio: '4:3', ageRange: '6-8', status: 'draft', pageCount: 2, likeCount: index, viewCount: index * 2, updatedAt: '2026-01-07T08:00:00Z', ...extra });
 const feature = (index = 1, extra = {}) => ({ work: work(index), featured: { workId: 'work-' + index, organizationId: 'org-test', note: '课程推荐 ' + index, sort: index - 1, featuredAt: '2026-01-07T08:00:00Z', ...extra } });
 const exhibition = (index = 1, extra = {}) => ({ id: 'exhibition-' + index, organizationId: 'org-test', title: '自然观察展 ' + index, description: '共同记录校园', coverUrl: '', workIds: ['work-1', 'work-2'], startAt: '2026-01-07T08:12:33.123456789Z', endAt: '2026-01-09T08:24:12.234567891Z', status: 'draft', sort: index - 1, createdBy: '测试管理员', createdAt: '2026-01-07T00:00:00Z', updatedAt: '2026-01-07T09:12:13.123456789Z', ...extra });
@@ -33,28 +34,36 @@ function evaluate(source, modules, extras = {}) {
   return exports;
 }
 const model = evaluate(fs.readFileSync(path.join(__dirname, '../src/views/works/model.ts'), 'utf8'), {});
+const recoverySource = fs.readFileSync(path.join(__dirname, '../src/lib/org-command-recovery.ts'), 'utf8');
 test('作品品牌：平台显示、无障碍与错误文案使用星页，技术book标识保留', () => {
   for (const relative of ['../src/views/WorksView.vue', '../src/views/works/WorkPreview.vue', '../src/views/works/BookPreview.vue', '../src/views/works/model.ts']) assert.equal(fs.readFileSync(path.join(__dirname, relative), 'utf8').includes('绘本'), false, relative + ' 恢复了旧界面文案');
   assert.equal(model.workType('book'), '星页');
   assert.throws(() => model.readPreview(preview(1, { document: { ...preview(1).document, schemaVersion: 2 } }), 'work-1', 'org-test'), /星页文档/);
 });
-function mount(api, session = sessionFixture()) {
+function mount(api, session = sessionFixture(), storage = memoryStorage()) {
   const filename = path.join(__dirname, '../src/views/WorksView.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
+  const commandRecovery = evaluate(recoverySource, {}, { sessionStorage: storage });
   const guards = [], notices = [], events = new Map();
   const component = evaluate(compileScript(descriptor, { id: 'works' }).content, {
     vue, 'vue-router': { onBeforeRouteLeave: guard => guards.push(guard) }, '@starpage/api-client': { ApiError, formatApiError: failure => failure.message },
     '../lib/api': { api, API_BASE_URL: '' }, '../stores/session': { useOrgSession: () => session }, '../stores/toast': { useOrgToast: () => ({ success: text => notices.push(text), error: text => notices.push(text) }) }, './works/model': model,
-  }, { window: { addEventListener: (name, callback) => events.set(name, callback), removeEventListener: name => events.delete(name) } }).default;
+    '../lib/org-command-recovery': commandRecovery,
+  }, { window: { addEventListener: (name, callback) => events.set(name, callback), removeEventListener: name => events.delete(name) }, sessionStorage: storage }).default;
   let state;
   const app = renderer.createApp({ ...component, setup(props, context) { state = component.setup(props, context); return () => null; } });
   app.mount({});
-  return { state, session, notices, guards, events, unmount: () => app.unmount() };
+  return { state, session, notices, guards, events, storage, commandRecovery, unmount: () => app.unmount() };
 }
 function apiFixture(extra = {}) {
   const data = { works: [work(1), work(2)], featured: [feature(1)], exhibitions: [exhibition(1)], assets: [asset(1)], ...extra }, calls = [];
   const api = {
     get: async (url, query) => { calls.push({ method: 'GET', url, query }); if (url === '/api/org/v1/works') return clone(data.works); if (url === '/api/org/v1/works/featured') return clone(data.featured); if (url === '/api/org/v1/exhibitions') return clone(data.exhibitions); if (url === '/api/org/v1/assets') return clone(data.assets); throw new ApiError('测试记录不存在', 404); },
+    request: async (url, init) => {
+      if (init?.method === 'DELETE') return api.delete(url, init);
+      calls.push({ method: init?.method || 'GET', url, input: clone(init?.body) });
+      throw new Error('未配置请求');
+    },
     post: async (url, input) => { calls.push({ method: 'POST', url, input: clone(input) }); throw new Error('未配置作品写入'); },
     patch: async (url, input) => { calls.push({ method: 'PATCH', url, input: clone(input) }); throw new Error('未配置展映写入'); },
     delete: async url => { calls.push({ method: 'DELETE', url }); throw new Error('未配置删除'); },
@@ -144,6 +153,37 @@ test('推荐失败：当前推荐核对确认后解锁，结果未知时只查�
   assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.featureOpen.value, true); assert.equal(page.state.featureForm.note, '修正前的推荐'); assert.equal(page.state.featureError.value, '推荐语被拒绝');
 });
 
+test('推荐未知状态：明确 404 后才能人工结束，取消保留，确认只清解锁并隔离账号', async t => {
+  const fixture = apiFixture({ featured: [] }), lookupGate = deferred();
+  let writes = 0, deferLookup = false, lookup404 = false;
+  const read = fixture.api.get;
+  fixture.api.get = async (url, query) => {
+    if (url === '/api/org/v1/works/featured' && deferLookup) { deferLookup = false; return lookupGate.promise; }
+    if (url === '/api/org/v1/works/featured' && lookup404) throw new ApiError('当前推荐查询不存在', 404);
+    return read(url, query);
+  };
+  fixture.api.post = async () => { writes++; deferLookup = true; throw new ApiError('推荐结果未确认', 503, 1504); };
+  const page = mount(fixture.api); t.after(page.unmount); await settle();
+  page.state.openFeature(work(1)); page.state.featureForm.note = '等待明确 404 的推荐'; page.state.featureForm.sort = 0;
+  const saving = page.state.saveFeature(); await settle();
+  assert.equal(writes, 1); assert.equal(page.state.pendingMutation.value.kind, 'feature'); assert.equal(page.state.manualExitAvailable.value, false);
+  page.state.openManualExit(); assert.equal(page.state.manualExitOpen.value, false);
+  lookupGate.reject(new ApiError('当前推荐查询不存在', 404)); await saving; await settle();
+  assert.equal(page.state.manualExitAvailable.value, true); assert.equal(page.state.mutationLocked.value, true);
+  page.state.openManualExit(); assert.equal(page.state.manualExitOpen.value, true); page.state.cancelManualExit();
+  assert.equal(page.state.pendingMutation.value.kind, 'feature'); assert.equal(page.state.featureForm.note, '等待明确 404 的推荐');
+  const callsBeforeConfirm = fixture.calls.length;
+  page.state.openManualExit(); page.state.confirmManualExit();
+  assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.mutationLocked.value, false);
+  assert.equal(page.state.featureForm.note, '等待明确 404 的推荐'); assert.equal(writes, 1); assert.equal(fixture.calls.length, callsBeforeConfirm);
+
+  fixture.api.post = async () => { writes++; lookup404 = true; throw new ApiError('第二次推荐结果未确认', 503, 1504); };
+  page.state.openFeature(work(1)); page.state.featureForm.note = '账号切换中的推荐'; page.state.featureForm.sort = 0; await page.state.saveFeature();
+  assert.equal(page.state.manualExitAvailable.value, true);
+  page.session.admin.id = 'other-actor'; page.session.generation++; await settle();
+  assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.manualExitAvailable.value, false); assert.equal(page.state.manualExitOpen.value, false); assert.equal(writes, 2);
+});
+
 test('取消推荐：确认前核对最新记录，忙碌互斥，未知删除只查询直到当前记录消失', async t => {
   const fixture = apiFixture(), removal = deferred(); let deletes = 0;
   fixture.api.delete = () => { deletes++; return removal.promise; };
@@ -168,19 +208,62 @@ test('展映输入：完整字段、原始时间精度及版本保留，日期/�
   assert.equal(model.mediaURL('javascript:alert(1)'), ''); assert.equal(model.mediaURL('/uploads/a.png', 'https://api.example.test'), 'https://api.example.test/uploads/a.png');
 });
 
-test('展映创建：快照与忙碌保护，未知结果只查询操作，404及同名记录不确认、不重发', async t => {
-  const fixture = apiFixture({ exhibitions: [] }); let posts = 0, submitted, receipt = null;
+test('展映创建：只持久化请求元数据，未知结果只查询原命令回执，404及错误记录不确认、不重发', async t => {
+  const fixture = apiFixture({ exhibitions: [] }); let posts = 0, submitted, command = null;
   const read = fixture.api.get;
-  fixture.api.get = async url => { if (url.includes('/operations/')) { fixture.calls.push({ method: 'GET', url }); if (!receipt) throw new ApiError('尚未查询到操作记录', 404, 1404); return clone(receipt); } return read(url); };
+  fixture.api.get = async url => { if (url.includes('/exhibition-commands/')) { fixture.calls.push({ method: 'GET', url }); if (!command) throw new ApiError('尚未查询到原命令回执', 404, 1404); return clone(command); } return read(url); };
   const sending = deferred(); fixture.api.post = (url, input) => { posts++; submitted = clone(input); return sending.promise; };
   const page = mount(fixture.api); t.after(page.unmount); await settle(); page.state.openExhibition(); fillExhibition(page.state); const saving = page.state.saveExhibition(); await settle();
   page.state.closeExhibition(); await page.state.saveExhibition(); assert.equal(page.state.exhibitionOpen.value, true); assert.equal(posts, 1); assert.equal(page.state.mutationBusy.value, true); assert.match(submitted.requestKey, /^[\da-f-]{36}$/); assert.equal(Object.hasOwn(submitted, 'expectedUpdatedAt'), false);
   sending.reject(new ApiError('创建提交结果待核对', 503, 1504)); await saving; assert.equal(page.state.pendingMutation.value.kind, 'exhibition.create'); assert.equal(page.notices.length, 0);
-  fixture.data.exhibitions = [fromExhibitionInput(submitted, 99)]; await page.state.checkPendingMutation(); await page.state.saveExhibition(); assert.equal(posts, 1); assert.equal(page.state.pendingMutation.value.requestKey, submitted.requestKey); assert.match(page.state.checkMessage.value, /仍未确认/);
-  receipt = { requestKey: submitted.requestKey, organizationId: 'org-test', actorId: 'principal-test', kind: 'member.create', resourceId: 'exhibition-99', status: 'succeeded' }; await page.state.checkPendingMutation(); assert.equal(page.state.pendingMutation.value.kind, 'exhibition.create');
-  receipt.kind = 'exhibition.create'; receipt.organizationId = 'other-org'; await page.state.checkPendingMutation(); assert.match(page.state.checkError.value, /身份/);
-  receipt.organizationId = 'org-test'; receipt.resourceId = 'exhibition-2'; fixture.data.exhibitions = [fromExhibitionInput(submitted, 2)]; await page.state.checkPendingMutation();
+  const metadataKey = page.commandRecovery.orgCommandMetadataStorageKey('exhibition', 'org-test', 'principal-test');
+  const metadata = page.storage.getItem(metadataKey); assert.match(metadata, new RegExp(submitted.requestKey)); assert.doesNotMatch(metadata, /校园观察联展|记录自然与成长/);
+  await page.state.checkPendingMutation(); await page.state.saveExhibition(); assert.equal(posts, 1); assert.equal(page.state.pendingMutation.value.requestKey, submitted.requestKey); assert.match(page.state.checkMessage.value, /404|待确认/);
+  const created = fromExhibitionInput(submitted, 99);
+  command = { kind: 'member.create', requestKey: submitted.requestKey, organizationId: 'org-test', exhibitionId: created.id, exhibition: created, deleted: false, createdAt: '2026-01-08T09:12:13Z', updatedAt: created.updatedAt }; await page.state.checkPendingMutation(); assert.equal(page.state.pendingMutation.value.kind, 'exhibition.create');
+  command.kind = 'exhibition.create'; command.organizationId = 'other-org'; await page.state.checkPendingMutation(); assert.match(page.state.checkError.value, /机构|身份/);
+  command.organizationId = 'org-test'; command.exhibition = fromExhibitionInput(submitted, 2); command.exhibitionId = command.exhibition.id; command.updatedAt = command.exhibition.updatedAt;
+  fixture.data.exhibitions = [command.exhibition]; await page.state.checkPendingMutation();
   assert.equal(posts, 1); assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.exhibitionOpen.value, false); assert.equal(page.notices.length, 1);
+  assert.equal(page.storage.getItem(metadataKey), null);
+  assert.equal(fixture.calls.some(call => call.url.includes('/operations/')), false);
+});
+
+test('展映未知回执：明确 404 后才能人工结束，取消保留，确认只清本地元数据', async t => {
+  const fixture = apiFixture({ exhibitions: [] }), commandGate = deferred();
+  let posts = 0, deferLookup = false, submitted;
+  const read = fixture.api.get;
+  fixture.api.get = async (url, query) => {
+    if (url.includes('/exhibition-commands/') && deferLookup) { deferLookup = false; return commandGate.promise; }
+    return read(url, query);
+  };
+  fixture.api.post = (url, input) => { posts++; submitted = clone(input); deferLookup = true; return Promise.reject(new ApiError('展映创建结果未确认', 503, 1504)); };
+  const page = mount(fixture.api); t.after(page.unmount); await settle(); page.state.openExhibition(); fillExhibition(page.state);
+  const saving = page.state.saveExhibition(); await settle();
+  assert.equal(posts, 1); assert.equal(page.state.pendingMutation.value.kind, 'exhibition.create'); assert.equal(page.state.manualExitAvailable.value, false);
+  commandGate.reject(new ApiError('原命令回执不存在', 404)); await saving; await settle();
+  const metadataKey = page.commandRecovery.orgCommandMetadataStorageKey('exhibition', 'org-test', 'principal-test');
+  assert.equal(page.state.manualExitAvailable.value, true); assert.ok(page.storage.getItem(metadataKey)); assert.equal(page.state.exhibitionForm.title, '校园观察联展');
+  page.state.openManualExit(); page.state.cancelManualExit();
+  assert.equal(page.state.pendingMutation.value.requestKey, submitted.requestKey); assert.ok(page.storage.getItem(metadataKey));
+  page.state.openManualExit(); page.state.confirmManualExit();
+  assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.mutationLocked.value, false); assert.equal(page.storage.getItem(metadataKey), null);
+  assert.equal(page.state.exhibitionForm.title, '校园观察联展'); assert.equal(posts, 1); assert.equal(fixture.calls.some(call => call.url.includes('/operations/')), false);
+});
+
+test('展映恢复：刷新后只从会话元数据恢复原请求，不保存正文和参展作品', async t => {
+  const fixture = apiFixture({ exhibitions: [] }), storage = memoryStorage(); let posts = 0, submitted, command = null;
+  const read = fixture.api.get;
+  fixture.api.get = async url => { if (url.includes('/exhibition-commands/')) { fixture.calls.push({ method: 'GET', url }); if (!command) throw new ApiError('尚未找到原命令', 404); return clone(command); } return read(url); };
+  fixture.api.post = async (url, input) => { posts++; submitted = clone(input); throw new ApiError('创建提交结果待核对', 503, 1504); };
+  const first = mount(fixture.api, sessionFixture(), storage); await settle(); first.state.openExhibition(); fillExhibition(first.state); await first.state.saveExhibition();
+  const metadataKey = first.commandRecovery.orgCommandMetadataStorageKey('exhibition', 'org-test', 'principal-test');
+  const persisted = first.storage.getItem(metadataKey); assert.match(persisted, new RegExp(submitted.requestKey)); assert.doesNotMatch(persisted, /校园观察联展|work-1|work-2/);
+  first.unmount();
+  const restored = mount(fixture.api, sessionFixture(), storage); t.after(restored.unmount); await settle();
+  assert.equal(restored.state.pendingMutation.value.kind, 'exhibition.create'); assert.equal(restored.state.pendingMutation.value.requestKey, submitted.requestKey); assert.equal(restored.state.pendingMutation.value.input, undefined); assert.equal(posts, 1);
+  const created = fromExhibitionInput(submitted, 88); command = { kind: 'exhibition.create', requestKey: submitted.requestKey, organizationId: 'org-test', exhibitionId: created.id, exhibition: created, deleted: false, createdAt: '2026-01-08T09:12:13Z', updatedAt: created.updatedAt };
+  await restored.state.checkPendingMutation(); assert.equal(restored.state.pendingMutation.value, null); assert.equal(restored.storage.getItem(metadataKey), null); assert.equal(posts, 1);
 });
 
 test('展映更新：版本冲突保留本地输入，显式核对并载入后才使用新版本保存', async t => {
@@ -195,13 +278,19 @@ test('展映更新：版本冲突保留本地输入，显式核对并载入后�
 });
 
 test('展映更新与删除：丢失响应读取当前记录确认，未确认时禁止重发，删除不改作品', async t => {
-  const fixture = apiFixture(); let patches = 0, deletes = 0, submitted;
+  const fixture = apiFixture(); let patches = 0, deletes = 0, submitted, command = null, deleteCommand = null, deleteBody;
   fixture.api.patch = async (url, input) => { patches++; submitted = clone(input); throw new Error('网络中断'); };
-  fixture.api.delete = async () => { deletes++; fixture.data.exhibitions = []; throw new ApiError('删除响应丢失', 503, 1504); };
+  const read = fixture.api.get;
+  fixture.api.get = async url => { if (url.includes('/exhibition-commands/')) { fixture.calls.push({ method: 'GET', url }); const value = deleteBody?.requestKey && url.includes(deleteBody.requestKey) ? deleteCommand : command; if (!value) throw new ApiError('尚未查询到原命令回执', 404, 1404); return clone(value); } return read(url); };
+  fixture.api.delete = async (url, init) => { deletes++; deleteBody = clone(init.body); throw new ApiError('删除响应丢失', 503, 1504); };
   const page = mount(fixture.api); t.after(page.unmount); await settle(); page.state.openExhibition(page.state.exhibitions.value[0]); page.state.exhibitionForm.title = '修改后的联展'; await page.state.saveExhibition();
   assert.equal(page.state.pendingMutation.value.kind, 'exhibition.update'); await page.state.saveExhibition(); assert.equal(patches, 1);
-  fixture.data.exhibitions = [fromExhibitionInput(submitted, 1)]; await page.state.checkPendingMutation(); assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.exhibitionOpen.value, false);
-  const before = clone(page.state.works.value); page.state.deleteExhibition(page.state.exhibitions.value[0]); await page.state.confirmRemoval(); assert.equal(deletes, 1); assert.equal(page.state.exhibitions.value.length, 0); assert.deepEqual(clone(page.state.works.value), before); assert.equal(page.state.pendingMutation.value, null);
+  const updated = fromExhibitionInput(submitted, 1);
+  command = { kind: 'exhibition.update', requestKey: submitted.requestKey, organizationId: 'org-test', exhibitionId: updated.id, exhibition: updated, deleted: false, createdAt: '2026-01-08T09:12:13Z', updatedAt: updated.updatedAt }; await page.state.checkPendingMutation(); assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.exhibitionOpen.value, false);
+  fixture.data.exhibitions = [updated]; await page.state.loadExhibitions(); const before = clone(page.state.works.value); const removing = page.state.exhibitions.value[0]; page.state.deleteExhibition(removing); await page.state.confirmRemoval();
+  assert.equal(deletes, 1); assert.equal(page.state.pendingMutation.value.kind, 'exhibition.delete'); assert.equal(deleteBody.expectedUpdatedAt, removing.updatedAt); assert.match(deleteBody.requestKey, /^[\da-f-]{36}$/);
+  deleteCommand = { kind: 'exhibition.delete', requestKey: deleteBody.requestKey, organizationId: 'org-test', exhibitionId: removing.id, deleted: true, createdAt: '2026-01-08T09:12:13Z', updatedAt: '2026-01-08T09:12:13Z' };
+  await page.state.checkPendingMutation(); assert.equal(page.state.pendingMutation.value, null); assert.equal(page.state.exhibitions.value.length, 0); assert.deepEqual(clone(page.state.works.value), before);
   fixture.data.exhibitions = [exhibition(2)]; await page.state.loadExhibitions(); page.state.deleteExhibition(page.state.exhibitions.value[0]); fixture.data.exhibitions = [exhibition(2, { updatedAt: '2026-01-10T00:00:00Z' })]; await page.state.confirmRemoval(); assert.equal(deletes, 1); assert.match(page.state.removalError.value, /已更新/);
 });
 

@@ -82,6 +82,7 @@ type accessSource struct {
 	Images            []string        `json:"images"`
 	Evidence          []string        `json:"evidence"`
 	ClassIDs          []string        `json:"classIds"`
+	TeacherID         string          `json:"teacherId"`
 	CourseIDs         []string        `json:"courseIds"`
 	ClassID           string          `json:"classId"`
 	Document          json.RawMessage `json:"document"`
@@ -351,14 +352,27 @@ func BuildAccessProjection(payload []byte) (*AccessProjection, error) {
 		if member.Status != identity.StatusActive || user.Status != identity.StatusActive || user.OrganizationID != member.OrganizationID || user.Role != member.Role {
 			continue
 		}
-		for _, classID := range member.ClassIDs {
+		classIDs := append([]string(nil), member.ClassIDs...)
+		if member.Role == "teacher" {
+			for _, classID := range accessIDs(collections["classes"]) {
+				if collections["classes"][classID].OrganizationID == member.OrganizationID && collections["classes"][classID].TeacherID == member.UserID {
+					classIDs = append(classIDs, classID)
+				}
+			}
+		}
+		seenClasses := map[string]bool{}
+		for _, classID := range classIDs {
+			if seenClasses[classID] {
+				continue
+			}
+			seenClasses[classID] = true
 			class := collections["classes"][classID]
 			if class.OrganizationID != member.OrganizationID {
 				continue
 			}
 			for _, courseID := range class.CourseIDs {
 				course := collections["courses"][courseID]
-				if course.Status != "published" || course.SchoolID != "" && course.SchoolID != member.OrganizationID {
+				if course.Status != "published" || (course.SchoolID != "" && course.SchoolID != member.OrganizationID) {
 					continue
 				}
 				add(sourceMediaValues(course), AccessReference{Scope: AccessUser, SubjectID: member.UserID, OrganizationID: member.OrganizationID, SourceType: "courses", SourceID: courseID})

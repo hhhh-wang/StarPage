@@ -445,4 +445,75 @@ for path, method in [
     assert operation["security"] == [{"BearerAuth": []}]
     assert {"200", "400", "401", "403", "404", "503"} <= set(operation["responses"])
 assert "requestKey" not in schemas["StudentSubmissionInput"]["properties"]
-print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True, "admin_mfa_contracts": True, "admin_authentication_boundaries": True, "content_command_contracts": True, "institution_command_contracts": True}))
+
+assert paths["/api/org/v1/courses"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgCourseCreateInput")
+assert paths["/api/org/v1/courses/{courseID}"]["patch"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgCourseUpdateInput")
+assert paths["/api/org/v1/templates"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgTemplateCreateInput")
+assert paths["/api/org/v1/templates/{templateID}"]["patch"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgTemplateUpdateInput")
+assert paths["/api/org/v1/exhibitions"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgExhibitionCreateInput")
+assert paths["/api/org/v1/exhibitions/{exhibitionID}"]["patch"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgExhibitionUpdateInput")
+assert paths["/api/org/v1/exhibitions/{exhibitionID}"]["delete"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/OrgExhibitionDeleteInput")
+assert schemas["OrgCourseInput"]["additionalProperties"] is False
+assert schemas["OrgTemplateInput"]["additionalProperties"] is False
+assert schemas["OrgExhibitionInput"]["additionalProperties"] is False
+assert {"title", "requestKey"} <= set(schemas["OrgCourseInput"]["required"])
+assert {"title", "requestKey"} <= set(schemas["OrgTemplateInput"]["required"])
+assert {"title", "workIds", "startAt", "endAt", "requestKey"} <= set(schemas["OrgExhibitionInput"]["required"])
+for name in ["OrgCourseUpdateInput", "OrgTemplateUpdateInput", "OrgExhibitionUpdateInput"]:
+    update_schema = schemas[name]["allOf"][1]
+    assert update_schema["required"] == ["expectedUpdatedAt"], name
+assert set(schemas["OrgExhibitionDeleteInput"]["required"]) == {"requestKey", "expectedUpdatedAt"}
+assert schemas["OrgExhibitionInput"]["properties"]["workIds"]["uniqueItems"] is True
+allocate_responses = paths["/api/org/v1/quota/allocate"]["post"]["responses"]
+assert allocate_responses["402"] == {"$ref": "#/components/responses/Error"}
+assert document["components"]["responses"]["Error"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ErrorEnvelope"}
+legacy_receipt = schemas["OrgLegacyQuotaCommandReceipt"]
+legacy_balance_fields = {"memberBalanceAfter", "teacherBalanceAfter", "usedPointsAfter", "remainingAfter"}
+assert "scope" not in legacy_receipt["properties"]
+assert legacy_balance_fields.isdisjoint(legacy_receipt["properties"])
+assert "legacy" in legacy_receipt["required"]
+assert legacy_receipt["properties"]["legacy"] == {"type": "boolean", "const": True}
+organization_receipt = schemas["OrgOrganizationQuotaCommandReceipt"]
+teacher_receipt = schemas["OrgTeacherQuotaCommandReceipt"]
+assert organization_receipt["properties"]["scope"] == {"type": "string", "const": "organization"}
+assert teacher_receipt["properties"]["scope"] == {"type": "string", "const": "teacher"}
+assert legacy_balance_fields.intersection(organization_receipt["properties"]) == {"memberBalanceAfter", "remainingAfter", "usedPointsAfter"}
+assert legacy_balance_fields.intersection(teacher_receipt["properties"]) == {"memberBalanceAfter", "remainingAfter", "teacherBalanceAfter"}
+assert "teacherBalanceAfter" not in organization_receipt["properties"]
+assert "usedPointsAfter" not in teacher_receipt["properties"]
+assert {"memberBalanceAfter", "remainingAfter", "usedPointsAfter"} <= set(organization_receipt["required"])
+assert {"memberBalanceAfter", "remainingAfter", "teacherBalanceAfter"} <= set(teacher_receipt["required"])
+
+private_no_store_ref = {"$ref": "#/components/headers/PrivateNoStoreCacheControl"}
+no_cache_pragma_ref = {"$ref": "#/components/headers/NoCachePragma"}
+assert document["components"]["headers"]["PrivateNoStoreCacheControl"]["schema"]["const"] == "private, no-store"
+assert document["components"]["headers"]["NoCachePragma"]["schema"]["const"] == "no-cache"
+org_recovery_success_responses = {
+    "/api/org/v1/curriculum-commands/{requestKey}": "OrgCurriculumCommandResult",
+    "/api/org/v1/exhibition-commands/{requestKey}": "OrgExhibitionCommandResult",
+    "/api/org/v1/quota/commands/{requestKey}": "OrgQuotaCommandResult",
+}
+for path, success_response_name in org_recovery_success_responses.items():
+    operation = paths[path]["get"]
+    assert operation["security"] == [{"OrgBearerAuth": []}], path
+    assert {"200", "400", "401", "403", "404", "409", "503"} <= set(operation["responses"]), path
+    assert operation["responses"]["200"] == {"$ref": f"#/components/responses/{success_response_name}"}, path
+    for status, response in operation["responses"].items():
+        if status != "200":
+            assert response == {"$ref": "#/components/responses/OrgRecoveryError"}, (path, status)
+    for response_name in [success_response_name, "OrgRecoveryError"]:
+        response = document["components"]["responses"][response_name]
+        assert response["headers"]["Cache-Control"] == private_no_store_ref, response_name
+        assert response["headers"]["Pragma"] == no_cache_pragma_ref, response_name
+
+quota_allocate_description = paths["/api/org/v1/quota/allocate"]["post"]["description"]
+quota_recovery_description = paths["/api/org/v1/quota/commands/{requestKey}"]["get"]["description"]
+for description in [quota_allocate_description, quota_recovery_description]:
+    assert "目标成员及教师班级关系仍有效" not in description
+    assert "冻结" in description
+    assert "当前机构" in description
+    assert "操作者" in description
+    assert "登记会话" in description
+assert "只在首次执行且尚未命中回执时校验" in quota_allocate_description
+assert "目标成员后续停用、删除、调班" in quota_recovery_description
+print(json.dumps({"openapi_local_references": len(references), "unique_yaml_keys": True, "org_response_contracts": True, "org_operation_contracts": True, "org_command_receipt_contracts": True, "org_recovery_no_store_contracts": True, "org_receipt_lifecycle_contracts": True, "creator_version_contracts": True, "community_read_contracts": True, "creative_read_contracts": True, "media_access_contracts": True, "delivery_contracts": True, "statistics_read_contracts": True, "platform_directory_contracts": True, "school_library_job_contracts": True, "configuration_activity_catalog_contracts": True, "editor_command_contracts": True, "editor_mutation_contracts": True, "admin_mfa_contracts": True, "admin_authentication_boundaries": True, "content_command_contracts": True, "institution_command_contracts": True}))

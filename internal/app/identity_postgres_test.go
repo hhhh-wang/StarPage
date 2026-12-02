@@ -233,9 +233,9 @@ func TestPostgresIdentityTeacherSessionsRemainIndependentAndTenantScoped(t *test
 		name   string
 		target **education.ClassGroup
 	}{{"负责班级", &inside}, {"其他班级", &outside}} {
-		if err := s.runStateStep(ctx, func() error {
+		if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 			var err error
-			*item.target, err = s.CreateOrgClass(owner, CreateClassInput{Name: item.name})
+			*item.target, err = s.CreateOrgClassContext(mutation, owner, CreateClassInput{Name: item.name})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -247,9 +247,9 @@ func TestPostgresIdentityTeacherSessionsRemainIndependentAndTenantScoped(t *test
 		phone, role, classID string
 		target               **OrgMemberView
 	}{{"1" + strings.Repeat("0", 9) + "1", identity.RoleTeacher, inside.ID, &teacher}, {"1" + strings.Repeat("0", 9) + "2", identity.RoleStudent, inside.ID, &student}, {"1" + strings.Repeat("0", 9) + "3", identity.RoleStudent, outside.ID, &foreign}} {
-		if err := s.runStateStep(ctx, func() error {
+		if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 			var err error
-			*item.target, err = s.CreateOrgMember(owner, CreateOrgMemberInput{Role: item.role, Name: "隔离测试成员", Phone: item.phone, Password: password, ClassIDs: []string{item.classID}})
+			*item.target, err = s.CreateOrgMemberContext(mutation, owner, CreateOrgMemberInput{Role: item.role, Name: "隔离测试成员", Phone: item.phone, Password: password, ClassIDs: []string{item.classID}})
 			return err
 		}); err != nil {
 			t.Fatal(err)

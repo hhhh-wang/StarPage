@@ -281,7 +281,21 @@ findText:
 	if err := connection.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil || !strings.HasPrefix(schema, "starpage_test_app_") {
 		t.Fatal("unsafe legacy fixture schema")
 	}
-	if _, err := connection.Exec(ctx, "TRUNCATE point_ledger,generation_jobs,works,series,users,organizations CASCADE; DELETE FROM application_state_commits"); err != nil {
+	resetTx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resetTx.Exec(ctx, `ALTER TABLE point_ledger DISABLE TRIGGER USER;
+ALTER TABLE point_ledger_order_state DISABLE TRIGGER USER;
+TRUNCATE point_ledger,point_ledger_order_state,generation_jobs,works,series,users,organizations CASCADE;
+INSERT INTO point_ledger_order_state(singleton,position,count,pending_count) VALUES(true,0,0,0);
+ALTER TABLE point_ledger_order_state ENABLE TRIGGER USER;
+ALTER TABLE point_ledger ENABLE TRIGGER USER;
+DELETE FROM application_state_commits`); err != nil {
+		_ = resetTx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := resetTx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec(ctx, "UPDATE application_state SET payload=$1::jsonb,state_revision=0,editor_projection_version=0,content_projection_version=0,media_projection_version=0,generation_projection_version=0,identity_projection_version=0,commerce_projection_version=0,cms_projection_version=0,education_projection_version=0,operations_projection_version=0,timestamp_projection_version=0", string(payload)); err != nil {

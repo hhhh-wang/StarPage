@@ -85,7 +85,7 @@ func TestPostgresDocumentExportFreezesSourceReleasesWaitAndCommitsArtifact(t *te
 		t.Fatal("提交没有冻结导出源")
 	}
 	run := beginGeneration(t, s, job.ID, lease.WorkerID, release)
-	awaitProvider(t, entered)
+	awaitRunningProvider(t, entered, run)
 	document, err := s.GetDocument(job.OwnerID, workID)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestPostgresDocumentExportCancelDuringRendererDoesNotPublishArtifact(t *tes
 	})
 	job, lease := queuedGeneration(t, s, ai.CreateJobInput{WorkID: workID, Capability: ai.CapExport, Parameters: map[string]any{"format": "pdf"}})
 	run := beginGeneration(t, s, job.ID, lease.WorkerID, release)
-	awaitProvider(t, entered)
+	awaitRunningProvider(t, entered, run)
 	if err := s.runStateStep(ctx, func() error { _, err := s.CancelJob(job.OwnerID, job.ID); return err }); err != nil {
 		t.Fatal(err)
 	}

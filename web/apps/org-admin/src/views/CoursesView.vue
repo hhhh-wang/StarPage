@@ -4,10 +4,12 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { ApiError, formatApiError } from '@starpage/api-client';
 import OrgIcon from '../components/OrgIcon.vue';
 import OrgModal from '../components/OrgModal.vue';
+import OrgUnknownCommandExitModal from '../components/OrgUnknownCommandExitModal.vue';
 import WorkPreview from './works/WorkPreview.vue';
 import { readPreview } from './works/model';
 import type { OrgPreview } from './works/model';
 import { api, API_BASE_URL } from '../lib/api';
+import { orgCommandEndpoint, readCurriculumCommandResult } from '../lib/org-command-recovery';
 import { useOrgSession } from '../stores/session';
 import { useOrgToast } from '../stores/toast';
 import type { Assignment, AssignmentSubmission, ClassGroup, Course, MemberView, OrgOperation, OrgTemplate, Work } from '../types';
@@ -88,8 +90,10 @@ const editTitle = computed(() => editMode.value === 'class' ? '创建班级' : e
 const editPermission = computed(() => editMode.value === 'class' ? 'classes.write' : editMode.value === 'assignment' ? 'assignments.write' : 'courses.write');
 const confirmPlan = ref<WritePlan | null>(null), saving = ref(false), checking = ref(false);
 const recovery = ref<Recovery | null>(null), recoveryOpen = ref(false), recoveryError = ref(''), recoveryNotice = ref(''), recovered = ref<SavedItem | null>(null), recoveryReady = ref(false), recoveryStored = ref(false);
+const recoveryReceiptNotFound = ref(false), manualEndOpen = ref(false), manualEndError = ref('');
 const pendingWritePlan = ref<WritePlan | null>(null);
 const locked = computed(() => saving.value || checking.value || !!recovery.value);
+const manualEndAvailable = computed(() => !!recovery.value && !recovery.value.conflict && !saving.value && !checking.value && recoveryReceiptNotFound.value);
 const canStart = (permission: string) => !locked.value && !editMode.value && !submissionsOpen.value && session.can(permission);
 function startEditor(mode: EditMode) { editMode.value = mode; formError.value = ''; baseline.value = formSnapshot(); }
 function openClass() {
@@ -124,10 +128,10 @@ function saveEditor() {
   try {
     if (editMode.value === 'course') {
       const payload = coursePayload(courseForm, mediaBase.value), current = editingCourse.value;
-      prepare({ kind: current ? 'course.update' : 'course.create', label: '保存课程', summary: `《${payload.title}》 · ${statusLabel(payload.status)} · ${payload.lessons.length} 个课时`, tab: 'courses', method: current ? 'patch' : 'post', path: `/api/org/v1/courses${current ? '/' + current.id : ''}`, resourceId: current?.id, permission: 'courses.write', payload: { ...payload, ...(current ? { expectedUpdatedAt: current.updatedAt || '0001-01-01T00:00:00Z' } : { requestKey: requestKey() }) } });
+      prepare({ kind: current ? 'course.update' : 'course.create', label: '保存课程', summary: `《${payload.title}》 · ${statusLabel(payload.status)} · ${payload.lessons.length} 个课时`, tab: 'courses', method: current ? 'patch' : 'post', path: `/api/org/v1/courses${current ? '/' + current.id : ''}`, resourceId: current?.id, permission: 'courses.write', payload: { ...payload, requestKey: requestKey(), ...(current ? { expectedUpdatedAt: current.updatedAt || '0001-01-01T00:00:00Z' } : {}) } });
     } else if (editMode.value === 'template') {
       const payload = templatePayload(templateForm), current = editingTemplate.value;
-      prepare({ kind: current ? 'template.update' : 'template.create', label: '保存模板', summary: `《${payload.title}》 · ${statusLabel(payload.status)}`, tab: 'templates', method: current ? 'patch' : 'post', path: `/api/org/v1/templates${current ? '/' + current.id : ''}`, resourceId: current?.id, permission: 'courses.write', payload: { ...payload, ...(current ? { expectedUpdatedAt: current.updatedAt || '0001-01-01T00:00:00Z' } : { requestKey: requestKey() }) } });
+      prepare({ kind: current ? 'template.update' : 'template.create', label: '保存模板', summary: `《${payload.title}》 · ${statusLabel(payload.status)}`, tab: 'templates', method: current ? 'patch' : 'post', path: `/api/org/v1/templates${current ? '/' + current.id : ''}`, resourceId: current?.id, permission: 'courses.write', payload: { ...payload, requestKey: requestKey(), ...(current ? { expectedUpdatedAt: current.updatedAt || '0001-01-01T00:00:00Z' } : {}) } });
     } else if (editMode.value === 'class') {
       const name = classForm.name.trim(), grade = classForm.grade.trim();
       if (!name || [...name].length > 80 || [...grade].length > 40) throw new Error('班级名称需为 1–80 字，年级最多 40 字。');
@@ -146,11 +150,16 @@ function saveEditor() {
   } catch (failure) { formError.value = formatApiError(failure); }
 }
 
-function writeRecovery(value: Recovery | null) {
+function writeRecovery(value: Recovery | null, strict = false) {
   try {
     if (value) sessionStorage.setItem(storageKey.value, JSON.stringify(value)); else sessionStorage.removeItem(storageKey.value);
     recoveryStored.value = !!value;
-  } catch { recoveryStored.value = false; }
+    return true;
+  } catch {
+    recoveryStored.value = false;
+    if (strict) throw new Error(value ? '无法保存本次操作进度，未发送写请求；请检查浏览器存储后重试。' : '无法清除本地恢复元数据，写锁尚未解除；请检查浏览器存储后重试。');
+    return false;
+  }
 }
 function restoreRecovery() {
   try {
@@ -183,7 +192,18 @@ async function confirmWrite() {
   const plan = confirmPlan.value;
   if (!plan || locked.value || !session.can(plan.permission)) return;
   const identity = identityKey.value, version = ++writeVersion, marker = recoveryFor(plan);
-  saving.value = true; formError.value = ''; reviewError.value = ''; recoveryNotice.value = ''; writeRecovery(marker);
+  formError.value = ''; reviewError.value = ''; recoveryNotice.value = '';
+  recoveryReceiptNotFound.value = false; manualEndOpen.value = false; manualEndError.value = '';
+  try { writeRecovery(marker, true); }
+  catch (failure) {
+    confirmPlan.value = null;
+    const message = formatApiError(failure);
+    if (plan.kind === 'submission.review') reviewError.value = message;
+    else if (plan.kind === 'template.use') toast.error(message);
+    else formError.value = message;
+    return;
+  }
+  saving.value = true;
   try {
     const response = await api[plan.method]<SavedItem>(plan.path, plan.payload);
     if (!currentScope(identity) || version !== writeVersion) return;
@@ -192,9 +212,16 @@ async function confirmWrite() {
   } catch (failure) {
     if (!currentScope(identity) || version !== writeVersion) return;
     confirmPlan.value = null;
-    if (uncertain(failure) || failure instanceof ApiError && failure.status === 409 && !!plan.resourceId) {
+    const explicitConflict = failure instanceof ApiError && failure.status === 409 && !failure.commitUnconfirmed;
+    if (explicitConflict && plan.kind === 'template.use') {
+      pendingWritePlan.value = null;
+      recovery.value = null;
+      recoveryOpen.value = false;
+      writeRecovery(null);
+      toast.error(formatApiError(failure));
+    } else if (uncertain(failure) || explicitConflict && !!plan.resourceId) {
       pendingWritePlan.value = copy(plan);
-      marker.conflict = failure instanceof ApiError && failure.status === 409;
+      marker.conflict = explicitConflict;
       recovery.value = marker; writeRecovery(marker); recoveryOpen.value = true;
       recoveryNotice.value = formatApiError(failure);
       recoveryError.value = marker.conflict ? '本次内容未能保存，请读取当前记录后核对。' : '本次结果尚未确认，请查询原操作后继续。';
@@ -212,8 +239,32 @@ async function checkRecovery() {
   const marker = recovery.value;
   if (!marker || checking.value || saving.value || !session.can(marker.permission)) return;
   const identity = identityKey.value, version = ++writeVersion;
-  checking.value = true; recovered.value = null; recoveryReady.value = false; recoveryError.value = '';
+  let commandReceiptLookup = false;
+  checking.value = true; recovered.value = null; recoveryReady.value = false; recoveryError.value = ''; recoveryReceiptNotFound.value = false;
   try {
+    if (marker.conflict && (marker.kind === 'course.update' || marker.kind === 'template.update')) {
+      const loaded = await loadCollection(marker.tab);
+      if (!currentScope(identity) || version !== writeVersion) return;
+      if (!loaded) throw new Error(`最新${marker.kind === 'course.update' ? '课程' : '模板'}读取失败，请重新读取后再核对。`);
+      const item = (collections[marker.tab].value as SavedItem[]).find(value => value.id === marker.resourceId);
+      if (!item) throw new Error('最新记录已不可读，请重新读取当前目录后再操作。');
+      recovered.value = checkedSavedItem(marker, item);
+      recoveryReady.value = true;
+      return;
+    }
+    const curriculumKinds: WriteKind[] = ['course.create', 'course.update', 'template.create', 'template.update', 'template.use'];
+    if (marker.requestKey && curriculumKinds.includes(marker.kind)) {
+      commandReceiptLookup = true;
+      const response = await api.get<unknown>(orgCommandEndpoint('curriculum', marker.requestKey));
+      if (!currentScope(identity) || version !== writeVersion) return;
+      const command = readCurriculumCommandResult(response, session.organization!.id, marker.requestKey, [marker.kind], marker.resourceId);
+      const target = marker.kind === 'course.create' || marker.kind === 'course.update' ? command.course : command.template;
+      const item = catalogRows(marker.tab, [target], session.organization!.id, isManager.value)[0] as SavedItem | undefined;
+      if (!item) throw new Error('原操作回执缺少当前机构可读取的目标记录，请继续核对。');
+      recovered.value = checkedSavedItem(marker, item);
+      recoveryReady.value = true;
+      return;
+    }
     let id = marker.resourceId;
     if (marker.requestKey) {
       const operation = await api.get<OrgOperation>(`/api/org/v1/operations/${encodeURIComponent(marker.requestKey)}`);
@@ -242,13 +293,21 @@ async function checkRecovery() {
       if (!recoveryReady.value) recoveryError.value = '当前记录与本次提交内容不同，结果仍需核对；不会重复发送原操作。';
     }
     if (!recoveryReady.value && !recoveryError.value) recoveryError.value = '当前记录尚未出现新的保存结果，无法确认本次提交；请稍后重新读取。';
-  } catch (failure) { if (currentScope(identity) && version === writeVersion) recoveryError.value = failure instanceof ApiError && failure.status === 404 ? '暂未找到原操作的完成记录，结果仍未确认。请稍后重新查询。' : formatApiError(failure); }
+  } catch (failure) {
+    if (currentScope(identity) && version === writeVersion) {
+      recoveryReceiptNotFound.value = commandReceiptLookup && failure instanceof ApiError && failure.status === 404 && !failure.commitUnconfirmed;
+      recoveryError.value = recoveryReceiptNotFound.value
+        ? '原操作回执当前返回 404。404 不能证明写入未执行；请先核对当前业务数据，再决定是否继续查询或人工结束本地未知状态。'
+        : formatApiError(failure);
+    }
+  }
   finally { if (currentScope(identity) && version === writeVersion) checking.value = false; }
 }
 function acceptRecovery() {
   const marker = recovery.value, item = recovered.value;
   if (!marker || !item || !recoveryReady.value || checking.value) return;
   recovery.value = null; recoveryOpen.value = false; writeRecovery(null); recovered.value = null; recoveryError.value = ''; recoveryNotice.value = '';
+  recoveryReceiptNotFound.value = false; manualEndOpen.value = false; manualEndError.value = '';
   const hadWritePlan = !!pendingWritePlan.value; pendingWritePlan.value = null;
   if (marker.conflict) {
     if (marker.kind === 'course.update') { editingCourse.value = item as Course; Object.assign(courseForm, courseDraft(item as Course)); startEditor('course'); }
@@ -263,6 +322,37 @@ function acceptRecovery() {
   void loadCollection(marker.tab);
 }
 function deferRecovery() { if (saving.value || checking.value) return; recoveryOpen.value = false; }
+function abandonConflict() {
+  const marker = recovery.value;
+  if (!marker?.conflict || saving.value || checking.value || !window.confirm('放弃本次未保存的修改并结束冲突核对？服务器中的最新记录不会被删除。')) return;
+  recovery.value = null; recoveryOpen.value = false; recovered.value = null; recoveryReady.value = false;
+  recoveryError.value = ''; recoveryNotice.value = ''; pendingWritePlan.value = null;
+  recoveryReceiptNotFound.value = false; manualEndOpen.value = false; manualEndError.value = '';
+  writeRecovery(null); closeEditor(true);
+  toast.success('已放弃本次未保存的修改。');
+  void loadCollection(marker.tab);
+}
+function openManualEnd() {
+  if (!manualEndAvailable.value) return;
+  manualEndError.value = '';
+  manualEndOpen.value = true;
+}
+function cancelManualEnd() {
+  if (checking.value) return;
+  manualEndOpen.value = false;
+  manualEndError.value = '';
+}
+function confirmManualEnd() {
+  const marker = recovery.value;
+  if (!marker || marker.conflict || !manualEndAvailable.value) return;
+  manualEndError.value = '';
+  try { writeRecovery(null, true); }
+  catch (failure) { manualEndError.value = formatApiError(failure); return; }
+  recovery.value = null; recoveryOpen.value = false; recovered.value = null; recoveryReady.value = false;
+  recoveryError.value = ''; recoveryNotice.value = ''; pendingWritePlan.value = null;
+  recoveryReceiptNotFound.value = false; manualEndOpen.value = false;
+  toast.success('已结束本地未知状态；服务端回执和业务数据未改动。');
+}
 
 const coursePreview = ref<Course | null>(null), previewLesson = ref(0), mediaError = ref(''), mediaVersion = ref(0);
 const templatePreview = ref<OrgTemplate | null>(null), copyMessage = ref('');
@@ -354,7 +444,7 @@ onBeforeRouteLeave(() => saving.value || checking.value ? false : !(formDirty.va
 watch(identityKey, () => {
   writeVersion++; submissionVersion++; for (const key of Object.keys(versions) as Collection[]) { versions[key]++; collections[key].value = []; Object.assign(loadState[key], { loaded: false, loading: false, error: '' }); }
   saving.value = false; checking.value = false; confirmPlan.value = null; recovery.value = null; recoveryOpen.value = false; recovered.value = null; recoveryStored.value = false; recoveryError.value = ''; recoveryNotice.value = '';
-  pendingWritePlan.value = null;
+  pendingWritePlan.value = null; recoveryReceiptNotFound.value = false; manualEndOpen.value = false; manualEndError.value = '';
   closeEditor(true); submissionsOpen.value = false; submissions.value = []; submissionsLoading.value = false; submissionsError.value = ''; selectedSubmission.value = null; activeAssignment.value = null; coursePreview.value = null; templatePreview.value = null;
   closeSubmissionPreview();
   syncTab(); if (!disposed && session.admin && session.organization) { void load(); restoreRecovery(); }
@@ -366,7 +456,7 @@ onBeforeUnmount(() => { disposed = true; submissionVersion++; writeVersion++; wo
 <template>
   <div class="org-curriculum">
     <header class="curriculum-heading"><div><p class="org-eyebrow">TEACHING & LEARNING</p><h2>课程与班级</h2><p>{{ session.admin?.role === 'teacher' ? '查看负责班级的课程与作业，复用教学模板并完成点评。' : '建立校本课程，组织班级教学，持续跟进学生的创作与学习。' }}</p></div><button class="org-secondary" :disabled="saving || checking" @click="load"><OrgIcon name="refresh" :size="17" />刷新目录</button></header>
-    <section v-if="recovery" class="curriculum-notice" role="status"><div><strong>有一项操作等待核对</strong><p>已保留原请求记录，查询完成前暂停新的提交。</p></div><button class="org-secondary" :disabled="checking" @click="recoveryOpen = true; checkRecovery()">继续核对结果</button></section>
+    <section v-if="recovery" class="curriculum-notice" role="status"><div><strong>有一项操作等待核对</strong><p>已保留请求标识与编辑时版本；本次正文不会随页面刷新保留。查询完成前暂停新的提交。</p></div><button class="org-secondary" :disabled="checking" @click="recoveryOpen = true; checkRecovery()">继续核对结果</button></section>
     <nav class="curriculum-tabs" aria-label="教学分区"><button v-for="tab in availableTabs" :key="tab.id" :aria-current="activeTab === tab.id ? 'page' : undefined" :disabled="saving || checking" @click="switchTab(tab.id)">{{ tab.label }}<span>{{ loadState[tab.id].loaded ? collections[tab.id].value.length : '—' }}</span></button></nav>
     <section v-if="availableTabs.length" :aria-label="tabs.find(tab => tab.id === activeTab)?.label" class="curriculum-section">
       <div class="curriculum-toolbar"><div class="curriculum-search"><label><span>搜索{{ tabs.find(tab => tab.id === activeTab)?.label }}</span><input v-model="query" type="search" placeholder="标题、名称或关键词" /></label><label v-if="activeTab !== 'classes'"><span>状态</span><select v-model="statusFilter"><option value="all">全部状态</option><template v-if="activeTab === 'assignments'"><option value="active">进行中</option><option value="closed">已关闭</option><option value="draft">草稿</option></template><template v-else><option value="published">已发布</option><option value="draft">草稿</option><option value="archived">已归档</option></template></select></label></div><div><button v-if="activeTab === 'classes' && session.can('classes.write')" class="org-primary" :disabled="locked" @click="openClass"><OrgIcon name="plus" :size="17" />创建班级</button><button v-if="activeTab === 'courses' && session.can('courses.write')" class="org-primary" :disabled="locked" @click="openCourse()"><OrgIcon name="plus" :size="17" />新建校本课程</button><button v-if="activeTab === 'templates' && session.can('courses.write')" class="org-primary" :disabled="locked" @click="openTemplate()"><OrgIcon name="plus" :size="17" />新建教学模板</button><button v-if="activeTab === 'assignments' && session.can('assignments.write')" class="org-primary" :disabled="locked" @click="openAssignment()"><OrgIcon name="plus" :size="17" />发布作业</button></div></div>
@@ -410,6 +500,7 @@ onBeforeUnmount(() => { disposed = true; submissionVersion++; writeVersion++; wo
     </OrgModal>
     <OrgModal :open="!!confirmPlan" :title="'确认' + (confirmPlan?.label || '提交')" width="560px" :busy="saving" @close="confirmPlan = null"><p class="curriculum-confirm-summary">{{ confirmPlan?.summary }}</p><p class="curriculum-help">提交期间会保留本次内容。若结果未确认，将先查询原记录。</p><template #footer><button class="org-secondary" :disabled="saving" @click="confirmPlan = null">返回修改</button><button class="org-primary" :disabled="saving" @click="confirmWrite">{{ saving ? '正在提交…' : '确认提交' }}</button></template></OrgModal>
     <OrgModal :open="submissionPreviewOpen" title="学生作品只读预览" width="1050px" @close="closeSubmissionPreview"><p v-if="submissionPreviewLoading" role="status">正在读取学生作品…</p><div v-if="submissionPreviewError" class="org-error" role="alert">{{ submissionPreviewError }}<button class="org-secondary" @click="previewSubmissionWork">重新读取作品预览</button></div><WorkPreview v-if="submissionPreview" :detail="submissionPreview" /></OrgModal>
-    <OrgModal :open="recoveryOpen && !!recovery" :title="recovery?.conflict ? '核对最新记录' : '核对原操作结果'" width="680px" :busy="checking" :closable="false"><p class="curriculum-help">{{ recovery?.conflict ? '最新记录与编辑时不同。原输入仍保留，请核对后决定是否载入最新内容。' : '页面不会重复发送本次操作。找到记录后，请确认当前保存结果。' }}</p><p v-if="checking" role="status">正在查询原记录…</p><div v-if="recoveryError" class="org-error" role="alert">{{ recoveryError }}</div><div v-if="recovered" class="curriculum-recovered"><strong>{{ recoveredTitle }}</strong><p>最近记录时间：{{ displayDate(recoveredTime) }}</p><p v-if="'status' in recovered">状态：{{ statusLabel(recovered.status) }}</p><p v-if="'lessons' in recovered">课时：{{ recovered.lessons?.length || 0 }}</p><p v-if="'feedback' in recovered" class="curriculum-prose">{{ recovered.score }} 分 · {{ recovered.feedback }}</p><p v-if="'summary' in recovered" class="curriculum-prose">{{ recovered.summary }}</p></div><template #footer><button class="org-secondary" :disabled="checking" @click="deferRecovery">稍后核对</button><button class="org-secondary" :disabled="checking" @click="checkRecovery">重新查询</button><button class="org-primary" :disabled="checking || !recoveryReady" @click="acceptRecovery">{{ recovery?.conflict ? '载入最新内容' : '确认查询到的结果' }}</button></template></OrgModal>
+    <OrgModal :open="recoveryOpen && !!recovery" :title="recovery?.conflict ? '核对最新记录' : '核对原操作结果'" width="680px" :busy="checking" :closable="false"><p class="curriculum-help">{{ recovery?.conflict ? '系统仅保留请求标识与编辑时版本，不保存本次正文。请读取最新记录核对；若目标已删除或无法读取，可放弃本次未保存的修改。' : '页面不会重复发送本次操作。找到记录后，请确认当前保存结果。' }}</p><p v-if="checking" role="status">正在查询原记录…</p><div v-if="recoveryError" class="org-error" role="alert">{{ recoveryError }}</div><div v-if="recovered" class="curriculum-recovered"><strong>{{ recoveredTitle }}</strong><p>最近记录时间：{{ displayDate(recoveredTime) }}</p><p v-if="'status' in recovered">状态：{{ statusLabel(recovered.status) }}</p><p v-if="'lessons' in recovered">课时：{{ recovered.lessons?.length || 0 }}</p><p v-if="'feedback' in recovered" class="curriculum-prose">{{ recovered.score }} 分 · {{ recovered.feedback }}</p><p v-if="'summary' in recovered" class="curriculum-prose">{{ recovered.summary }}</p></div><template #footer><button v-if="recovery?.conflict" class="org-text-btn danger" :disabled="checking" @click="abandonConflict">放弃本次修改</button><button v-if="manualEndAvailable" class="org-text-btn danger" @click="openManualEnd">人工结束未知状态</button><button class="org-secondary" :disabled="checking" @click="deferRecovery">稍后核对</button><button class="org-secondary" :disabled="checking" @click="checkRecovery">重新查询</button><button class="org-primary" :disabled="checking || !recoveryReady" @click="acceptRecovery">{{ recovery?.conflict ? '载入最新内容' : '确认查询到的结果' }}</button></template></OrgModal>
+    <OrgUnknownCommandExitModal :open="manualEndOpen && !!recovery" :busy="checking || saving" :error="manualEndError" @close="cancelManualEnd" @confirm="confirmManualEnd" />
   </div>
 </template>

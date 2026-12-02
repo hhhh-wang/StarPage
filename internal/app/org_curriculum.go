@@ -12,20 +12,9 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
-type OrgCourseInput struct {
-	Title             string             `json:"title"`
-	Summary           string             `json:"summary"`
-	Grade             string             `json:"grade"`
-	Category          string             `json:"category"`
-	Level             string             `json:"level"`
-	Status            string             `json:"status"`
-	CoverURL          string             `json:"coverUrl"`
-	Lessons           []education.Lesson `json:"lessons"`
-	ExpectedUpdatedAt *time.Time         `json:"expectedUpdatedAt,omitempty"`
-	RequestKey        string             `json:"requestKey,omitempty"`
-}
+type OrgCourseInput = education.InstitutionCourseInput
 
-func (s *Service) UpsertOrgCourse(actor identity.Actor, courseID string, input OrgCourseInput) (*education.Course, error) {
+func (s *Service) upsertOrgCourseMemory(actor identity.Actor, courseID string, input OrgCourseInput) (*education.Course, error) {
 	var err error
 	input.RequestKey, err = orgadmin.ValidateRequestKey(input.RequestKey)
 	if err != nil {

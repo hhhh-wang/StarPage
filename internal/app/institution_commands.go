@@ -35,7 +35,7 @@ func (s *Service) CreateOrgMemberContext(ctx context.Context, actor identity.Act
 		})
 		return memberCommandView(value), err
 	}
-	return s.CreateOrgMember(actor, input)
+	return s.createOrgMemberMemory(actor, input)
 }
 
 func (s *Service) ImportOrgMembersContext(ctx context.Context, actor identity.Actor, inputs []CreateOrgMemberInput) (*identity.OrgMemberImportResult, error) {
@@ -47,7 +47,7 @@ func (s *Service) ImportOrgMembersContext(ctx context.Context, actor identity.Ac
 	if err := s.RequireOrgPermission(actor, "members.write"); err != nil {
 		return nil, err
 	}
-	created, failed := s.ImportOrgMembers(actor, inputs)
+	created, failed := s.importOrgMembersMemory(actor, inputs)
 	result := &identity.OrgMemberImportResult{Created: make([]identity.MemberProfile, 0, len(created)), Failed: failed}
 	for _, value := range created {
 		result.Created = append(result.Created, identity.MemberProfile{Member: value.Member, User: value.User})
@@ -92,7 +92,7 @@ func (s *Service) CreateOrgClassContext(ctx context.Context, actor identity.Acto
 			return repository.CreateInstitutionClass(ctx, actor, input)
 		})
 	}
-	return s.CreateOrgClass(actor, input)
+	return s.createOrgClassMemory(actor, input)
 }
 
 func (s *Service) CreateOrgAssignmentContext(ctx context.Context, actor identity.Actor, input CreateAssignmentInput) (*education.Assignment, error) {
@@ -101,7 +101,7 @@ func (s *Service) CreateOrgAssignmentContext(ctx context.Context, actor identity
 			return repository.CreateInstitutionAssignment(ctx, actor, input)
 		})
 	}
-	return s.CreateOrgAssignment(actor, input)
+	return s.createOrgAssignmentMemory(actor, input)
 }
 
 func (s *Service) SetLessonCompletionContext(ctx context.Context, actor identity.Actor, courseID, lessonID string, completed bool) (*CourseLearningProgress, error) {
@@ -119,7 +119,7 @@ func (s *Service) SubmitAssignmentContext(ctx context.Context, actor identity.Ac
 			return repository.SubmitInstitutionAssignment(ctx, actor, assignmentID, input)
 		})
 	}
-	return s.SubmitAssignment(actor.UserID, assignmentID, input)
+	return s.submitAssignmentMemory(actor.UserID, assignmentID, input)
 }
 
 func (s *Service) ReviewAssignmentSubmissionContext(ctx context.Context, actor identity.Actor, submissionID string, input ReviewSubmissionInput) (*education.AssignmentSubmission, error) {

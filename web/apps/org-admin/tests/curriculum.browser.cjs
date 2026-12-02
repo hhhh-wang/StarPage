@@ -11,17 +11,25 @@ const assignment = () => ({ id: 'assignment-one', organizationId: 'org-test', cl
 const submission = extra => ({ id: 'submission-one', assignmentId: 'assignment-one', organizationId: 'org-test', classId: 'class-1', studentId: 'student-one', studentName: '测试学生', workId: 'work-one', content: '我观察了校园的小树', status: 'submitted', submittedAt: '2026-01-01T00:00:00.123456789Z', ...extra });
 const work = () => ({ id: 'work-one', ownerId: 'student-one', ownerName: '测试学生', title: '校园小树星页', type: 'book', status: 'draft', coverUrl: '', ratio: '4:3', pageCount: 1, likeCount: 0, viewCount: 0, updatedAt: '2026-01-01T00:00:00Z' });
 const preview = () => ({ work: work(), document: { schemaVersion: 1, workId: 'work-one', revision: 3, updatedAt: '2026-01-01T00:00:00Z', meta: { title: '校园小树星页', author: '测试学生', ratio: '4:3' }, pages: [{ id: 'page-one', index: 0, kind: 'page', ratio: '4:3', background: '', backgroundColor: '#e2f0e8', narration: '小树在春天长高了', objects: [{ id: 'caption', type: 'text', x: 80, y: 90, width: 1000, height: 160, rotation: 0, zIndex: 1, visible: true, name: '旁白', props: { text: '小树的春天', fontFamily: 'Microsoft YaHei', fontSize: 68, color: '#234536' } }] }] } });
-function scenario() { return { permissions: [...allowed], role: 'org_admin', failTemplates: false, unknown: false, receipt: null, courses: [course(1), course(2, { schoolId: '' })], classes: Array.from({ length: 12 }, (_, i) => classGroup(i + 1)), templates: [template()], assignments: [assignment()], submissions: [submission()], requests: [], writes: [] }; }
+function scenario() { return { permissions: [...allowed], role: 'org_admin', actorId: 'principal-test', failTemplates: false, unknown: false, conflict: false, receipt: null, commandReads: 0, operationReads: 0, courses: [course(1), course(2, { schoolId: '' })], classes: Array.from({ length: 12 }, (_, i) => classGroup(i + 1)), templates: [template()], assignments: [assignment()], submissions: [submission()], requests: [], writes: [] }; }
 async function prepare(t, state) {
   const app = await openApp(t, async (request, url) => {
     state.requests.push({ path: url.pathname, method: request.method() });
-    if (url.pathname === '/api/org/v1/auth/me') return { data: { admin: { id: 'principal-test', organizationId: 'org-test', displayName: '测试机构教师', status: 'active', role: state.role }, organization: { id: 'org-test', name: '测试星页学校', code: 'ORG_TEST', status: 'active', brandColor: '#2e6b56' }, permissions: state.permissions } };
+    if (url.pathname === '/api/org/v1/auth/me') return { data: { admin: { id: state.actorId, organizationId: 'org-test', displayName: '测试机构教师', status: 'active', role: state.role }, organization: { id: 'org-test', name: '测试星页学校', code: 'ORG_TEST', status: 'active', brandColor: '#2e6b56' }, permissions: state.permissions } };
     if (url.pathname === '/api/v1/public/config') return { data: { environment: 'test' } };
     if (url.pathname.endsWith('/preview')) return { data: preview() };
-    if (url.pathname.includes('/operations/')) return state.receipt ? { data: state.receipt } : { status: 404, message: '尚未找到原请求' };
+    if (url.pathname.startsWith('/api/org/v1/curriculum-commands/')) {
+      state.commandReads++;
+      return state.receipt ? { data: state.receipt } : { status: 404, code: 1404, message: '尚未找到原请求' };
+    }
+    if (url.pathname.includes('/operations/')) {
+      state.operationReads++;
+      return { status: 500, message: '课程与模板恢复不得读取通用操作记录' };
+    }
     if (request.method() !== 'GET') {
       const input = request.postDataJSON(); state.writes.push({ path: url.pathname, method: request.method(), input });
       if (state.unknown) return { status: 503, code: 1504, message: '操作结果待核对' };
+      if (state.conflict) { if (url.pathname === '/api/org/v1/courses/course-1') state.courses = []; return { status: 409, code: 1409, message: '课程已被其他管理员修改' }; }
       if (url.pathname === '/api/org/v1/courses') { const next = course(3, { ...input, updatedAt: '2026-01-02T00:00:00Z' }); state.courses.push(next); return { data: next }; }
       if (url.pathname === '/api/org/v1/courses/course-1') { state.courses[0] = { ...state.courses[0], ...input, updatedAt: '2026-01-02T00:00:00Z' }; return { data: state.courses[0] }; }
       if (url.pathname.endsWith('/use')) { state.templates[0].usageCount++; return { data: state.templates[0] }; }
@@ -70,13 +78,48 @@ test('机构课程构建：完整课时编辑、原版本确认、未知创建�
   const input = state.writes[0].input; assert.equal(input.expectedUpdatedAt, '2026-01-01T00:00:00.123456789Z'); assert.equal(input.lessons[0].id, 'lesson-1'); assert.equal(input.lessons[0].content, '更新后的教学正文'); assert.equal(input.lessons[0].videoUrl, '/updated-lesson.mp4');
   await page.getByRole('button', { name: '新建校本课程', exact: true }).click(); const create = page.getByRole('dialog', { name: '新建校本课程', exact: true });
   await create.getByLabel('课程标题', { exact: true }).fill('待核对的草稿课程'); state.unknown = true; await create.getByRole('button', { name: '保存并确认', exact: true }).click(); await confirm.getByRole('button', { name: '确认提交', exact: true }).click();
-  const recovery = page.getByRole('dialog', { name: '核对原操作结果', exact: true }); await recovery.waitFor(); await recovery.getByText('暂未找到原操作的完成记录，结果仍未确认。请稍后重新查询。', { exact: true }).waitFor();
+  const recovery = page.getByRole('dialog', { name: '核对原操作结果', exact: true }); await recovery.waitFor(); await recovery.getByText(/原操作回执当前返回 404/).waitFor();
   assert.equal(await recovery.getByRole('button', { name: '确认查询到的结果', exact: true }).isDisabled(), true); const count = state.writes.length;
+  await recovery.getByRole('button', { name: '人工结束未知状态', exact: true }).click();
+  const manualExit = page.getByRole('dialog', { name: '人工结束未知状态？', exact: true }); await manualExit.waitFor();
+  await manualExit.getByText('404 不能证明操作没有写入。', { exact: true }).waitFor(); await app.widths('/courses unknown exit', manualExit);
+  await manualExit.getByRole('button', { name: '继续核对', exact: true }).click(); await manualExit.waitFor({ state: 'hidden' }); await recovery.waitFor();
   await recovery.getByRole('button', { name: '重新查询', exact: true }).click(); assert.equal(state.writes.length, count);
-  const requestKey = state.writes.at(-1).input.requestKey; state.courses.push(course(3, { title: '待核对的草稿课程', status: 'draft', lessons: [] })); state.receipt = { requestKey, organizationId: 'org-test', actorId: 'principal-test', kind: 'course.create', resourceId: 'course-3', status: 'succeeded' };
+  const requestKey = state.writes.at(-1).input.requestKey, recoveredCourse = course(3, { title: '待核对的草稿课程', status: 'draft', lessons: [] });
+  state.courses.push(recoveredCourse);
+  state.receipt = { requestKey, kind: 'course.create', course: recoveredCourse };
   await recovery.getByRole('button', { name: '重新查询', exact: true }).click(); await recovery.getByRole('button', { name: '确认查询到的结果', exact: true }).click(); await recovery.waitFor({ state: 'hidden' }); assert.equal(state.writes.length, count);
+  assert.equal(state.operationReads, 0, '课程恢复必须使用强类型命令回执入口');
+  assert.ok(state.commandReads >= 3, '课程恢复应只通过原请求命令端点查询');
+  state.receipt = null;
+  await page.getByRole('button', { name: '新建校本课程', exact: true }).click(); const manualCreate = page.getByRole('dialog', { name: '新建校本课程', exact: true });
+  await manualCreate.getByLabel('课程标题', { exact: true }).fill('人工结束本地未知状态'); await manualCreate.getByRole('button', { name: '保存并确认', exact: true }).click(); await confirm.getByRole('button', { name: '确认提交', exact: true }).click();
+  await recovery.waitFor(); await recovery.getByRole('button', { name: '人工结束未知状态', exact: true }).click(); await manualExit.waitFor();
+  const writesBeforeManualExit = state.writes.length; await manualExit.getByRole('button', { name: '我已核对，结束本地未知状态', exact: true }).click();
+  await manualExit.waitFor({ state: 'hidden' }); await recovery.waitFor({ state: 'hidden' }); assert.equal(state.writes.length, writesBeforeManualExit);
+  assert.equal(await manualCreate.getByRole('button', { name: '保存并确认', exact: true }).isEnabled(), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('starpage.org.curriculum.recovery:org-test:principal-test')), null);
+  await manualCreate.getByRole('button', { name: '关闭对话框', exact: true }).click(); await manualCreate.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '新建校本课程', exact: true }).click(); const isolatedCreate = page.getByRole('dialog', { name: '新建校本课程', exact: true });
+  await isolatedCreate.getByLabel('课程标题', { exact: true }).fill('账号切换隔离的未知课程'); await isolatedCreate.getByRole('button', { name: '保存并确认', exact: true }).click(); await confirm.getByRole('button', { name: '确认提交', exact: true }).click(); await recovery.waitFor();
+  state.actorId = 'other-actor'; await page.goto('http://starpage.test/courses?tab=courses'); await page.getByRole('heading', { name: '校本观察课程 1', exact: true }).waitFor();
+  assert.equal(await page.getByText('有一项操作等待核对', { exact: true }).count(), 0); assert.equal(await page.getByRole('button', { name: '人工结束未知状态', exact: true }).count(), 0);
+  state.actorId = 'principal-test'; await page.goto('http://starpage.test/courses?tab=courses'); await recovery.waitFor(); await recovery.getByRole('button', { name: '人工结束未知状态', exact: true }).waitFor();
+  await recovery.getByRole('button', { name: '人工结束未知状态', exact: true }).click(); await manualExit.waitFor(); await manualExit.getByRole('button', { name: '我已核对，结束本地未知状态', exact: true }).click(); await recovery.waitFor({ state: 'hidden' });
   state.unknown = false; await clickTab(page, '教学模板'); await page.getByRole('button', { name: '使用并复制', exact: true }).click(); const use = page.getByRole('dialog', { name: '确认使用并复制模板', exact: true }); await use.getByRole('button', { name: '确认提交', exact: true }).click(); await use.waitFor({ state: 'hidden' });
   assert.equal(state.templates[0].usageCount, 1); assert.match(state.writes.at(-1).input.requestKey, /^[A-Za-z0-9_-]{8,100}$/); app.finish();
+});
+
+test('机构课程构建：明确冲突后目标删除仍可放弃修改并继续操作', { timeout: 45000 }, async t => {
+  const state = scenario(), app = await prepare(t, state), { page } = app;
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto('http://starpage.test/courses?tab=courses'); await page.getByRole('button', { name: '编辑课程', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '编辑校本课程', exact: true }); await editor.waitFor();
+  await editor.getByLabel('教学正文', { exact: true }).fill('目标删除后的冲突输入'); await editor.getByRole('button', { name: '保存并确认', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: '确认保存课程', exact: true }); state.conflict = true; await confirm.getByRole('button', { name: '确认提交', exact: true }).click();
+  const recovery = page.getByRole('dialog', { name: '核对最新记录', exact: true }); await recovery.waitFor(); await recovery.getByText('最新记录已不可读，请重新读取当前目录后再操作。', { exact: true }).waitFor();
+  await recovery.getByRole('button', { name: '放弃本次修改', exact: true }).click(); await recovery.waitFor({ state: 'hidden' }); await editor.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: '新建校本课程', exact: true }).click(); await page.getByRole('dialog', { name: '新建校本课程', exact: true }).waitFor(); app.finish();
 });
 
 test('机构课程构建：零分点评、原时间精度与真实学生作品预览', { timeout: 45000 }, async t => {

@@ -43,7 +43,7 @@ func (s *Service) OrgTemplates(actor identity.Actor, query, status string) []edu
 	return result
 }
 
-func (s *Service) UpsertOrgTemplate(actor identity.Actor, templateID string, input OrgTemplateInput) (*education.OrgTemplate, error) {
+func (s *Service) upsertOrgTemplateMemory(actor identity.Actor, templateID string, input OrgTemplateInput) (*education.OrgTemplate, error) {
 	var err error
 	input.RequestKey, err = orgadmin.ValidateRequestKey(input.RequestKey)
 	if err != nil {
@@ -109,7 +109,7 @@ func (s *Service) UseOrgTemplate(actor identity.Actor, templateID string) (*educ
 	return s.UseOrgTemplateWithKey(actor, templateID, "")
 }
 
-func (s *Service) UseOrgTemplateWithKey(actor identity.Actor, templateID, requestKey string) (*education.OrgTemplate, error) {
+func (s *Service) useOrgTemplateMemory(actor identity.Actor, templateID, requestKey string) (*education.OrgTemplate, error) {
 	key, err := orgadmin.ValidateRequestKey(requestKey)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())

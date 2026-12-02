@@ -112,6 +112,9 @@ func (s *StateStore) createOrgMemberCommand(ctx context.Context, tx pgx.Tx, acto
 			return nil, nil, err
 		}
 	}
+	if err := syncOrgCourseMediaUsersForMember(ctx, tx, actor.OrganizationID, profile.User.ID); err != nil {
+		return nil, nil, err
+	}
 	if err := insertOrgMemberCommandAliases(ctx, tx, profile); err != nil {
 		return nil, nil, err
 	}
@@ -309,6 +312,11 @@ func (s *StateStore) SetOrgMemberStatusCommand(ctx context.Context, actor identi
 				return nil, err
 			}
 			patches = append(patches, audit)
+		}
+		if input.Status == identity.StatusActive {
+			if err := syncOrgCourseMediaUsersForMember(ctx, tx, actor.OrganizationID, next.User.ID); err != nil {
+				return nil, err
+			}
 		}
 		if key != "" {
 			receipt, err := writeOrgCommandReceipt(ctx, tx, actor, key, "member.status", digest, next.Member.ID, next.User.ID, 0, now, next)

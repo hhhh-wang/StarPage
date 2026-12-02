@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +47,9 @@ func readOrgCommandReceipt(ctx context.Context, tx pgx.Tx, actor identity.Actor,
 	value, err := decodeDomainRow[orgadmin.StoredOperation](body, nil)
 	if err != nil {
 		return nil, err
+	}
+	if bytes.Equal(bytes.TrimSpace(value.Result), []byte("null")) {
+		value.Result = nil
 	}
 	if value.OrganizationID != actor.OrganizationID || value.ActorID != orgCommandSubject(actor) || value.RequestKey != key || kind != "" && value.Kind != kind || digest != "" && value.Digest != digest {
 		return nil, apperr.Conflict("相同请求标识已用于其他机构操作，请先核对原结果")

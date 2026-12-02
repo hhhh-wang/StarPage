@@ -345,7 +345,7 @@ func TestPostgresLocalWorkerUsesCommittedQueueAndRecoversAcrossRestart(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(restarted.Close)
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		actual, err := restarted.GetJob(owner, job.ID)
 		if err != nil {

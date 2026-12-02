@@ -30,17 +30,20 @@ function evaluate(source, modules, extras = {}) {
 }
 const values = evaluate(fs.readFileSync(path.join(__dirname, '../src/views/courses/values.ts'), 'utf8'), {});
 const workModel = evaluate(fs.readFileSync(path.join(__dirname, '../src/views/works/model.ts'), 'utf8'), {});
+const recoverySource = fs.readFileSync(path.join(__dirname, '../src/lib/org-command-recovery.ts'), 'utf8');
 function mount(api, session = sessionFixture(), extras = {}) {
   const filename = path.join(__dirname, '../src/views/CoursesView.vue'), guards = [], notices = [], events = new Map(), storage = new Map();
   const route = vue.reactive({ query: { tab: 'classes' } });
+  const commandRecovery = evaluate(recoverySource, {}, { sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } });
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
   const component = evaluate(compileScript(descriptor, { id: 'curriculum' }).content, {
     vue, 'vue-router': { onBeforeRouteLeave: guard => guards.push(guard), useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query; } }) },
     '@starpage/api-client': { ApiError, formatApiError: failure => failure.message }, '../lib/api': { api, API_BASE_URL: '' }, '../stores/session': { useOrgSession: () => session }, '../stores/toast': { useOrgToast: () => ({ success: value => notices.push(value), error: value => notices.push(value) }) }, './courses/values': values, './works/model': workModel,
+    '../lib/org-command-recovery': commandRecovery,
   }, { window: { location: { origin: 'https://org.example.invalid' }, confirm: () => true, addEventListener: (key, value) => events.set(key, value), removeEventListener: key => events.delete(key) }, sessionStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) }, navigator: { clipboard: { writeText: async () => {} } }, ...extras }).default;
   let state;
   const app = renderer.createApp({ ...component, setup(props, context) { state = component.setup(props, context); return () => null; } }); app.mount({});
-  return { state, session, route, guards, notices, events, storage, unmount: () => app.unmount() };
+  return { state, session, route, guards, notices, events, storage, commandRecovery, unmount: () => app.unmount() };
 }
 function apiFixture(extra = {}) {
   const data = { classes: [classGroup()], courses: [course()], templates: [template()], assignments: [assignment()], members: [{ member: { id: 'member-teacher', organizationId: 'org-test', userId: 'teacher-one', role: 'teacher', status: 'active' }, user: { id: 'teacher-one', organizationId: 'org-test', role: 'teacher', status: 'active', nickname: '测试教师' } }], works: [work()], submissions: [submission()], ...extra };
@@ -81,22 +84,145 @@ test('课程保存：原纳秒版本、提交快照、busy互斥和失败保留�
   assert.equal(app.state.courseForm.title, '迟到输入'); assert.equal(app.state.recovery.value, null); assert.match(app.state.formError.value, /正文拒绝/);
 });
 
-test('课程创建未知结果：404不解锁不重发，原请求成功后读取准确记录', async t => {
-  const fixture = apiFixture(); let writes = 0, key, receipt = null;
+test('课程创建未知结果：只恢复原课程命令回执，404不解锁且不重发', async t => {
+  const fixture = apiFixture(); let writes = 0, key, command = null;
   fixture.api.post = async (url, body) => { writes++; key = body.requestKey; throw new ApiError('结果未确认', 503, 1504); };
-  const original = fixture.api.get; fixture.api.get = async (url, query) => { if (url.includes('/operations/')) { if (!receipt) throw new ApiError('没有记录', 404); return receipt; } return original(url, query); };
+  const original = fixture.api.get; fixture.api.get = async (url, query) => { if (url.includes('/curriculum-commands/')) { fixture.calls.push({ method: 'get', url }); if (!command) throw new ApiError('没有记录', 404); return command; } return original(url, query); };
   const app = mount(fixture.api); t.after(app.unmount); await settle(); app.state.openCourse(); app.state.courseForm.title = '新课程'; app.state.saveEditor(); await app.state.confirmWrite(); await settle();
   await app.state.checkRecovery(); assert.equal(app.state.recoveryReady.value, false); app.state.saveEditor(); await app.state.confirmWrite(); assert.equal(writes, 1);
-  fixture.data.courses.push(course({ id: 'created-course', title: '新课程', status: 'draft', lessons: [] })); receipt = { requestKey: key, kind: 'course.create', resourceId: 'created-course', organizationId: 'org-test', actorId: 'principal-test', status: 'succeeded' };
+  const created = course({ id: 'created-course', title: '新课程', status: 'draft', lessons: [] }); fixture.data.courses.push(created);
+  command = { requestKey: key, kind: 'course.create', course: created };
   await app.state.checkRecovery(); assert.equal(app.state.recoveryReady.value, true); app.state.acceptRecovery(); assert.equal(app.state.recovery.value, null); assert.equal(writes, 1);
+  assert.equal(fixture.calls.some(call => call.url.includes('/operations/')), false);
+  assert.equal(fixture.calls.some(call => call.url.includes('/curriculum-commands/' + key)), true);
 });
 
-test('课程未知编辑：其他修改不证明本次成功，只有当前内容匹配才能确认', async t => {
-  const fixture = apiFixture(); let writes = 0, submitted;
+test('课程与模板未知回执：404前不可人工结束，取消保留，确认只清本地且账号隔离', async t => {
+  const fixture = apiFixture(), session = sessionFixture();
+  let writes = 0, deferNextLookup = false, receiptGate = deferred();
+  fixture.api.post = async () => { writes++; throw new ApiError('结果未确认', 503, 1504); };
+  const original = fixture.api.get;
+  fixture.api.get = async (url, query) => {
+    if (!url.includes('/curriculum-commands/')) return original(url, query);
+    fixture.calls.push({ method: 'get', url });
+    if (deferNextLookup) { deferNextLookup = false; return receiptGate.promise; }
+    throw new ApiError('回执暂时不存在', 404);
+  };
+  const app = mount(fixture.api, session); t.after(app.unmount); await settle();
+
+  deferNextLookup = true;
+  app.state.openCourse(); app.state.courseForm.title = '等待明确 404 的课程'; app.state.saveEditor();
+  const firstWrite = app.state.confirmWrite(); await settle();
+  assert.equal(writes, 1); assert.equal(app.state.checking.value, true);
+  assert.equal(app.state.manualEndAvailable.value, false); app.state.openManualEnd(); assert.equal(app.state.manualEndOpen.value, false);
+  receiptGate.reject(new ApiError('回执暂时不存在', 404)); await firstWrite; await settle();
+  assert.equal(app.state.manualEndAvailable.value, true); assert.equal(app.state.locked.value, true); assert.equal(app.storage.size, 1);
+
+  app.state.openManualEnd(); assert.equal(app.state.manualEndOpen.value, true); app.state.cancelManualEnd();
+  assert.equal(app.state.recovery.value.kind, 'course.create'); assert.equal(app.state.locked.value, true); assert.equal(app.storage.size, 1);
+  const callsBeforeConfirm = fixture.calls.length;
+  app.state.openManualEnd(); app.state.confirmManualEnd();
+  assert.equal(app.state.recovery.value, null); assert.equal(app.state.locked.value, false); assert.equal(app.storage.size, 0);
+  assert.equal(writes, 1); assert.equal(fixture.calls.length, callsBeforeConfirm, '人工结束不得删除回执或重发写请求');
+
+  app.state.closeEditor(true); app.state.openTemplate(); app.state.templateForm.title = '等待明确 404 的模板'; app.state.saveEditor(); await app.state.confirmWrite(); await settle();
+  assert.equal(writes, 2); assert.equal(app.state.recovery.value.kind, 'template.create'); assert.equal(app.state.manualEndAvailable.value, true);
+  app.state.openManualEnd(); app.state.confirmManualEnd();
+  assert.equal(app.state.recovery.value, null); assert.equal(app.state.locked.value, false); assert.equal(app.storage.size, 0); assert.equal(writes, 2);
+
+  app.state.closeEditor(true); receiptGate = deferred(); deferNextLookup = true;
+  app.state.openCourse(); app.state.courseForm.title = '账号切换中的迟到 404'; app.state.saveEditor();
+  const switchedWrite = app.state.confirmWrite(); await settle(); assert.equal(app.state.checking.value, true);
+  session.admin.id = 'other-actor'; session.generation++; await settle();
+  assert.equal(app.state.recovery.value, null); assert.equal(app.state.manualEndAvailable.value, false); assert.equal(app.state.manualEndOpen.value, false);
+  receiptGate.reject(new ApiError('迟到回执不存在', 404)); await switchedWrite; await settle();
+  assert.equal(app.state.recovery.value, null); assert.equal(app.state.manualEndAvailable.value, false); assert.equal(writes, 3);
+});
+
+test('课程未知编辑：当前列表变化不冒充原结果，只以课程命令回执确认', async t => {
+  const fixture = apiFixture(); let writes = 0, submitted, command = null;
   fixture.api.patch = async (url, body) => { writes++; submitted = copy(body); fixture.data.courses = [course({ title: '其他人的修改', updatedAt: '2026-01-02T00:00:00Z' })]; throw new ApiError('结果未确认', 503, 1504); };
+  const original = fixture.api.get; fixture.api.get = async (url, query) => { if (url.includes('/curriculum-commands/')) { if (!command) throw new ApiError('没有记录', 404); return command; } return original(url, query); };
   const app = mount(fixture.api); t.after(app.unmount); await settle(); app.state.openCourse(app.state.courses.value[0]); app.state.courseForm.title = '本次要保存'; app.state.saveEditor(); await app.state.confirmWrite(); await settle(); await app.state.checkRecovery();
-  assert.equal(app.state.recoveryReady.value, false); assert.match(app.state.recoveryError.value, /不同|核对/);
-  fixture.data.courses = [course({ ...submitted, updatedAt: '2026-01-02T00:00:00Z' })]; await app.state.checkRecovery(); assert.equal(app.state.recoveryReady.value, true); assert.equal(writes, 1);
+  assert.equal(app.state.recoveryReady.value, false); assert.match(app.state.recoveryError.value, /原操作|核对/); assert.match(submitted.requestKey, /^[\da-f-]{36}$/);
+  command = { requestKey: submitted.requestKey, kind: 'course.update', course: course({ ...submitted, updatedAt: '2026-01-02T00:00:00Z' }) };
+  await app.state.checkRecovery(); assert.equal(app.state.recoveryReady.value, true); assert.equal(writes, 1);
+  assert.equal(fixture.calls.some(call => call.url.includes('/operations/')), false);
+});
+
+test('课程明确版本冲突：直接载入最新列表，不查询未写入的命令回执', async t => {
+  const fixture = apiFixture(); let writes = 0, commandReads = 0;
+  fixture.api.patch = async () => {
+    writes++;
+    fixture.data.courses = [course({ title: '其他管理员的最新课程', updatedAt: '2026-01-03T00:00:00.123456789Z' })];
+    throw new ApiError('课程已被修改，请重新读取后核对', 409);
+  };
+  const original = fixture.api.get;
+  fixture.api.get = async (url, query) => {
+    if (url.includes('/curriculum-commands/')) { commandReads++; throw new ApiError('版本冲突不会写入回执', 404); }
+    return original(url, query);
+  };
+  const app = mount(fixture.api); t.after(app.unmount); await settle();
+  app.state.openCourse(app.state.courses.value[0]); app.state.courseForm.title = '本次未保存'; app.state.saveEditor();
+  await app.state.confirmWrite(); await settle();
+  assert.equal(writes, 1); assert.equal(commandReads, 0);
+  assert.equal(app.state.recovery.value.conflict, true); assert.equal(app.state.recoveryReady.value, true);
+  assert.equal(app.state.recovered.value.title, '其他管理员的最新课程');
+  app.state.acceptRecovery();
+  assert.equal(app.state.editMode.value, 'course'); assert.equal(app.state.courseForm.title, '其他管理员的最新课程');
+});
+
+test('课程明确版本冲突后目标删除：可放弃修改并解除持久化恢复锁', async t => {
+  const fixture = apiFixture(); let writes = 0;
+  fixture.api.patch = async () => {
+    writes++;
+    fixture.data.courses = [];
+    throw new ApiError('课程已被其他管理员删除', 409);
+  };
+  const app = mount(fixture.api); t.after(app.unmount); await settle();
+  app.state.openCourse(app.state.courses.value[0]); app.state.courseForm.title = '目标删除后的冲突输入'; app.state.saveEditor();
+  await app.state.confirmWrite(); await settle();
+  assert.equal(writes, 1); assert.equal(app.state.recovery.value.conflict, true);
+  assert.equal(app.state.recoveryReady.value, false); assert.match(app.state.recoveryError.value, /已不可读/);
+  assert.equal(app.state.locked.value, true); assert.equal(app.storage.size, 1);
+  app.state.abandonConflict();
+  assert.equal(app.state.recovery.value, null); assert.equal(app.state.locked.value, false);
+  assert.equal(app.state.editMode.value, null); assert.equal(app.storage.size, 0);
+  app.state.openCourse(); assert.equal(app.state.editMode.value, 'course');
+});
+
+test('模板明确版本冲突：直接载入最新列表，不查询未写入的命令回执', async t => {
+  const fixture = apiFixture(); let writes = 0, commandReads = 0;
+  fixture.api.patch = async () => {
+    writes++;
+    fixture.data.templates = [template({ title: '其他管理员的最新模板', updatedAt: '2026-01-04T00:00:00.123456789Z' })];
+    throw new ApiError('模板已被修改，请重新读取后核对', 409);
+  };
+  const original = fixture.api.get;
+  fixture.api.get = async (url, query) => {
+    if (url.includes('/curriculum-commands/')) { commandReads++; throw new ApiError('版本冲突不会写入回执', 404); }
+    return original(url, query);
+  };
+  const app = mount(fixture.api); t.after(app.unmount); await settle();
+  app.state.openTemplate(app.state.templates.value[0]); app.state.templateForm.title = '本次未保存'; app.state.saveEditor();
+  await app.state.confirmWrite(); await settle();
+  assert.equal(writes, 1); assert.equal(commandReads, 0);
+  assert.equal(app.state.recovery.value.conflict, true); assert.equal(app.state.recoveryReady.value, true);
+  assert.equal(app.state.recovered.value.title, '其他管理员的最新模板');
+  app.state.acceptRecovery();
+  assert.equal(app.state.editMode.value, 'template'); assert.equal(app.state.templateForm.title, '其他管理员的最新模板');
+});
+
+test('课程和模板恢复：浏览器存储失败时在发送写请求前停止', async t => {
+  const fixture = apiFixture(); let writes = 0;
+  fixture.api.patch = async () => { writes++; throw new Error('不应发送'); };
+  const failingStorage = { getItem: () => null, setItem: () => { throw new Error('quota exceeded'); }, removeItem: () => {} };
+  const app = mount(fixture.api, sessionFixture(), { sessionStorage: failingStorage }); t.after(app.unmount); await settle();
+  app.state.openCourse(app.state.courses.value[0]); app.state.courseForm.title = '不能丢失恢复键'; app.state.saveEditor();
+  await app.state.confirmWrite();
+  assert.equal(writes, 0); assert.equal(app.state.confirmPlan.value, null); assert.equal(app.state.editMode.value, 'course');
+  assert.match(app.state.formError.value, /无法保存本次操作进度/);
+  assert.equal(fixture.calls.some(call => call.url.includes('/curriculum-commands/')), false);
 });
 
 test('班级和作业：课程所属班级、未来截止与发布字段完整校验', async t => {
@@ -112,6 +238,19 @@ test('模板使用：明确请求标识、一次计数与剪贴板失败反馈',
   fixture.api.post = async (url, input) => { writes++; body = input; return template({ usageCount: 1 }); };
   const app = mount(fixture.api, sessionFixture(), { navigator: { clipboard: { writeText: async () => { copied++; throw new Error('不能复制'); } } } }); t.after(app.unmount); await settle(); app.state.useTemplate(app.state.templates.value[0]); await app.state.confirmWrite(); await settle();
   assert.equal(writes, 1); assert.equal(copied, 1); assert.match(body.requestKey, /^[A-Za-z0-9_-]{8,100}$/); assert.match(app.state.copyMessage.value, /手动复制/);
+});
+
+test('模板使用次数冲突：明确 409 不进入无回执查询，并保留正文预览', async t => {
+  const fixture = apiFixture(); let writes = 0, commandReads = 0;
+  fixture.api.post = async () => { writes++; throw new ApiError('模板使用次数已达到上限', 409); };
+  const original = fixture.api.get;
+  fixture.api.get = async (url, query) => { if (url.includes('/curriculum-commands/')) commandReads++; return original(url, query); };
+  const app = mount(fixture.api); t.after(app.unmount); await settle();
+  app.state.useTemplate(app.state.templates.value[0]); await app.state.confirmWrite(); await settle();
+  assert.equal(writes, 1); assert.equal(commandReads, 0); assert.equal(app.state.recovery.value, null);
+  assert.equal(app.state.confirmPlan.value, null); assert.equal(app.state.templatePreview.value.id, 'template-one');
+  assert.match(app.notices.at(-1), /上限/);
+  assert.equal(app.storage.size, 0);
 });
 
 test('作业点评：合法零分、原提交与原点评时间、刷新选中版本', async t => {

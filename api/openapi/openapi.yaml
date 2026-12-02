@@ -2523,18 +2523,33 @@ paths:
       tags: [Organization, Education]
       operationId: createOrgCourse
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 courses.write。创建校本课程与完整课时，默认草稿；不会自动进入公共站。可携带 requestKey 去重，空标题课时拒绝而不静默删除。
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+      description: 需要当前 courses.write。当前机构、操作者、登记会话和权限在直接事务重新核对；按数组顺序保存完整课时、真实教师归属、作品引用及学习关系。requestKey 必填，用于去重并恢复原请求，同输入重放读取当前授权下的原课程，不重复创建或补造旧正文；未知时查询 curriculum-commands，不自动重发。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseCreateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgCourse" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/courses/{courseID}:
     patch:
       tags: [Organization, Education]
       operationId: updateOrgCourse
       security: [{ OrgBearerAuth: [] }]
-      description: 更新本机构课程、状态与完整课时；跨租户课程返回 404。expectedUpdatedAt 原样回传，冲突 409；课时 ID 不可属于其他课程，已有学习记录的课时不可直接删除。
+      description: 更新本机构课程、状态与完整课时；跨租户课程返回 404。requestKey 必填；预期版本按纳秒精确核对，旧请求回执先于版本检查。课时 ID 不可属于其他课程，已有学习记录的课时不能直接删除。课程、真实顺序及媒体授权在同一事务提交；requestKey 冻结本次实际课程结果，未知时查询 curriculum-commands，不自动重发。
       parameters: [{ name: courseID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgCourseUpdateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgCourse" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/curriculum-commands/{requestKey}:
+    get:
+      tags: [Organization, Education]
+      operationId: getOrgCurriculumCommandResult
+      security: [{ OrgBearerAuth: [] }]
+      description: 需要对应课程读取权限；在当前机构、操作者、登记会话和资源归属仍有效时读取本人课程或模板原请求。课程/模板更新返回冻结的本次结果；旧创建及模板使用只返回当前仍可授权的权威资源，并保持原计数不重放。响应不含摘要、权限版本或他人请求，成功与错误均 private,no-store；404 不证明写入未执行。
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/OrgRequestKey" } }]
+      responses:
+        "200": { $ref: "#/components/responses/OrgCurriculumCommandResult" }
+        "400": { $ref: "#/components/responses/OrgRecoveryError" }
+        "401": { $ref: "#/components/responses/OrgRecoveryError" }
+        "403": { $ref: "#/components/responses/OrgRecoveryError" }
+        "404": { $ref: "#/components/responses/OrgRecoveryError" }
+        "409": { $ref: "#/components/responses/OrgRecoveryError" }
+        "503": { $ref: "#/components/responses/OrgRecoveryError" }
   /api/org/v1/templates:
     get:
       tags: [Organization, Education]
@@ -2549,27 +2564,27 @@ paths:
       tags: [Organization, Education]
       operationId: createOrgTemplate
       security: [{ OrgBearerAuth: [] }]
-      description: 机构管理员创建教学内容模板；教师可读取和复用，但不能写入。
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+      description: 需要当前 courses.write；机构管理员在直接事务创建教学内容模板，教师可读取和复用但不能写入。requestKey 必填，同输入返回当前授权下的原资源，不重复创建或推定旧版本；未知时查询 curriculum-commands。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateCreateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgTemplate" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/templates/{templateID}:
     patch:
       tags: [Organization, Education]
       operationId: updateOrgTemplate
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 courses.write；更新本机构教学内容模板；跨租户模板返回 404。expectedUpdatedAt 保留原精度，版本变化返回 409；字段超长明确拒绝。
+      description: 需要当前 courses.write；更新本机构教学内容模板，跨租户模板返回 404。requestKey 必填；expectedUpdatedAt 保留原精度，版本变化返回 409；保留使用次数、创建者和原创建时间。requestKey 冻结本次实际模板结果，未知时查询 curriculum-commands，不自动重发。
       parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgTemplateUpdateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgTemplate" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/templates/{templateID}/use:
     post:
       tags: [Organization, Education]
       operationId: useOrgTemplate
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 courses.read；标记已发布模板被使用一次并累加使用次数；可携带 requestKey 去重，使用次数变化不改内容版本时间。
+      description: 需要当前 courses.read；requestKey 必填。先重新核对模板当前仍已发布且属于本机构，再读取原请求回执，旧键不能借归档模板重放。使用次数变化不改内容版本时间；同键不重复计数，未知时查询 curriculum-commands，不自动重发。
       parameters: [{ name: templateID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: false, content: { application/json: {schema: {type: object, properties: {requestKey: {$ref: "#/components/schemas/OrgRequestKey"}}}}} }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: {schema: {type: object, additionalProperties: false, required: [requestKey], properties: {requestKey: {$ref: "#/components/schemas/OrgRequestKey"}}}}}}
+      responses: { "200": { $ref: "#/components/responses/OrgTemplate" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/assignments:
     get: { tags: [Organization, Education], operationId: listOrgAssignments, security: [{ OrgBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
     post: { tags: [Organization, Education], operationId: createOrgAssignment, security: [{ OrgBearerAuth: [] }], description: 当前assignments.write/租户/登记会话和真实班级在直接事务核对，教师仅负责班级，关联课程须为该班已分配的已发布公共/本机构课程。requestKey原回执先检查，省略期限仅首次按当前时间加7天，重放保持原期限和结果；新请求期限必须未来。有效人数、作业、审计、原回执及兼容补丁一起提交，未知时查询原operations和当前作业，不自动重发。, requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OrgAssignmentInput"}}}}, responses: { "201": { $ref: "#/components/responses/InstitutionAssignment" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
@@ -2641,25 +2656,41 @@ paths:
       tags: [Organization, Education]
       operationId: createOrgExhibition
       security: [{ OrgBearerAuth: [] }]
-      description: 机构管理员创建跨班展映；作品必须属于当前机构有效成员且未删除，单场最多 50 部。
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+      description: 需要当前 works.write。创建本机构校内展映编排，默认草稿；选出作品只要求当前机构内可读，不要求已公开发布。requestKey 必填并冻结本次实际展映，同输入重放读取当前授权下原资源；未知时查询 exhibition-commands，不自动重发。
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionCreateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgExhibition" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/org/v1/exhibitions/{exhibitionID}:
     patch:
       tags: [Organization, Education]
       operationId: updateOrgExhibition
       security: [{ OrgBearerAuth: [] }]
-      description: 更新本机构展映、作品范围、起止日期与状态；跨租户展映返回 404。expectedUpdatedAt 校验原版本，字段超长或负排序拒绝且不部分修改。
+      description: 更新本机构展映、作品范围、起止日期与状态；跨租户展映返回 404。requestKey 必填；expectedUpdatedAt 按原精度校验，字段超长或负排序拒绝且不部分修改。展映、精确媒体引用、审计和本次冻结回执同事务；未知时查询 exhibition-commands，不自动重发。
       parameters: [{ name: exhibitionID, in: path, required: true, schema: { type: string } }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionUpdateInput" } } } }
+      responses: { "200": { $ref: "#/components/responses/OrgExhibition" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
     delete:
       tags: [Organization, Education]
       operationId: deleteOrgExhibition
       security: [{ OrgBearerAuth: [] }]
-      description: 删除展映编排；只删除展映引用，不删除参展作品。
+      description: 删除展映编排；只删除精确展映和素材引用，不删除参展作品。requestKey 与 expectedUpdatedAt 必填；同键不重复删除，未知时查询 exhibition-commands。
       parameters: [{ name: exhibitionID, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrgExhibitionDeleteInput" } } } }
+      responses: { "200": { description: 原展映删除的冻结强类型回执, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgExhibitionCommandResult" } } }] } } } }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/exhibition-commands/{requestKey}:
+    get:
+      tags: [Organization, Education]
+      operationId: getOrgExhibitionCommandResult
+      security: [{ OrgBearerAuth: [] }]
+      description: 需要当前 works.write；在机构、操作者、登记会话和原资源仍有效时读取本人展映创建、更新或删除结果。新回执冻结本次结果；旧创建只在当前展映仍属于本机构时返回权威记录并标记 legacy，不补造历史正文。响应 private,no-store，404 不证明写入未执行。
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/OrgRequestKey" } }]
+      responses:
+        "200": { $ref: "#/components/responses/OrgExhibitionCommandResult" }
+        "400": { $ref: "#/components/responses/OrgRecoveryError" }
+        "401": { $ref: "#/components/responses/OrgRecoveryError" }
+        "403": { $ref: "#/components/responses/OrgRecoveryError" }
+        "404": { $ref: "#/components/responses/OrgRecoveryError" }
+        "409": { $ref: "#/components/responses/OrgRecoveryError" }
+        "503": { $ref: "#/components/responses/OrgRecoveryError" }
   /api/org/v1/quota:
     get:
       tags: [Organization, Billing]
@@ -2672,9 +2703,24 @@ paths:
       tags: [Organization, Billing]
       operationId: allocateOrgPoints
       security: [{ OrgBearerAuth: [] }]
-      description: 需要当前 quota.write；管理员从机构年度积分池分配，教师从个人积分发给负责班级学生。写入账本、通知、审计与可选 requestKey 记录在同锁内完成，同键同内容不重复扣费，异内容冲突。运行仍是聚合快照，跨进程幂等待领域数据库仓储。
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [userId, points, reason], properties: { userId: { type: string }, points: { type: integer, minimum: 1, maximum: 1000000000 }, reason: { type: string, minLength: 1, maxLength: 200 }, requestKey: {$ref: "#/components/schemas/OrgRequestKey"} } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      description: 需要当前 quota.write；requestKey 必填。管理员从机构年度积分池分配，教师按当前负责班级从本人可支配批次按到期/创建顺序发放。账户、批次、全局追加账本、通知、审计和回执在同一直接事务；原请求先核对当前机构、操作者、登记会话、权限及请求摘要，命中即返回冻结结果，同键不重复扣费，异输入冲突。目标成员及教师班级关系只在首次执行且尚未命中回执时校验，后续停用、删除或调班不阻断原回执。未知时查询 quota/commands，不自动重发。
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [userId, points, reason, requestKey], properties: { userId: { type: string }, points: { type: integer, minimum: 1, maximum: 1000000000 }, reason: { type: string, minLength: 1, maxLength: 200 }, requestKey: {$ref: "#/components/schemas/OrgRequestKey"} } } } } }
+      responses: { "200": { description: 本次冻结配额与积分分配回执, content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgQuotaCommandResult" } } }] } } } }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "402": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+  /api/org/v1/quota/commands/{requestKey}:
+    get:
+      tags: [Organization, Billing]
+      operationId: getOrgQuotaCommandResult
+      security: [{ OrgBearerAuth: [] }]
+      description: 需要当前 quota.write；重验当前机构、操作者、登记会话、权限、请求类型与主体隔离后，仅返回本人原积分分配回执。目标成员后续停用、删除、调班或教师失去原班级责任不阻断已冻结回执。新回执包含本次可证明的双方余额事实；旧回执不含结果事实并标记 legacy，不按当前余额伪造历史。响应 private,no-store，404 不证明写入未执行。
+      parameters: [{ name: requestKey, in: path, required: true, schema: { $ref: "#/components/schemas/OrgRequestKey" } }]
+      responses:
+        "200": { $ref: "#/components/responses/OrgQuotaCommandResult" }
+        "400": { $ref: "#/components/responses/OrgRecoveryError" }
+        "401": { $ref: "#/components/responses/OrgRecoveryError" }
+        "403": { $ref: "#/components/responses/OrgRecoveryError" }
+        "404": { $ref: "#/components/responses/OrgRecoveryError" }
+        "409": { $ref: "#/components/responses/OrgRecoveryError" }
+        "503": { $ref: "#/components/responses/OrgRecoveryError" }
   /api/org/v1/settings:
     patch:
       tags: [Organization]
@@ -2731,6 +2777,15 @@ components:
     Query: { name: q, in: query, schema: { type: string } }
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     PageSize: { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  headers:
+    PrivateNoStoreCacheControl:
+      description: 私有数据响应禁止浏览器、代理或中间层存储
+      required: true
+      schema: { type: string, const: "private, no-store" }
+    NoCachePragma:
+      description: 兼容旧版HTTP/1.0缓存代理
+      required: true
+      schema: { type: string, const: "no-cache" }
   responses:
     ContentCommandResult:
       description: 本人原内容命令冻结结果，尚未找到时为null
@@ -2782,6 +2837,39 @@ components:
     OrgClassGroup:
       description: 本机构班级及原课程顺序
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgClassGroup" } } }] } } }
+    OrgCourse:
+      description: 本次课程创建或更新后的完整课程、课时顺序与当前版本
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgCourse" } } }] } } }
+    OrgTemplate:
+      description: 本次模板创建、更新或使用后的完整模板与当前使用次数
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgTemplate" } } }] } } }
+    OrgExhibition:
+      description: 本次展映创建或更新后的完整编排与当前版本
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgExhibition" } } }] } } }
+    OrgCurriculumCommandResult:
+      description: 原课程或模板操作结果，成功响应禁止缓存
+      headers:
+        Cache-Control: { $ref: "#/components/headers/PrivateNoStoreCacheControl" }
+        Pragma: { $ref: "#/components/headers/NoCachePragma" }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgCurriculumCommandResult" } } }] } } }
+    OrgExhibitionCommandResult:
+      description: 原展映操作结果，成功响应禁止缓存
+      headers:
+        Cache-Control: { $ref: "#/components/headers/PrivateNoStoreCacheControl" }
+        Pragma: { $ref: "#/components/headers/NoCachePragma" }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgExhibitionCommandResult" } } }] } } }
+    OrgQuotaCommandResult:
+      description: 原积分分配回执，成功响应禁止缓存
+      headers:
+        Cache-Control: { $ref: "#/components/headers/PrivateNoStoreCacheControl" }
+        Pragma: { $ref: "#/components/headers/NoCachePragma" }
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/OrgQuotaCommandReceipt" } } }] } } }
+    OrgRecoveryError:
+      description: 机构原命令查询业务错误；404不证明写入未执行
+      headers:
+        Cache-Control: { $ref: "#/components/headers/PrivateNoStoreCacheControl" }
+        Pragma: { $ref: "#/components/headers/NoCachePragma" }
+      content: { application/json: { schema: { $ref: "#/components/schemas/ErrorEnvelope" } } }
     InstitutionAssignment:
       description: 原创建作业、期限和有效人数
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/StudentAssignment" } } }] } } }
@@ -3462,7 +3550,8 @@ components:
       properties: { series: { $ref: "#/components/schemas/CreatorSeries" }, works: { type: array, items: { type: object } } }
     OrgCourseInput:
       type: object
-      required: [title]
+      additionalProperties: false
+      required: [title, requestKey]
       properties:
         title: {type: string, minLength: 1, maxLength: 80}
         summary: {type: string, maxLength: 400}
@@ -3472,15 +3561,102 @@ components:
         status: {type: string, enum: [draft, published, archived], default: draft}
         coverUrl: {type: string, maxLength: 2048, description: 空、安全站内路径或 HTTP(S) 地址，拒绝协议相对及嵌入凭据}
         expectedUpdatedAt: {type: string, format: date-time}
-        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey", description: 必填；创建或更新课程的原请求标识}
         lessons:
           type: array
           maxItems: 100
           description: 保留课时 ID，按数组顺序重排；发布至少一完整课时且每课时有正文或视频，不静默过滤空标题；有学习记录的课时不允许直接删除
           items:
             type: object
+            additionalProperties: false
             required: [title]
             properties: {id: {type: string}, title: {type: string, minLength: 1, maxLength: 80}, summary: {type: string, maxLength: 300}, durationMinutes: {type: integer, minimum: 0, maximum: 1440}, content: {type: string, maxLength: 2000}, videoUrl: {type: string, maxLength: 2048}, sort: {type: integer}}
+    OrgCourseCreateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgCourseInput"
+    OrgCourseUpdateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgCourseInput"
+        - type: object
+          required: [expectedUpdatedAt]
+          properties:
+            expectedUpdatedAt: {type: string, format: date-time, description: 编辑时原样回传课程 updatedAt，按纳秒精度核对}
+    OrgCourse:
+      type: object
+      additionalProperties: false
+      required: [id, title, summary, coverUrl, grade, category, level, lessonCount, durationMinutes, teacherName, teacherTitle, studentCount, rating, status, featured, createdAt]
+      properties:
+        id: {type: string}
+        schoolId: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        coverUrl: {type: string}
+        grade: {type: string}
+        category: {type: string}
+        level: {type: string}
+        lessonCount: {type: integer, minimum: 0}
+        durationMinutes: {type: integer, minimum: 0}
+        teacherName: {type: string}
+        teacherTitle: {type: string}
+        studentCount: {type: integer, minimum: 0}
+        rating: {type: number}
+        status: {type: string, enum: [draft, published, archived]}
+        featured: {type: boolean}
+        lessons:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, summary, durationMinutes, content, sort]
+            properties:
+              id: {type: string}
+              title: {type: string}
+              summary: {type: string}
+              durationMinutes: {type: integer, minimum: 0}
+              videoUrl: {type: string}
+              content: {type: string}
+              sort: {type: integer, minimum: 0}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    OrgCurriculumCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, kind]
+      properties:
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        kind: {type: string, enum: [course.create, course.update, template.create, template.update, template.use]}
+        course: {$ref: "#/components/schemas/OrgCourse"}
+        template: {$ref: "#/components/schemas/OrgTemplate"}
+        legacy: {type: boolean}
+      oneOf:
+        - $ref: "#/components/schemas/OrgCourseCurriculumCommandResult"
+        - $ref: "#/components/schemas/OrgTemplateCurriculumCommandResult"
+      discriminator:
+        propertyName: kind
+        mapping:
+          course.create: "#/components/schemas/OrgCourseCurriculumCommandResult"
+          course.update: "#/components/schemas/OrgCourseCurriculumCommandResult"
+          template.create: "#/components/schemas/OrgTemplateCurriculumCommandResult"
+          template.update: "#/components/schemas/OrgTemplateCurriculumCommandResult"
+          template.use: "#/components/schemas/OrgTemplateCurriculumCommandResult"
+    OrgCourseCurriculumCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, kind, course]
+      properties:
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        kind: {type: string, enum: [course.create, course.update]}
+        course: {$ref: "#/components/schemas/OrgCourse"}
+        legacy: {type: boolean}
+    OrgTemplateCurriculumCommandResult:
+      type: object
+      additionalProperties: false
+      required: [requestKey, kind, template]
+      properties:
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        kind: {type: string, enum: [template.create, template.update, template.use]}
+        template: {$ref: "#/components/schemas/OrgTemplate"}
+        legacy: {type: boolean}
     AdminCourseInput:
       type: object
       required: [title]
@@ -3536,10 +3712,11 @@ components:
         updatedAt: { type: string, format: date-time }
     OrgTemplateInput:
       type: object
-      required: [title]
+      additionalProperties: false
+      required: [title, requestKey]
       properties:
         title: { type: string, minLength: 1, maxLength: 80 }
-        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey", description: 必填；创建或更新模板的原请求标识}
         expectedUpdatedAt: {type: string, format: date-time}
         type: { type: string, enum: [lesson-plan, activity, worksheet, rubric] }
         grade: { type: string, maxLength: 40 }
@@ -3548,8 +3725,19 @@ components:
         content: { type: string, maxLength: 8000 }
         tags: { type: array, maxItems: 10, items: { type: string, minLength: 1, maxLength: 20 } }
         status: { type: string, enum: [draft, published, archived] }
+    OrgTemplateCreateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgTemplateInput"
+    OrgTemplateUpdateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgTemplateInput"
+        - type: object
+          required: [expectedUpdatedAt]
+          properties:
+            expectedUpdatedAt: {type: string, format: date-time, description: 编辑时原样回传模板 updatedAt，按纳秒精度核对}
     OrgTemplate:
       type: object
+      additionalProperties: false
       required: [id, organizationId, title, type, tags, status, usageCount, createdBy, createdAt, updatedAt]
       properties:
         id: { type: string }
@@ -3568,10 +3756,11 @@ components:
         updatedAt: { type: string, format: date-time }
     OrgExhibitionInput:
       type: object
-      required: [title, workIds, startAt, endAt]
+      additionalProperties: false
+      required: [title, workIds, startAt, endAt, requestKey]
       properties:
         title: { type: string, minLength: 1, maxLength: 80 }
-        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey", description: 必填；创建或更新展映的原请求标识}
         expectedUpdatedAt: {type: string, format: date-time}
         description: { type: string, maxLength: 500 }
         coverUrl: { type: string, maxLength: 2048 }
@@ -3580,8 +3769,26 @@ components:
         endAt: { type: string, format: date-time }
         status: { type: string, enum: [draft, published, archived], default: draft }
         sort: { type: integer, minimum: 0, maximum: 100000 }
+    OrgExhibitionCreateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgExhibitionInput"
+    OrgExhibitionUpdateInput:
+      allOf:
+        - $ref: "#/components/schemas/OrgExhibitionInput"
+        - type: object
+          required: [expectedUpdatedAt]
+          properties:
+            expectedUpdatedAt: {type: string, format: date-time, description: 编辑时原样回传展映 updatedAt，按纳秒精度核对}
+    OrgExhibitionDeleteInput:
+      type: object
+      additionalProperties: false
+      required: [requestKey, expectedUpdatedAt]
+      properties:
+        requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
+        expectedUpdatedAt: {type: string, format: date-time, description: 删除时原样回传展映 updatedAt}
     OrgExhibition:
       type: object
+      additionalProperties: false
       required: [id, organizationId, title, description, coverUrl, workIds, startAt, endAt, status, sort, createdBy, createdAt, updatedAt]
       properties:
         id: { type: string }
@@ -3595,6 +3802,55 @@ components:
         status: { type: string, enum: [draft, published, archived] }
         sort: { type: integer }
         createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    OrgExhibitionCommandResult:
+      type: object
+      additionalProperties: false
+      required: [kind, requestKey, organizationId, exhibitionId, deleted, createdAt, updatedAt]
+      properties:
+        kind: { type: string, enum: [exhibition.create, exhibition.update, exhibition.delete] }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        exhibitionId: { type: string }
+        exhibition: { $ref: "#/components/schemas/OrgExhibition" }
+        deleted: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        legacy: { type: boolean }
+      oneOf:
+        - $ref: "#/components/schemas/OrgExhibitionUpsertCommandResult"
+        - $ref: "#/components/schemas/OrgExhibitionDeleteCommandResult"
+      discriminator:
+        propertyName: kind
+        mapping:
+          exhibition.create: "#/components/schemas/OrgExhibitionUpsertCommandResult"
+          exhibition.update: "#/components/schemas/OrgExhibitionUpsertCommandResult"
+          exhibition.delete: "#/components/schemas/OrgExhibitionDeleteCommandResult"
+    OrgExhibitionUpsertCommandResult:
+      type: object
+      additionalProperties: false
+      required: [kind, requestKey, organizationId, exhibitionId, exhibition, deleted, createdAt, updatedAt]
+      properties:
+        kind: { type: string, enum: [exhibition.create, exhibition.update] }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        exhibitionId: { type: string }
+        exhibition: { $ref: "#/components/schemas/OrgExhibition" }
+        deleted: { type: boolean, const: false }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        legacy: { type: boolean }
+    OrgExhibitionDeleteCommandResult:
+      type: object
+      additionalProperties: false
+      required: [kind, requestKey, organizationId, exhibitionId, deleted, createdAt, updatedAt]
+      properties:
+        kind: { type: string, const: exhibition.delete }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        exhibitionId: { type: string }
+        deleted: { type: boolean, const: true }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     OrgAsset:
@@ -3825,6 +4081,92 @@ components:
               role: { type: string, enum: [teacher, student] }
               balance: { type: integer, format: int64 }
               lifetime: { type: integer, format: int64, description: 当前账户累计积分消耗 }
+    OrgQuotaCommandReceipt:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, requestKey, organizationId, actorId, kind, resourceId, userId, points, status, createdAt]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        actorId: { type: string }
+        kind: { type: string, const: quota.allocate }
+        resourceId: { type: string }
+        userId: { type: string }
+        points: { type: integer, format: int64, minimum: 1 }
+        scope: { type: string, enum: [organization, teacher] }
+        status: { type: string, const: succeeded }
+        createdAt: { type: string, format: date-time }
+        memberBalanceAfter: { type: integer, format: int64, minimum: 0 }
+        teacherBalanceAfter: { type: integer, format: int64, minimum: 0 }
+        usedPointsAfter: { type: integer, format: int64, minimum: 0 }
+        remainingAfter: { type: integer, format: int64, minimum: 0 }
+        legacy: { type: boolean }
+      oneOf:
+        - $ref: "#/components/schemas/OrgLegacyQuotaCommandReceipt"
+        - $ref: "#/components/schemas/OrgOrganizationQuotaCommandReceipt"
+        - $ref: "#/components/schemas/OrgTeacherQuotaCommandReceipt"
+    OrgLegacyQuotaCommandReceipt:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, requestKey, organizationId, actorId, kind, resourceId, userId, points, status, createdAt, legacy]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        actorId: { type: string }
+        kind: { type: string, const: quota.allocate }
+        resourceId: { type: string }
+        userId: { type: string }
+        points: { type: integer, format: int64, minimum: 1 }
+        status: { type: string, const: succeeded }
+        createdAt: { type: string, format: date-time }
+        legacy: { type: boolean, const: true }
+    OrgOrganizationQuotaCommandReceipt:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, requestKey, organizationId, actorId, kind, resourceId, userId, points, scope, status, createdAt, memberBalanceAfter, remainingAfter, usedPointsAfter]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        actorId: { type: string }
+        kind: { type: string, const: quota.allocate }
+        resourceId: { type: string }
+        userId: { type: string }
+        points: { type: integer, format: int64, minimum: 1 }
+        scope: { type: string, const: organization }
+        status: { type: string, const: succeeded }
+        createdAt: { type: string, format: date-time }
+        memberBalanceAfter: { type: integer, format: int64, minimum: 0 }
+        remainingAfter: { type: integer, format: int64, minimum: 0 }
+        usedPointsAfter: { type: integer, format: int64, minimum: 0 }
+    OrgTeacherQuotaCommandReceipt:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, requestKey, organizationId, actorId, kind, resourceId, userId, points, scope, status, createdAt, memberBalanceAfter, remainingAfter, teacherBalanceAfter]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        requestKey: { $ref: "#/components/schemas/OrgRequestKey" }
+        organizationId: { type: string }
+        actorId: { type: string }
+        kind: { type: string, const: quota.allocate }
+        resourceId: { type: string }
+        userId: { type: string }
+        points: { type: integer, format: int64, minimum: 1 }
+        scope: { type: string, const: teacher }
+        status: { type: string, const: succeeded }
+        createdAt: { type: string, format: date-time }
+        memberBalanceAfter: { type: integer, format: int64, minimum: 0 }
+        remainingAfter: { type: integer, format: int64, minimum: 0 }
+        teacherBalanceAfter: { type: integer, format: int64, minimum: 0 }
+    OrgQuotaCommandResult:
+      type: object
+      additionalProperties: false
+      required: [quota, receipt]
+      properties:
+        quota: { $ref: "#/components/schemas/OrgQuota" }
+        receipt: { $ref: "#/components/schemas/OrgQuotaCommandReceipt" }
     OrgRecentWork:
       type: object
       required: [id, ownerId, type, title, status, updatedAt]
@@ -4550,7 +4892,7 @@ components:
         requestKey: {$ref: "#/components/schemas/OrgRequestKey"}
         organizationId: {type: string}
         actorId: {type: string}
-        kind: {type: string, enum: [member.create, member.status, member.guardian, class.create, course.create, template.create, template.use, assignment.create, assignment.review, featured.set, featured.remove, settings.update, exhibition.create, quota.allocate]}
+        kind: {type: string, enum: [member.create, member.status, member.guardian, class.create, course.create, course.update, template.create, template.update, template.use, assignment.create, assignment.review, featured.set, featured.remove, settings.update, exhibition.create, exhibition.update, exhibition.delete, quota.allocate]}
         resourceId: {type: string}
         userId: {type: string}
         points: {type: integer, format: int64, minimum: 0}

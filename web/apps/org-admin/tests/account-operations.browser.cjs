@@ -25,7 +25,7 @@ async function checkUI(app, selectors) {
 }
 
 test('机构配额构建：四档字体、分页筛选、独立失败、确认忙碌与原请求核对', { timeout: 45000 }, async t => {
-  const token = randomUUID(), state = { allowed: [...permissions], role: 'org_admin', failRead: false, unknown: false, receipt: null, data: quota() };
+  const token = randomUUID(), state = { allowed: [...permissions], role: 'org_admin', failRead: false, unknown: false, receipt: null, commandReads: 0, operationReads: 0, data: quota() };
   const held = deferred(), entered = deferred(); let holdWrite = false, writes = 0, lastInput;
   t.after(() => held.resolve());
   const app = await openApp(t, async (request, url) => {
@@ -36,9 +36,27 @@ test('机构配额构建：四档字体、分页筛选、独立失败、确认�
       writes++; lastInput = request.postDataJSON(); entered.resolve();
       if (holdWrite) await held.promise;
       if (state.unknown) return { status: 503, code: 1504, message: '分配结果待确认' };
-      state.data = quota({ usedPoints: 110, remaining: 890 }); return { data: state.data };
+      state.data = quota({
+        usedPoints: 110,
+        remaining: 890,
+        allocations: quota().allocations.map(item => item.userId === 'user-1' ? { ...item, balance: item.balance + lastInput.points, lifetime: item.lifetime + lastInput.points } : item),
+      });
+      const receipt = {
+        schemaVersion: 1, requestKey: lastInput.requestKey, organizationId: 'org-test', actorId: 'principal-test',
+        kind: 'quota.allocate', resourceId: 'user-1', userId: 'user-1', points: lastInput.points,
+        scope: 'organization', status: 'succeeded', createdAt: '2026-01-01T02:00:00Z',
+        memberBalanceAfter: 20, usedPointsAfter: 110, remainingAfter: 890,
+      };
+      return { data: { quota: copy(state.data), receipt } };
     }
-    if (url.pathname.startsWith('/api/org/v1/operations/')) return state.receipt ? { data: state.receipt } : { status: 404, message: '尚未找到原操作' };
+    if (url.pathname.startsWith('/api/org/v1/quota/commands/')) {
+      state.commandReads++;
+      return state.receipt ? { data: state.receipt } : { status: 404, code: 1404, message: '尚未找到原操作' };
+    }
+    if (url.pathname.startsWith('/api/org/v1/operations/')) {
+      state.operationReads++;
+      return { status: 500, message: '配额恢复不得读取通用操作记录' };
+    }
     return { status: 404 };
   });
   await app.context.addInitScript(token => localStorage.setItem('starpage.orgAdmin.accessToken', token), token);
@@ -76,11 +94,30 @@ test('机构配额构建：四档字体、分页筛选、独立失败、确认�
   await dialog.getByRole('button', { name: '查询原分配结果', exact: true }).waitFor();
   const unknownKey = lastInput.requestKey;
   await dialog.getByRole('button', { name: '查询原分配结果', exact: true }).click();
-  await dialog.getByText('尚未找到原操作记录，结果仍待确认。请稍后再次查询；余额变化不能证明本次操作是否完成。', { exact: true }).waitFor();
+  await dialog.getByText(/原积分分配回执当前返回 404/).waitFor();
+  await dialog.getByRole('button', { name: '人工结束未知状态', exact: true }).click();
+  const manualExit = page.getByRole('dialog', { name: '人工结束未知状态？', exact: true }); await manualExit.waitFor(); await manualExit.getByText('404 不能证明操作没有写入。', { exact: true }).waitFor();
+  await app.widths('/quota unknown exit', manualExit); await page.setViewportSize({ width: 1440, height: 900 });
+  await manualExit.getByRole('button', { name: '继续核对', exact: true }).click(); await manualExit.waitFor({ state: 'hidden' }); await dialog.getByRole('button', { name: '查询原分配结果', exact: true }).waitFor();
   assert.equal(writes, 2);
-  state.receipt = { requestKey: unknownKey, organizationId: 'org-test', actorId: 'principal-test', kind: 'quota.allocate', resourceId: 'user-1', userId: 'user-1', points: lastInput.points, status: 'succeeded', createdAt: '2026-01-01T00:00:00Z' };
+  state.receipt = {
+    schemaVersion: 1, requestKey: unknownKey, organizationId: 'org-test', actorId: 'principal-test',
+    kind: 'quota.allocate', resourceId: 'user-1', userId: 'user-1', points: lastInput.points,
+    status: 'succeeded', createdAt: '2026-01-01T02:00:00Z', legacy: true,
+  };
   await dialog.getByRole('button', { name: '查询原分配结果', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.org-quota-feedback.success').getByText('旧记录不含当时余额，不按当前余额推断历史。', { exact: false }).waitFor();
   assert.equal(writes, 2);
+  assert.equal(state.operationReads, 0, '配额恢复必须使用强类型命令回执入口');
+  assert.ok(state.commandReads >= 2, '配额恢复应只通过 quota/commands 查询');
+  state.receipt = null;
+  await page.getByRole('button', { name: '向 测试成员 1 分配积分', exact: true }).click();
+  await dialog.getByLabel('分配原因', { exact: true }).fill('人工结束本地未知分配'); await dialog.getByRole('button', { name: '确认分配', exact: true }).click();
+  await dialog.getByRole('button', { name: '查询原分配结果', exact: true }).click(); await dialog.getByText(/原积分分配回执当前返回 404/).waitFor();
+  await dialog.getByRole('button', { name: '人工结束未知状态', exact: true }).click(); await manualExit.waitFor();
+  const writesBeforeManualExit = writes; await manualExit.getByRole('button', { name: '我已核对，结束本地未知状态', exact: true }).click(); await manualExit.waitFor({ state: 'hidden' });
+  assert.equal(writes, writesBeforeManualExit); assert.equal(await dialog.getByRole('button', { name: '确认分配', exact: true }).isEnabled(), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('starpage.orgAdmin.pendingQuota:org-test:principal-test')), null);
   state.allowed = ['quota.read']; await page.goto('http://starpage.test/quota'); await page.getByText('当前账号可查看余额，暂无分配权限。', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: /向 .* 分配积分/ }).count(), 0);
   state.allowed = ['quota.read', 'quota.write']; state.role = 'teacher'; state.data = quota({ scope: 'teacher', usedPoints: 0, remaining: 1000, allocations: [member(1)] });

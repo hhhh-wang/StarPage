@@ -99,6 +99,11 @@ func (s *StateStore) CreateInstitutionClass(ctx context.Context, actor identity.
 				return nil, err
 			}
 		}
+		if value.TeacherID != "" {
+			if err := syncOrgCourseMediaUsersForMember(ctx, tx, actor.OrganizationID, value.TeacherID); err != nil {
+				return nil, err
+			}
+		}
 		audit, err := orgCommandAudit(ctx, tx, actor, "org.class.create", "class", value.ID, "创建班级 "+value.Name, nil, nil, now)
 		if err != nil {
 			return nil, err

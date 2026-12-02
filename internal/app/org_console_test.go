@@ -256,6 +256,125 @@ func TestOrgConsoleQuotaConcurrentReplayTeacherAndFailureInvariant(t *testing.T)
 	}
 }
 
+func TestOrgConsoleQuotaContextFreezesReceiptAndRollsBackKnownFailures(t *testing.T) {
+	s, actor := orgConsoleFixture(t)
+	ctx := context.Background()
+	sameState := func(left, right any) bool {
+		leftBody, leftErr := json.Marshal(left)
+		rightBody, rightErr := json.Marshal(right)
+		return leftErr == nil && rightErr == nil && string(leftBody) == string(rightBody)
+	}
+	original := OrgAllocatePointsInput{UserID: "owner-test", Points: 20, Reason: "原课堂奖励", RequestKey: "frozen-quota-receipt"}
+	first, err := s.OrgAllocatePointsContext(ctx, actor, original)
+	if err != nil || first == nil || first.Receipt.MemberBalanceAfter == nil || *first.Receipt.MemberBalanceAfter != 20 || first.Receipt.UsedPointsAfter == nil || *first.Receipt.UsedPointsAfter != 20 {
+		t.Fatal("首次积分分配没有返回本次真实余额事实", first, err)
+	}
+	s.accounts["teacher-test"] = &billing.Account{UserID: "teacher-test", Balance: 40, Lots: []billing.PointLot{{ID: "teacher-lot", Amount: 40, Remaining: 40}}}
+	teacher := identity.Actor{UserID: "teacher-test", OrganizationID: "org-test", Role: identity.RoleTeacher}
+	later := OrgAllocatePointsInput{UserID: "owner-test", Points: 5, Reason: "后续奖励", RequestKey: "later-quota-receipt"}
+	teacherFirst, err := s.OrgAllocatePointsContext(ctx, teacher, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := s.OrgAllocatePointsContext(ctx, actor, original)
+	if err != nil || replayed == nil || !reflect.DeepEqual(first.Receipt, replayed.Receipt) {
+		t.Fatal("管理员原积分请求在教师分配后重放返回了后续时间或余额，而不是冻结回执", replayed, err)
+	}
+	memberBalance := int64(-1)
+	for _, allocation := range replayed.Quota.Allocations {
+		if allocation.UserID == "owner-test" {
+			memberBalance = allocation.Balance
+		}
+	}
+	if replayed.Quota.UsedPoints != 20 || memberBalance != 25 {
+		t.Fatal("重放响应没有把冻结回执与当前成员余额和机构配额视图分开")
+	}
+	recovered, err := s.OrgQuotaCommandContext(ctx, actor, original.RequestKey)
+	if err != nil || recovered == nil || !reflect.DeepEqual(first.Receipt, *recovered) {
+		t.Fatal("积分恢复接口没有返回原冻结回执", recovered, err)
+	}
+
+	s.classes["class-test"].TeacherID = ""
+	s.orgMembers["teacher-member"].ClassIDs = nil
+	beforeAccounts := copyValue(s.accounts)
+	beforeLedger := copyValue(s.ledger)
+	beforeAudits := copyValue(s.audits)
+	beforeNotifications := copyValue(s.notifications)
+	beforeOperations := copyValue(s.orgOperations)
+	classlessReplay, err := s.OrgAllocatePointsContext(ctx, teacher, later)
+	if err != nil || classlessReplay == nil || !reflect.DeepEqual(teacherFirst.Receipt, classlessReplay.Receipt) {
+		t.Fatal("教师失去班级责任后无法重放原积分回执", classlessReplay, err)
+	}
+	classlessRecovered, err := s.OrgQuotaCommandContext(ctx, teacher, later.RequestKey)
+	if err != nil || classlessRecovered == nil || !reflect.DeepEqual(teacherFirst.Receipt, *classlessRecovered) {
+		t.Fatal("教师失去班级责任后无法恢复原积分回执", classlessRecovered, err)
+	}
+	if !sameState(beforeAccounts, s.accounts) || !sameState(beforeLedger, s.ledger) || !sameState(beforeAudits, s.audits) || !sameState(beforeNotifications, s.notifications) || !sameState(beforeOperations, s.orgOperations) {
+		t.Fatal("原积分回执恢复在教师班级关系变化后产生了额外写入")
+	}
+
+	s.classes["class-test"].TeacherID = "teacher-test"
+	s.orgMembers["teacher-member"].ClassIDs = []string{"class-test"}
+	s.orgMembers["member-test"].Status = identity.StatusDisabled
+	s.orgMembers["duplicate-student"].Status = identity.StatusDisabled
+	s.users["owner-test"].Status = identity.StatusDisabled
+	beforeAccounts = copyValue(s.accounts)
+	beforeLedger = copyValue(s.ledger)
+	beforeAudits = copyValue(s.audits)
+	beforeNotifications = copyValue(s.notifications)
+	beforeOperations = copyValue(s.orgOperations)
+	disabledTeacherReplay, err := s.OrgAllocatePointsContext(ctx, teacher, later)
+	if err != nil || disabledTeacherReplay == nil || !reflect.DeepEqual(teacherFirst.Receipt, disabledTeacherReplay.Receipt) {
+		t.Fatal("目标停用后教师无法重放原积分回执", disabledTeacherReplay, err)
+	}
+	disabledTeacherRecovered, err := s.OrgQuotaCommandContext(ctx, teacher, later.RequestKey)
+	if err != nil || disabledTeacherRecovered == nil || !reflect.DeepEqual(teacherFirst.Receipt, *disabledTeacherRecovered) {
+		t.Fatal("目标停用后教师无法恢复原积分回执", disabledTeacherRecovered, err)
+	}
+	disabledAdminReplay, err := s.OrgAllocatePointsContext(ctx, actor, original)
+	if err != nil || disabledAdminReplay == nil || !reflect.DeepEqual(first.Receipt, disabledAdminReplay.Receipt) {
+		t.Fatal("目标停用后管理员无法重放原积分回执", disabledAdminReplay, err)
+	}
+	disabledAdminRecovered, err := s.OrgQuotaCommandContext(ctx, actor, original.RequestKey)
+	if err != nil || disabledAdminRecovered == nil || !reflect.DeepEqual(first.Receipt, *disabledAdminRecovered) {
+		t.Fatal("目标停用后管理员无法恢复原积分回执", disabledAdminRecovered, err)
+	}
+	_, err = s.OrgAllocatePointsContext(ctx, teacher, OrgAllocatePointsInput{UserID: "owner-test", Points: 1, Reason: "生命周期变化后的新请求", RequestKey: "disabled-target-new-quota"})
+	requireOrgError(t, err, http.StatusForbidden)
+	if !sameState(beforeAccounts, s.accounts) || !sameState(beforeLedger, s.ledger) || !sameState(beforeAudits, s.audits) || !sameState(beforeNotifications, s.notifications) || !sameState(beforeOperations, s.orgOperations) {
+		t.Fatal("原积分回执恢复或失效目标的新请求产生了额外写入")
+	}
+
+	s.orgMembers["member-test"].Status = identity.StatusActive
+	s.orgMembers["duplicate-student"].Status = identity.StatusActive
+	s.users["owner-test"].Status = identity.StatusActive
+	beforeAccounts = copyValue(s.accounts)
+	beforeLedger = copyValue(s.ledger)
+	beforeAudits = copyValue(s.audits)
+	beforeNotifications = copyValue(s.notifications)
+	beforeOperations = copyValue(s.orgOperations)
+	beforeUsed := s.organizations[actor.OrganizationID].UsedPoints
+	changed := original
+	changed.Points++
+	_, err = s.OrgAllocatePointsContext(ctx, actor, changed)
+	requireOrgError(t, err, http.StatusConflict)
+	if !sameState(beforeAccounts, s.accounts) || !sameState(beforeLedger, s.ledger) || !sameState(beforeAudits, s.audits) || !sameState(beforeNotifications, s.notifications) || !sameState(beforeOperations, s.orgOperations) || s.organizations[actor.OrganizationID].UsedPoints != beforeUsed {
+		t.Fatal("同键异输入留下了积分、配额、账本、通知、审计或回执变更")
+	}
+
+	s.accounts["teacher-test"] = &billing.Account{UserID: "teacher-test", Balance: 5, Lots: []billing.PointLot{{ID: "teacher-small-lot", Amount: 5, Remaining: 5}}}
+	beforeAccounts = copyValue(s.accounts)
+	beforeLedger = copyValue(s.ledger)
+	beforeAudits = copyValue(s.audits)
+	beforeNotifications = copyValue(s.notifications)
+	beforeOperations = copyValue(s.orgOperations)
+	_, err = s.OrgAllocatePointsContext(ctx, teacher, OrgAllocatePointsInput{UserID: "owner-test", Points: 100, Reason: "余额不足", RequestKey: "insufficient-memory-quota"})
+	requireOrgError(t, err, http.StatusPaymentRequired)
+	if !sameState(beforeAccounts, s.accounts) || !sameState(beforeLedger, s.ledger) || !sameState(beforeAudits, s.audits) || !sameState(beforeNotifications, s.notifications) || !sameState(beforeOperations, s.orgOperations) {
+		t.Fatal("教师余额不足留下了账户、批次、账本、通知、审计或回执变更")
+	}
+}
+
 func TestOrgConsoleSettingsPreviewExhibitionTemplateAndAuditTenant(t *testing.T) {
 	s, actor := orgConsoleFixture(t)
 	preview, err := s.OrgWorkPreview(actor, "work-test")
@@ -280,7 +399,7 @@ func TestOrgConsoleSettingsPreviewExhibitionTemplateAndAuditTenant(t *testing.T)
 		t.Fatal("展映未去重", err)
 	}
 	before := copyValue(*s.orgExhibitions[exhibition.ID])
-	exhibitionInput.Description, exhibitionInput.Sort = "不能提交", -1
+	exhibitionInput.Description, exhibitionInput.Sort, exhibitionInput.RequestKey = "不能提交", -1, "exhibition-update-test"
 	_, err = s.UpsertOrgExhibition(actor, exhibition.ID, exhibitionInput)
 	requireOrgError(t, err, http.StatusBadRequest)
 	if !reflect.DeepEqual(before, *s.orgExhibitions[exhibition.ID]) {

@@ -187,11 +187,15 @@ func (s *Service) CourseProgress(userID, courseID string) (*CourseLearningProgre
 }
 
 func (s *Service) CompleteCourseLesson(userID, courseID, lessonID string) (*CourseLearningProgress, error) {
-	return s.setCourseLessonCompletion(userID, courseID, lessonID, true)
+	ctx, cancel := institutionCompatibilityContext()
+	defer cancel()
+	return s.SetLessonCompletionContext(ctx, identity.Actor{UserID: userID}, courseID, lessonID, true)
 }
 
 func (s *Service) UncompleteCourseLesson(userID, courseID, lessonID string) (*CourseLearningProgress, error) {
-	return s.setCourseLessonCompletion(userID, courseID, lessonID, false)
+	ctx, cancel := institutionCompatibilityContext()
+	defer cancel()
+	return s.SetLessonCompletionContext(ctx, identity.Actor{UserID: userID}, courseID, lessonID, false)
 }
 
 func (s *Service) setCourseLessonCompletion(userID, courseID, lessonID string, completed bool) (*CourseLearningProgress, error) {
@@ -289,7 +293,7 @@ func (s *Service) OrgMembers(actor identity.Actor, role, query string) []OrgMemb
 	return result
 }
 
-func (s *Service) CreateOrgMember(actor identity.Actor, input CreateOrgMemberInput) (*OrgMemberView, error) {
+func (s *Service) createOrgMemberMemory(actor identity.Actor, input CreateOrgMemberInput) (*OrgMemberView, error) {
 	s.mu.RLock()
 	_, permissionErr := s.orgActorLocked(actor, "members.write")
 	s.mu.RUnlock()
@@ -380,14 +384,14 @@ func (s *Service) CreateOrgMember(actor identity.Actor, input CreateOrgMemberInp
 	return &result, nil
 }
 
-func (s *Service) ImportOrgMembers(actor identity.Actor, inputs []CreateOrgMemberInput) ([]OrgMemberView, []string) {
+func (s *Service) importOrgMembersMemory(actor identity.Actor, inputs []CreateOrgMemberInput) ([]OrgMemberView, []string) {
 	success := make([]OrgMemberView, 0)
 	failures := make([]string, 0)
 	if len(inputs) == 0 || len(inputs) > 100 {
 		return success, []string{"批量导入需为 1–100 行"}
 	}
 	for index, input := range inputs {
-		member, err := s.CreateOrgMember(actor, input)
+		member, err := s.createOrgMemberMemory(actor, input)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("第 %d 行：%s", index+1, err.Error()))
 			continue
@@ -401,7 +405,7 @@ func (s *Service) UpdateOrgMemberStatus(actor identity.Actor, memberID, status s
 	return s.SetOrgMemberStatus(actor, memberID, status, "")
 }
 
-func (s *Service) SetOrgMemberStatus(actor identity.Actor, memberID, status, expectedStatus string) (*OrgMemberView, error) {
+func (s *Service) setOrgMemberStatusLegacyMemory(actor identity.Actor, memberID, status, expectedStatus string) (*OrgMemberView, error) {
 	if status != identity.StatusActive && status != identity.StatusDisabled {
 		return nil, apperr.BadRequest("成员状态无效")
 	}
@@ -443,7 +447,7 @@ func (s *Service) SetOrgMemberStatus(actor identity.Actor, memberID, status, exp
 	return &OrgMemberView{Member: copyValue(*member), User: copyValue(*user)}, nil
 }
 
-func (s *Service) UpdateOrgMemberGuardian(actor identity.Actor, memberID string, input UpdateOrgGuardianInput) (*OrgMemberView, error) {
+func (s *Service) updateOrgMemberGuardianLegacyMemory(actor identity.Actor, memberID string, input UpdateOrgGuardianInput) (*OrgMemberView, error) {
 	input, err := identity.NormalizeOrgGuardianInput(input, true)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
@@ -501,7 +505,7 @@ func (s *Service) OrgClasses(actor identity.Actor) []education.ClassGroup {
 	return result
 }
 
-func (s *Service) CreateOrgClass(actor identity.Actor, input CreateClassInput) (*education.ClassGroup, error) {
+func (s *Service) createOrgClassMemory(actor identity.Actor, input CreateClassInput) (*education.ClassGroup, error) {
 	input, err := education.NormalizeInstitutionClass(input)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
@@ -660,7 +664,7 @@ type StudentSubmissionInput = education.SubmissionInput
 
 // SubmitAssignment preserves reviews on identical replay; changed content can
 // check the previous submission time before re-entering the review queue.
-func (s *Service) SubmitAssignment(userID, assignmentID string, input StudentSubmissionInput) (*education.AssignmentSubmission, error) {
+func (s *Service) submitAssignmentMemory(userID, assignmentID string, input StudentSubmissionInput) (*education.AssignmentSubmission, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user, classes := s.studentClassesLocked(userID)
@@ -750,7 +754,7 @@ func (s *Service) OrgAssignmentSubmissions(actor identity.Actor, assignmentID st
 	return result, nil
 }
 
-func (s *Service) ReviewAssignmentSubmission(actor identity.Actor, submissionID string, input ReviewSubmissionInput) (*education.AssignmentSubmission, error) {
+func (s *Service) reviewAssignmentSubmissionMemory(actor identity.Actor, submissionID string, input ReviewSubmissionInput) (*education.AssignmentSubmission, error) {
 	if input.Score < 0 || input.Score > 100 {
 		return nil, apperr.BadRequest("评分需在 0-100 之间")
 	}
@@ -824,7 +828,7 @@ func (s *Service) refreshAssignmentSubmissionCountsLocked(assignment *education.
 	assignment.SubmittedCount = submitted
 }
 
-func (s *Service) CreateOrgAssignment(actor identity.Actor, input CreateAssignmentInput) (*education.Assignment, error) {
+func (s *Service) createOrgAssignmentMemory(actor identity.Actor, input CreateAssignmentInput) (*education.Assignment, error) {
 	rawDueAt := input.DueAt
 	input, err := education.NormalizeInstitutionAssignment(input, time.Time{})
 	if err != nil {
@@ -942,7 +946,7 @@ func (s *Service) OrgFeaturedWorks(actor identity.Actor) []OrgFeaturedWorkView {
 
 type OrgFeaturedWorkInput = education.InstitutionFeaturedInput
 
-func (s *Service) FeatureOrgWork(actor identity.Actor, workID string, input OrgFeaturedWorkInput) (*education.OrgFeaturedWork, error) {
+func (s *Service) featureOrgWorkMemory(actor identity.Actor, workID string, input OrgFeaturedWorkInput) (*education.OrgFeaturedWork, error) {
 	input.Note = strings.TrimSpace(input.Note)
 	if input.Note == "" || utf8.RuneCountInString(input.Note) > 200 || input.Sort < 0 || input.Sort > 100000 {
 		return nil, apperr.BadRequest("推荐语需为 1–200 字，顺序需为 0–100000")
@@ -974,7 +978,7 @@ func (s *Service) FeatureOrgWork(actor identity.Actor, workID string, input OrgF
 	return &result, nil
 }
 
-func (s *Service) UnfeatureOrgWork(actor identity.Actor, workID string) error {
+func (s *Service) unfeatureOrgWorkMemory(actor identity.Actor, workID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actor, err := s.orgActorLocked(actor, "works.write")
@@ -1052,17 +1056,9 @@ func (s *Service) orgQuotaLocked(actor identity.Actor) map[string]any {
 	}
 }
 
-type OrgAllocatePointsInput struct {
-	UserID     string `json:"userId"`
-	Points     int64  `json:"points"`
-	Reason     string `json:"reason"`
-	RequestKey string `json:"requestKey,omitempty"`
-}
+type OrgAllocatePointsInput = billing.OrgAllocatePointsInput
 
-// OrgAllocatePoints moves points from the school's annual pool into a member's
-// wallet. Both sides are mutated in one lock so a concurrent allocation cannot
-// overspend the pool, and the user ledger plus organization audit stay aligned.
-func (s *Service) OrgAllocatePoints(actor identity.Actor, input OrgAllocatePointsInput) (map[string]any, error) {
+func (s *Service) orgAllocatePointsLegacyMemory(actor identity.Actor, input OrgAllocatePointsInput) (map[string]any, error) {
 	if input.Points <= 0 || input.Points > 1_000_000_000 {
 		return nil, apperr.BadRequest("分配积分需为 1–1000000000")
 	}
@@ -1195,7 +1191,7 @@ func (s *Service) orgMemberLocked(organizationID, userID string) *identity.OrgMe
 	return fallback
 }
 
-func (s *Service) UpdateOrgSettings(actor identity.Actor, input UpdateOrgSettingsInput) (*identity.Organization, error) {
+func (s *Service) updateOrgSettingsMemory(actor identity.Actor, input UpdateOrgSettingsInput) (*identity.Organization, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actor, err := s.orgActorLocked(actor, "settings.write")

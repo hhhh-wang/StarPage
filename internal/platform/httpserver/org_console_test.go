@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/billing"
 	"github.com/hhhh-wang/starpage/internal/content"
 	"github.com/hhhh-wang/starpage/internal/education"
 	"github.com/hhhh-wang/starpage/internal/identity"
@@ -139,12 +141,18 @@ func TestOrgConsoleHTTPOperationsPreviewVersionsAndPermission(t *testing.T) {
 	}
 	request(http.MethodGet, "/api/org/v1/works/missing/preview", teacherSession.AccessToken, nil, http.StatusNotFound)
 	allocation := app.OrgAllocatePointsInput{UserID: student.User.ID, Points: 15, Reason: "HTTP 奖励", RequestKey: "http-quota-request"}
-	request(http.MethodPost, "/api/org/v1/quota/allocate", session.AccessToken, allocation, http.StatusOK)
-	request(http.MethodPost, "/api/org/v1/quota/allocate", session.AccessToken, allocation, http.StatusOK)
+	var allocationResult billing.OrgQuotaCommandResult
+	decode(request(http.MethodPost, "/api/org/v1/quota/allocate", session.AccessToken, allocation, http.StatusOK), &allocationResult)
+	var replayResult billing.OrgQuotaCommandResult
+	decode(request(http.MethodPost, "/api/org/v1/quota/allocate", session.AccessToken, allocation, http.StatusOK), &replayResult)
+	if allocationResult.Receipt.RequestKey != allocation.RequestKey || allocationResult.Receipt.MemberBalanceAfter == nil || *allocationResult.Receipt.MemberBalanceAfter != 15 || !reflect.DeepEqual(replayResult.Receipt, allocationResult.Receipt) {
+		t.Fatal("积分分配没有返回冻结的强类型回执")
+	}
 	allocation.Points++
 	request(http.MethodPost, "/api/org/v1/quota/allocate", session.AccessToken, allocation, http.StatusConflict)
-	decode(request(http.MethodGet, "/api/org/v1/operations/http-quota-request", session.AccessToken, nil, http.StatusOK), &receipt)
-	if receipt.Points != 15 || receipt.UserID != student.User.ID {
+	var quotaReceipt billing.OrgQuotaCommandReceipt
+	decode(request(http.MethodGet, "/api/org/v1/quota/commands/http-quota-request", session.AccessToken, nil, http.StatusOK), &quotaReceipt)
+	if quotaReceipt.Points != 15 || quotaReceipt.UserID != student.User.ID || !reflect.DeepEqual(quotaReceipt, allocationResult.Receipt) {
 		t.Fatal("积分操作无法核对")
 	}
 	assignment, err := service.CreateOrgAssignment(actor, app.CreateAssignmentInput{ClassID: class.ID, CourseID: course.ID, Title: "HTTP 作业"})

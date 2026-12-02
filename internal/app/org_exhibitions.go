@@ -53,7 +53,7 @@ func (s *Service) OrgExhibitions(actor identity.Actor) []education.OrgExhibition
 	return result
 }
 
-func (s *Service) UpsertOrgExhibition(actor identity.Actor, exhibitionID string, input OrgExhibitionInput) (*education.OrgExhibition, error) {
+func (s *Service) upsertOrgExhibitionMemory(actor identity.Actor, exhibitionID string, input OrgExhibitionInput) (*education.OrgExhibition, error) {
 	var err error
 	input.RequestKey, err = orgadmin.ValidateRequestKey(input.RequestKey)
 	if err != nil {
@@ -125,7 +125,7 @@ func (s *Service) UpsertOrgExhibition(actor identity.Actor, exhibitionID string,
 	return &result, nil
 }
 
-func (s *Service) DeleteOrgExhibition(actor identity.Actor, exhibitionID string) error {
+func (s *Service) deleteOrgExhibitionMemory(actor identity.Actor, exhibitionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	actor, err := s.orgActorLocked(actor, "works.write")

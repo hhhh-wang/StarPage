@@ -35,6 +35,9 @@ func institutionMemberHTTPRequest(t *testing.T, fixture *cmsHTTPFixture, method,
 	if response.Code != expected {
 		t.Fatalf("成员HTTP %s 状态%d，预期%d", method, response.Code, expected)
 	}
+	if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Pragma") != "no-cache" {
+		t.Fatalf("成员HTTP %s 缺少私有无缓存响应头", path)
+	}
 	var envelope struct {
 		Code      int    `json:"code"`
 		RequestID string `json:"requestId"`

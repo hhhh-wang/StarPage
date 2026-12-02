@@ -87,7 +87,7 @@ Admin的 `views/LoginView.vue`、`views/SecurityView.vue` 与 `components/AdminM
 
 `education.InstitutionCommands` 位于 `education/institution_commands.go`，由 `database/org_class_commands.go`、`org_education_commands.go`、`org_learning_commands.go` 和 `org_featured_commands.go` 实现班级创建、作业创建、课时完成/取消、学生提交、教师点评、机构精选和设置。班级保留原`createdAt`与课程顺序，不新增班级PATCH/修改版本。作业省略期限仅首次按当前时间加7天，原请求保留原期限；点评保留零分、提交/点评条件时间和冻结原结果。学生进度/提交使用用户会话、真实学生班级以及同目标状态/同内容和原版本幂等，机构凭据不会扩展到用户学习接口。精选/设置只改目标字段，不改作者草稿或公开审核。
 
-共享 `database/org_command_scope.go` 在调用方事务重验机构、当前操作员或教师、登记会话和授权版本；教师任课同时遵守成员班级及`classes.teacher_id`关系，旧回执也重新检查当前可访问班级。`org_command_receipts.go` 维护主体隔离原输入摘要、冻结结果与机构审计；`org_command_projection.go` 保护一次性源时间和原回执回填，普通兼容保存不能丢弃或改写结果。迁移 `000071_institution_commands.sql` 复用已有`org_operation_requests`并新增可选结果/原时间、班级课程顺序和初始化标记；旧迁移缺列通过能力检测保持兼容，初次差异/额外SQL证据及有损降级拒绝。应用入口在 `app/institution_commands{,_memory}.go`，HTTP为机构处理器及`handlers_content_commands.go`的原成员结果读取。
+共享 `database/org_command_scope.go` 在调用方事务重验机构、当前操作员或教师、登记会话和授权版本；教师任课同时遵守成员班级及`classes.teacher_id`关系。各命令仍按业务边界重验当前授权，积分成功回执的历史目标关系变化不阻断冻结回执恢复。`org_command_receipts.go` 维护主体隔离原输入摘要、冻结结果与机构审计；`org_command_projection.go` 保护一次性源时间和原回执回填，普通兼容保存不能丢弃或改写结果。迁移 `000071_institution_commands.sql` 复用已有`org_operation_requests`并新增可选结果/原时间、班级课程顺序和初始化标记；旧迁移缺列通过能力检测保持兼容，初次差异/额外SQL证据及有损降级拒绝。应用入口在 `app/institution_commands{,_memory}.go`，HTTP为机构处理器及`handlers_content_commands.go`的原成员结果读取。
 
 `content.CommandRepository` 在 `content/commands.go` 定义准备、直接执行和原结果读取；第四十五组接入创建/修改/删除/恢复/彻底删除/复制作品、创建/修改/重排系列、保存创作设定、新增/删除/复用角色13种，当前引擎已扩展至29种，扩展范围见下表。`content/{work_commands,character_commands}.go`及原书本规则负责规范化，`database/content_commands*.go`、`book_commands.go`读取锁定当前SQL作品、文档、角色、系列和权益，写目标结构、原作者字体、不可变历史、引用、审计及回执；不接收缓存整站候选。新封面通过受保护生成文件登记准备，提交后才能关联；失败文件按既有清理意图处理。合法彻底删除检查任务/实体订单/存证/作业/投稿/展映引用，并清理目标及相关原回执，不删除无关业务。
 
@@ -124,9 +124,17 @@ Studio恢复扩展到`RolesView.vue`、`VideoCreateView.vue`、`CardWorkshopView
 
 证据入口包括`database/content_library*_test.go`、`creative_commands*_test.go`、`content_curation_commands_test.go`、应用/HTTP专项，Studio`library-content-operations`、`video-content-operations`、`card-content-operations`状态/浏览器测试及Admin内容命令专项。第四十六组领域、真实PG/RLS、事务及当前构建专项通过，最新整仓Go测试通过（623.930秒），四端typecheck/build、408项页面回归、107项实际浏览器、2089项OpenAPI契约检查及Compose检查均通过；具体命令和截图由`UI_OPTIMIZATION.md`统一登记。
 
-整仓验证前两次出现租约替换专项的原5秒等待超时，原因尚未定位；最后完整Go与独立应用诊断在保留原等待和业务断言的情况下通过。已确认旧图片Body在dirty持久化时仍逐文件核对并经过两个文件事务，但没有证据将超时归因为该开销或本组生产实现，也不据此声称修复生产租约故障。
+生成租约替换诊断窗现为10秒，最近完整app观测约5.606秒完成，仍保留租约、输出和单次结算断言。完整本地Worker重启恢复测试使用20秒宽裕诊断窗，实际约5.66秒完成，并保留单次尝试、原 request ID、积分释放和单次结算断言。未取得此前超时的具体故障阶段；已确认旧图片Body在dirty持久化时仍逐文件核对并经过两个文件事务，但没有证据将超时归因为该开销或本组生产实现，也不据此声称修复生产租约故障。
 
-本组完成后，完整后端重构目标仍在进行。兼容快照桥、机构课程/课时/模板/展映/配额及其他领域直接命令、正式视频音轨/产物、发票与归档持久副作用仍需推进；真实供应商账户联调需另有明确接入条件，不能用本组隔离验收代替实际外部结果。
+本组完成后，完整后端重构目标仍在进行。兼容快照桥、其他领域直接命令、正式视频音轨/产物、发票与归档持久副作用仍需推进；真实供应商账户联调需另有明确接入条件，不能用历史隔离验收代替实际外部结果。
+
+## 机构课程、模板、展映与积分直接命令（第四十七组已验收）
+
+`education.InstitutionCurriculumCommands`、`InstitutionExhibitionCommands` 与 `billing.OrgQuotaCommandRepository` 分别实现于 `database/org_curriculum_commands*.go`、`org_exhibition_commands*.go` 和 `org_quota_commands.go`。课程完整课时、模板内容与使用次数、展映编排、机构配额或教师 FIFO 转分都由目标关系行直接提交；当前机构、登记会话、角色/班级范围、作品成员关系、原版本和原请求摘要在同一事务核对，不接收整站候选快照。回执优先返回原请求冻结结果，查询仍核对当前主体授权；目标成员及教师班级关系只约束首次积分分配，后续停用、删除或调班不阻断原回执。管理员原积分回执在后续教师转分后仍保持原余额事实，当前配额视图单独返回。
+
+`000076_org_curriculum_commands.sql` 为课程、课时和模板增加命令环境、身份不可变及初始化/兼容投影保护，并扩展模板使用次数精度；`000077_org_exhibition_commands.sql` 保护展映原身份、原时间、当前租户作品成员和命令边界；`000078_org_quota_commands.sql` 建立账本顺序状态、追加/回填守卫、RLS 和与兼容账本逐项一致性约束，拒绝跳号、截断和普通更新/删除；`000079_org_course_teacher_media.sql` 让课程媒体 RLS 与课程投影共同承认`classes.teacher_id`任课教师，并幂等回填当前 active 师生的课程`user`引用。`billing.ValidateOrgQuotaCommandReceipt` 统一内存与数据库回执形状：legacy 不含余额，机构管理员回执只含成员、剩余和池已用额度，教师回执只含成员、剩余和教师余额。
+
+HTTP 写入口要求有效`requestKey`，课程/模板、展映、积分恢复分别使用`GET /api/org/v1/curriculum-commands/{requestKey}`、`GET /api/org/v1/exhibition-commands/{requestKey}`、`GET /api/org/v1/quota/commands/{requestKey}`；全部`/api/org/v1/*`响应在路由最外层设置`private, no-store`和`no-cache`，包括健康检查、登录、刷新及鉴权/业务失败。Org Admin 课程、作品/展映、配额页面只持久化机构与操作者隔离的请求元数据，刷新不保存正文、封面或作品 ID；明确 409 直接读取最新列表或保留编辑，未知结果只查询原回执，普通表单或当前实例内存支持用户显式恢复。
 
 ## 1. 顶层结构
 
@@ -203,7 +211,7 @@ starpage/
 
 课程与班级页 `views/CoursesView.vue` / `views/courses/` 保留班级、课程、模板、作业及点评。`education/institution.go`、`template.go`、`exhibition.go` 提供完整输入/独立副本与时间规则；`app/org_curriculum.go` 复用 `PrepareCourse` 并检查原版本、跨课程课时 ID 和学习引用；`org_templates.go` 校验当前角色、模板内容版本和使用请求。`education.go` 校验作业班级及已分配课程，HTTP 必填评分区分缺失/null 和合法零分，点评原提交/原点评时间冲突返回 409。
 
-`orgadmin/operation.go` 与 `app/org_operations.go` 定义当前机构及操作者隔离的成功请求记录。创建成员/班级/课程/模板/作业/展映、模板使用及积分分配携带可选`requestKey`；`GET /api/org/v1/operations/{requestKey}`只返回当前权限下的成功请求元信息，404不代表原操作未执行。`000039_org_operation_requests.sql`的唯一约束和强制RLS已由`000071`扩展为直接机构命令回执，成员、班级及本阶段已迁移用例直接提交SQL；课程/课时、模板、展映和配额分配仍经兼容快照写入，尚未完成直接命令迁移。快照另存API隐藏的账号改密要求、失败计数、锁定及注销时间，避免重启丢失安全状态。
+`orgadmin/operation.go` 与 `app/org_operations.go` 定义当前机构及操作者隔离的成功请求记录。机构管理端写请求必须携带有效`requestKey`；`GET /api/org/v1/operations/{requestKey}`只返回当前权限下的成功请求元信息，404不代表原操作未执行。`000039_org_operation_requests.sql`的唯一约束和强制RLS已由`000071`扩展为直接机构命令回执。成员、班级、课程/课时、模板、作业、展映和配额分配均已直接提交SQL；课程/模板、展映、积分另提供各自强类型恢复入口，其他旧客户端仍可按既有权限读取通用元信息。快照另存API隐藏的账号改密要求、失败计数、锁定及注销时间，避免重启丢失安全状态。
 
 校内作品 `GET /api/org/v1/works/{workID}/preview` 由 `app/org_work_preview.go` 返回真实结构化草稿及视频/卡牌项目；有效成员和教师班级范围与作品/素材列表共用。机构设置由 `identity/org_settings.go` 准备完整独立副本并推进既有更新时间。审计模型补齐既有数据库 `organization_id`，新记录按机构隔离，旧记录仅按可追溯主体归属回退。新增领域/应用回归为 `identity/org_member_test.go`、`org_settings_test.go`、`education/institution_test.go`、`app/org_console_test.go`，真实路由为 HTTP `org_console_test.go`；OpenAPI 引用及机构请求/版本校验通过 `api/openapi/verify_contracts.py` 执行。
 
@@ -399,7 +407,7 @@ orgadmin  <- education / billing / content
 | 卡牌 | `card_themes`, `card_theme_versions`, `card_sets`, `cards` |
 | 媒体 | `assets`, `asset_variants`, `uploads`, `media_quota` |
 | AI | `ai_providers`, `ai_models`, `prompt_templates`, `generation_jobs`, `job_attempts`, `usage_records` |
-| 商业化 | `point_accounts`, `point_ledger`, `plans`, `plan_entitlements`, `subscriptions`, `orders`, `payments`, `invoices`, `invites` |
+| 商业化 | `point_accounts`, `point_ledger`, `point_ledger_order_state`, `plans`, `plan_entitlements`, `subscriptions`, `orders`, `payments`, `invoices`, `invites` |
 | 社区 | `publications`, `publication_pages`, `likes`, `favorites`, `reports`, `view_events` |
 | 教育 | `schools`, `courses`, `lessons`, `classes`, `class_members`, `assignments`, `submissions` |
 | 运营 | `articles`, `activities`, `banners`, `notices`, `faqs`, `feature_flags` |
@@ -430,9 +438,9 @@ orgadmin  <- education / billing / content
 | `/admin/system` | 配置、开关、审计、导出 | `/api/admin/v1/system/*` |
 | `/org/dashboard` | 机构概览 | `/api/org/v1/dashboard` |
 | `/org/members` | 教师、学生、班级 | `/api/org/v1/members/*` |
-| `/org/courses` | 课程、作业、点评 | `/api/org/v1/courses/*` |
-| `/org/works` | 校内作品、推荐与跨班展映 | `/api/org/v1/works/*`, `/api/org/v1/exhibitions/*` |
-| `/org/quota` | 积分与配额 | `/api/org/v1/quota/*` |
+| `/org/courses` | 课程、模板、作业、点评 | `/api/org/v1/courses/*`, `/api/org/v1/curriculum-commands/*` |
+| `/org/works` | 校内作品、推荐与跨班展映 | `/api/org/v1/works/*`, `/api/org/v1/exhibitions/*`, `/api/org/v1/exhibition-commands/*` |
+| `/org/quota` | 积分与配额 | `/api/org/v1/quota/*`, `/api/org/v1/quota/commands/*` |
 | `/org/settings` | 机构设置与审计 | `/api/org/v1/settings/*` |
 
 ## 8. 代码地图维护规则

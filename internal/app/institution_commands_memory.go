@@ -76,6 +76,10 @@ func (s *Service) institutionMemoryCommand(ctx context.Context, actor identity.A
 		resourceID, userID = value.ID, value.StudentID
 	case *education.OrgFeaturedWork:
 		resourceID = value.WorkID
+	case *education.Course:
+		resourceID = value.ID
+	case *education.OrgTemplate:
+		resourceID = value.ID
 	case *identity.Organization:
 		resourceID = value.ID
 	}
@@ -107,7 +111,7 @@ func (s *Service) setOrgMemberStatusMemory(ctx context.Context, actor identity.A
 		MemberID string
 		Input    identity.OrgMemberStatusInput
 	}{memberID, input}, func() (any, error) {
-		return s.SetOrgMemberStatus(actor, memberID, input.Status, input.ExpectedStatus)
+		return s.setOrgMemberStatusLegacyMemory(actor, memberID, input.Status, input.ExpectedStatus)
 	})
 	return decodeInstitutionMemoryResult[OrgMemberView](body, err)
 }
@@ -126,7 +130,7 @@ func (s *Service) updateOrgMemberGuardianMemory(ctx context.Context, actor ident
 		MemberID string
 		Input    UpdateOrgGuardianInput
 	}{memberID, input}, func() (any, error) {
-		return s.UpdateOrgMemberGuardian(actor, memberID, input)
+		return s.updateOrgMemberGuardianLegacyMemory(actor, memberID, input)
 	})
 	return decodeInstitutionMemoryResult[OrgMemberView](body, err)
 }
@@ -174,7 +178,7 @@ func (s *Service) reviewInstitutionSubmissionMemory(ctx context.Context, actor i
 		return nil, apperr.BadRequest(err.Error())
 	}
 	body, err := s.institutionMemoryCommand(ctx, actor, input.RequestKey, "assignment.review", education.InstitutionReviewDigestInput{SubmissionID: submissionID, Input: input}, func() (any, error) {
-		return s.ReviewAssignmentSubmission(actor, submissionID, input)
+		return s.reviewAssignmentSubmissionMemory(actor, submissionID, input)
 	})
 	return decodeInstitutionMemoryResult[education.AssignmentSubmission](body, err)
 }
@@ -197,9 +201,9 @@ func (s *Service) setInstitutionFeaturedMemory(ctx context.Context, actor identi
 	}
 	body, err := s.institutionMemoryCommand(ctx, actor, input.RequestKey, kind, education.InstitutionFeaturedDigestInput{WorkID: workID, Input: input, Active: active}, func() (any, error) {
 		if active {
-			return s.FeatureOrgWork(actor, workID, input)
+			return s.featureOrgWorkMemory(actor, workID, input)
 		}
-		if err := s.UnfeatureOrgWork(actor, workID); err != nil {
+		if err := s.unfeatureOrgWorkMemory(actor, workID); err != nil {
 			return nil, err
 		}
 		return &education.OrgFeaturedWork{WorkID: workID, OrganizationID: actor.OrganizationID}, nil
@@ -214,7 +218,7 @@ func (s *Service) updateInstitutionSettingsMemory(ctx context.Context, actor ide
 		return nil, apperr.BadRequest(err.Error())
 	}
 	body, err := s.institutionMemoryCommand(ctx, actor, input.RequestKey, "settings.update", input, func() (any, error) {
-		return s.UpdateOrgSettings(actor, input)
+		return s.updateOrgSettingsMemory(actor, input)
 	})
 	return decodeInstitutionMemoryResult[identity.Organization](body, err)
 }

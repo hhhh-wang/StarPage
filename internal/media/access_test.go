@@ -69,3 +69,60 @@ func TestMediaAccessGeneratedResultsAndHistoricalMediaKeepOriginalOwners(t *test
 		}
 	}
 }
+
+func TestMediaAccessProjectionGrantsCourseMediaToActiveClassTeacher(t *testing.T) {
+	const source = "https://media.invalid/api/public/v1/assets/course-media/content"
+	body := map[string]any{
+		"assets": map[string]any{"course-media": map[string]any{
+			"asset": Asset{ID: "course-media", OwnerID: "owner", OrganizationID: "org-a", URL: source, Status: "ready"}, "storageKey": "course-media.png",
+		}},
+		"users": map[string]any{
+			"teacher": map[string]any{"id": "teacher", "organizationId": "org-a", "role": "teacher", "status": "active"},
+			"student": map[string]any{"id": "student", "organizationId": "org-a", "role": "student", "status": "active"},
+		},
+		"orgMembers": map[string]any{
+			"teacher-member": map[string]any{"id": "teacher-member", "organizationId": "org-a", "userId": "teacher", "role": "teacher", "status": "active", "classIds": []string{}},
+			"student-member": map[string]any{"id": "student-member", "organizationId": "org-a", "userId": "student", "role": "student", "status": "active", "classIds": []string{}},
+		},
+		"classes": map[string]any{"class-a": map[string]any{
+			"id": "class-a", "organizationId": "org-a", "teacherId": "teacher", "courseIds": []string{"course-a"},
+		}},
+		"courses": map[string]any{"course-a": map[string]any{
+			"id": "course-a", "schoolId": "org-a", "status": "published",
+			"lessons": []any{map[string]any{"title": "媒体课时", "videoUrl": source}},
+		}},
+	}
+	encode := func() []byte {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	projection, err := BuildAccessProjection(encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	teacherGranted, studentGranted := false, false
+	for _, ref := range projection.References {
+		if ref.ID != "course-media" || ref.Scope != AccessUser || ref.SourceType != "courses" || ref.SourceID != "course-a" {
+			continue
+		}
+		teacherGranted = teacherGranted || ref.SubjectID == "teacher"
+		studentGranted = studentGranted || ref.SubjectID == "student"
+	}
+	if !teacherGranted || studentGranted {
+		t.Fatal("课程媒体没有仅按班级教师关系授予当前教师", teacherGranted, studentGranted)
+	}
+
+	body["users"].(map[string]any)["teacher"].(map[string]any)["status"] = "disabled"
+	projection, err = BuildAccessProjection(encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range projection.References {
+		if ref.ID == "course-media" && ref.Scope == AccessUser && ref.SubjectID == "teacher" && ref.SourceType == "courses" {
+			t.Fatal("停用教师仍在课程媒体重算中保留授权")
+		}
+	}
+}

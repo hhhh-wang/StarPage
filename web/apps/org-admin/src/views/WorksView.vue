@@ -4,7 +4,9 @@ import { onBeforeRouteLeave } from "vue-router";
 import { ApiError, formatApiError } from "@starpage/api-client";
 import OrgIcon from "../components/OrgIcon.vue";
 import OrgModal from "../components/OrgModal.vue";
+import OrgUnknownCommandExitModal from "../components/OrgUnknownCommandExitModal.vue";
 import { api, API_BASE_URL } from "../lib/api";
+import { clearOrgCommandMetadata, orgCommandEndpoint, readExhibitionCommandResult, readOrgCommandMetadata, storeOrgCommandMetadata } from "../lib/org-command-recovery";
 import { useOrgSession } from "../stores/session";
 import { useOrgToast } from "../stores/toast";
 import type { Asset, OrgExhibition, Work } from "../types";
@@ -19,10 +21,11 @@ type PendingBase = { account: string; unknown: boolean; error: string; name: str
 type PendingMutation = PendingBase & (
   | { kind: "feature"; workId: string; input: FeatureInput }
   | { kind: "unfeature"; workId: string }
-  | { kind: "exhibition.create"; requestKey: string; input: ExhibitionInput; cover: string }
-  | { kind: "exhibition.update"; exhibitionId: string; input: ExhibitionInput; cover: string }
-  | { kind: "exhibition.delete"; exhibitionId: string }
+  | { kind: "exhibition.create"; requestKey: string; input?: ExhibitionInput; cover?: string }
+  | { kind: "exhibition.update"; exhibitionId: string; requestKey: string; expectedUpdatedAt: string; input?: ExhibitionInput; cover?: string }
+  | { kind: "exhibition.delete"; exhibitionId: string; requestKey: string; expectedUpdatedAt: string }
 );
+type PendingExhibitionMutation = Extract<PendingMutation, { kind: "exhibition.create" | "exhibition.update" | "exhibition.delete" }>;
 type RemovalTarget = { kind: "unfeature"; item: FeaturedWork } | { kind: "exhibition.delete"; item: OrgExhibition };
 
 const session = useOrgSession(), toast = useOrgToast();
@@ -43,7 +46,9 @@ const assetQuery = ref(""), assetFilter = ref("all"), assetPage = ref(1);
 const pickerQuery = ref(""), pickerPage = ref(1);
 const message = ref(""), mutationBusy = ref(false), savingKind = ref(""), checking = ref(false);
 const pendingMutation = ref<PendingMutation | null>(null), checkError = ref(""), checkMessage = ref("");
+const receiptLookupNotFound = ref(false), manualExitOpen = ref(false), manualExitError = ref("");
 const mutationLocked = computed(() => mutationBusy.value || checking.value || !!pendingMutation.value);
+const manualExitAvailable = computed(() => !!pendingMutation.value && pendingMutation.value.unknown && receiptLookupNotFound.value && !mutationBusy.value && !checking.value);
 const featureOpen = ref(false), featureTarget = ref<Work | null>(null), featureError = ref(""), featureBaseline = ref("");
 const featureForm = reactive<FeatureInput>({ note: "", sort: 0 });
 const exhibitionOpen = ref(false), editingExhibition = ref<OrgExhibition | null>(null), exhibitionError = ref(""), exhibitionBaseline = ref("");
@@ -78,6 +83,48 @@ function identity() { return `${session.admin?.id || ""}:${session.organization?
 function current(account: string) { return !disposed && canRead.value && account === identity(); }
 function currentWrite(account: string, version: number) { return current(account) && canWrite.value && version === mutationVersion; }
 function organizationId() { return session.organization?.id || ""; }
+function actorId() { return session.admin?.id || ""; }
+function isExhibitionPending(pending: PendingMutation | null = pendingMutation.value): pending is PendingExhibitionMutation { return !!pending && ["exhibition.create", "exhibition.update", "exhibition.delete"].includes(pending.kind); }
+function clearExhibitionMetadata() {
+  if (!organizationId() || !actorId()) return;
+  clearOrgCommandMetadata("exhibition", organizationId(), actorId());
+}
+function storeExhibitionMetadata(kind: "exhibition.create" | "exhibition.update" | "exhibition.delete", requestKey: string, exhibitionId: string, expectedUpdatedAt: string) {
+  if (!organizationId() || !actorId()) throw new Error("当前登录范围不完整，无法保存本次展映操作进度。");
+  storeOrgCommandMetadata("exhibition", organizationId(), actorId(), { kind, requestKey, resourceId: exhibitionId, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) });
+}
+function exhibitionMetadataPersisted(pending: PendingMutation | null = pendingMutation.value) {
+  if (!organizationId() || !actorId() || !isExhibitionPending(pending)) return false;
+  try {
+    const metadata = readOrgCommandMetadata("exhibition", organizationId(), actorId());
+    return !!metadata && metadata.kind === pending.kind && metadata.requestKey === pending.requestKey && metadata.resourceId === (pending.kind === "exhibition.create" ? "" : pending.exhibitionId) && metadata.expectedUpdatedAt === (pending.kind === "exhibition.create" ? undefined : pending.expectedUpdatedAt);
+  } catch { return false; }
+}
+function restorePendingExhibition() {
+  if (!canRead.value || !organizationId() || !actorId()) return;
+  let metadata;
+  try { metadata = readOrgCommandMetadata("exhibition", organizationId(), actorId()); }
+  catch { checkError.value = "无法读取上次展映操作进度，请刷新页面后重新核对。"; return; }
+  if (!metadata) return;
+  const kinds = ["exhibition.create", "exhibition.update", "exhibition.delete"];
+  const create = metadata.kind === "exhibition.create";
+  const update = metadata.kind === "exhibition.update";
+  const remove = metadata.kind === "exhibition.delete";
+  if (!kinds.includes(metadata.kind) || create && (metadata.resourceId || metadata.expectedUpdatedAt) || (update || remove) && (!metadata.resourceId || !metadata.expectedUpdatedAt)) {
+    clearExhibitionMetadata();
+    checkError.value = "上次展映操作进度不完整，已停止自动核对；请检查当前展映后再操作。";
+    return;
+  }
+  const base = { account: identity(), name: create ? "原展映创建" : update ? "原展映保存" : "原展映删除", unknown: true, error: "" };
+  pendingMutation.value = create
+    ? { ...base, kind: "exhibition.create", requestKey: metadata.requestKey }
+    : update
+      ? { ...base, kind: "exhibition.update", requestKey: metadata.requestKey, exhibitionId: metadata.resourceId, expectedUpdatedAt: metadata.expectedUpdatedAt! }
+      : { ...base, kind: "exhibition.delete", requestKey: metadata.requestKey, exhibitionId: metadata.resourceId, expectedUpdatedAt: metadata.expectedUpdatedAt! };
+  activeView.value = "exhibitions";
+  checkMessage.value = "已恢复上次展映操作的请求元数据。页面不会重发展映正文或作品选择。";
+  checkError.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = "";
+}
 async function loadResource<T>(data: Resource<T>, path: string, decode: (value: unknown, organizationId: string) => T[]): Promise<T[] | null> {
   if (!canRead.value || disposed) return null;
   const account = identity(), version = ++data.version;
@@ -107,13 +154,13 @@ function workSummary(work: Work) { return `${workType(work.type)}${["book", "vid
 function selectedWork(id: string) { return works.value.find(work => work.id === id); }
 function isFeatured(id: string) { return featured.value.some(item => item.work.id === id); }
 function unknownWrite(failure: unknown) { return !(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500 || failure.status === 408 || failure.status < 100 || failure.status >= 200 && failure.status < 300; }
-function startMutation(kind: string) { mutationBusy.value = true; savingKind.value = kind; message.value = ""; checkError.value = ""; checkMessage.value = ""; return { account: identity(), version: ++mutationVersion }; }
+function startMutation(kind: string) { mutationBusy.value = true; savingKind.value = kind; message.value = ""; checkError.value = ""; checkMessage.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = ""; return { account: identity(), version: ++mutationVersion }; }
 function finishMutation(version: number) { if (version === mutationVersion) { mutationBusy.value = false; savingKind.value = ""; } }
 function markPending(pending: PendingMutation) { pendingMutation.value = pending; checkError.value = pending.error; checkMessage.value = "提交结果待核对。核对期间保留本次输入，并暂停其他写入。"; }
 function announce(text: string) { message.value = text; toast.success(text); }
-function finishFeature(text: string) { pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; featureOpen.value = false; featureBaseline.value = JSON.stringify(featureForm); announce(text); }
-function finishExhibition(text: string) { pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; exhibitionOpen.value = false; exhibitionBaseline.value = JSON.stringify(exhibitionForm); exhibitionConflict.value = false; latestExhibition.value = null; announce(text); }
-function finishRemoval(text: string) { pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; removalOpen.value = false; removalTarget.value = null; announce(text); }
+function finishFeature(text: string) { pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = ""; featureOpen.value = false; featureBaseline.value = JSON.stringify(featureForm); announce(text); }
+function finishExhibition(text: string) { clearExhibitionMetadata(); pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = ""; exhibitionOpen.value = false; exhibitionBaseline.value = JSON.stringify(exhibitionForm); exhibitionConflict.value = false; latestExhibition.value = null; announce(text); }
+function finishRemoval(text: string) { clearExhibitionMetadata(); pendingMutation.value = null; checkError.value = ""; checkMessage.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = ""; removalOpen.value = false; removalTarget.value = null; announce(text); }
 
 function openFeature(work: Work) {
   if (!canWrite.value || mutationLocked.value || !featuredLoaded.value || featuredLoading.value || featuredError.value) return;
@@ -188,7 +235,11 @@ async function saveExhibition() {
   let input: ExhibitionInput;
   try { input = exhibitionInput(exhibitionForm, works.value, editingExhibition.value); } catch (failure) { exhibitionError.value = formatApiError(failure); return; }
   const editing = editingExhibition.value, cover = selectedWork(input.workIds[0]!)?.coverUrl || "";
-  if (!editing) input = { ...input, requestKey: createRequestKey() };
+  const commandKey = createRequestKey();
+  input = { ...input, requestKey: commandKey };
+  const kind = editing ? "exhibition.update" : "exhibition.create";
+  try { storeExhibitionMetadata(kind, commandKey, editing?.id || "", editing?.updatedAt || ""); }
+  catch (failure) { exhibitionError.value = formatApiError(failure); return; }
   const { account, version } = startMutation(editing ? "exhibition.update" : "exhibition.create"); let reconcile = false, conflict = false;
   try {
     const response = editing ? await api.patch<unknown>(`/api/org/v1/exhibitions/${encodeURIComponent(editing.id)}`, input) : await api.post<unknown>("/api/org/v1/exhibitions", input);
@@ -201,11 +252,14 @@ async function saveExhibition() {
   } catch (failure) {
     if (!currentWrite(account, version)) return;
     exhibitionError.value = formatApiError(failure);
-    if (editing && failure instanceof ApiError && failure.status === 409 && !failure.commitUnconfirmed) { exhibitionConflict.value = true; conflict = true; }
-    else if (!editing && !unknownWrite(failure)) { /* 创建被明确拒绝时，保留表单供修正。 */ }
+    if (editing && failure instanceof ApiError && failure.status === 409 && !failure.commitUnconfirmed) { clearExhibitionMetadata(); exhibitionConflict.value = true; conflict = true; }
+    else if (!unknownWrite(failure)) { clearExhibitionMetadata(); /* 明确拒绝时保留表单供修正。 */ }
     else {
       const base = { account, name: input.title, input, cover, unknown: unknownWrite(failure), error: exhibitionError.value };
-      markPending(editing ? { ...base, kind: "exhibition.update", exhibitionId: editing.id } : { ...base, kind: "exhibition.create", requestKey: input.requestKey! }); reconcile = true;
+      markPending(editing
+        ? { ...base, kind: "exhibition.update", exhibitionId: editing.id, requestKey: commandKey, expectedUpdatedAt: editing.updatedAt }
+        : { ...base, kind: "exhibition.create", requestKey: commandKey });
+      reconcile = true;
     }
   } finally { finishMutation(version); }
   if (conflict && current(account)) await readLatestExhibition();
@@ -217,7 +271,7 @@ function deleteExhibition(item: OrgExhibition) { if (!canWrite.value || mutation
 function closeRemoval() { if (!mutationBusy.value && !checking.value) removalOpen.value = false; }
 async function confirmRemoval() {
   if (!removalTarget.value || !canWrite.value || mutationLocked.value) return;
-  const target = removalTarget.value, { account, version } = startMutation(target.kind); let sent = false, reconcile = false;
+  const target = removalTarget.value, { account, version } = startMutation(target.kind); let sent = false, reconcile = false, requestKey = "";
   removalError.value = "";
   try {
     const rows = target.kind === "unfeature" ? await loadFeatured() : await loadExhibitions();
@@ -232,7 +286,11 @@ async function confirmRemoval() {
       const item = (rows as OrgExhibition[]).find(row => row.id === target.item.id);
       if (!item) { finishRemoval("已查询确认该展映已不在当前列表中。"); return; }
       if (item.updatedAt !== target.item.updatedAt) { removalError.value = "展映已更新，请关闭确认窗后重新查看。"; return; }
-      sent = true; await api.delete(`/api/org/v1/exhibitions/${encodeURIComponent(item.id)}`);
+      requestKey = createRequestKey();
+      try { storeExhibitionMetadata("exhibition.delete", requestKey, item.id, item.updatedAt); }
+      catch (failure) { removalError.value = formatApiError(failure); return; }
+      sent = true;
+      await api.request(`/api/org/v1/exhibitions/${encodeURIComponent(item.id)}`, { method: "DELETE", body: { requestKey, expectedUpdatedAt: item.updatedAt } });
     }
     if (!currentWrite(account, version)) return;
     if (target.kind === "unfeature") { featured.value = featured.value.filter(row => row.work.id !== target.item.work.id); finishRemoval("已取消校内推荐。"); await loadFeatured(); }
@@ -242,7 +300,10 @@ async function confirmRemoval() {
     removalError.value = formatApiError(failure);
     if (sent) {
       const base = { account, name: target.kind === "unfeature" ? target.item.work.title : target.item.title, unknown: unknownWrite(failure), error: removalError.value };
-      markPending(target.kind === "unfeature" ? { ...base, kind: "unfeature", workId: target.item.work.id } : { ...base, kind: "exhibition.delete", exhibitionId: target.item.id }); reconcile = true;
+      if (target.kind === "unfeature") markPending({ ...base, kind: "unfeature", workId: target.item.work.id });
+      else if (!unknownWrite(failure)) clearExhibitionMetadata();
+      else markPending({ ...base, kind: "exhibition.delete", exhibitionId: target.item.id, requestKey, expectedUpdatedAt: target.item.updatedAt });
+      reconcile = target.kind === "unfeature" || !!(pendingMutation.value);
     }
   } finally { finishMutation(version); }
   if (reconcile && current(account)) await checkPendingMutation();
@@ -251,46 +312,70 @@ async function confirmRemoval() {
 async function checkPendingMutation() {
   const pending = pendingMutation.value;
   if (!pending || mutationBusy.value || checking.value || !canRead.value || pending.account !== identity()) return;
-  const version = ++checkVersion; checking.value = true; checkError.value = ""; checkMessage.value = "正在查询本次操作对应的当前记录…";
+  const version = ++checkVersion;
+  let receiptLookup = false;
+  checking.value = true; checkError.value = ""; checkMessage.value = "正在查询本次操作对应的当前记录…"; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = "";
   const valid = () => current(pending.account) && version === checkVersion && pendingMutation.value === pending;
   try {
-    if (pending.kind === "exhibition.create") {
-      const results = await Promise.allSettled([api.get<unknown>(`/api/org/v1/operations/${encodeURIComponent(pending.requestKey)}`), loadExhibitions()]);
+    if (isExhibitionPending(pending)) {
+      receiptLookup = true;
+      const response = await api.get<unknown>(orgCommandEndpoint("exhibition", pending.requestKey));
       if (!valid()) return;
-      const operationResult = results[0]!, rowsResult = results[1]!;
-      if (operationResult.status === "rejected") {
-        checkError.value = formatApiError(operationResult.reason);
-        checkMessage.value = operationResult.reason instanceof ApiError && operationResult.reason.status === 404 ? "尚未查询到本次创建的操作记录，结果仍未确认。请稍后再次查询。" : "操作记录暂时不可读，结果仍未确认。";
-        return;
+      const result = readExhibitionCommandResult(response, organizationId(), pending.requestKey, pending.kind === "exhibition.create" ? "" : pending.exhibitionId);
+      if (result.kind !== pending.kind) throw new Error("原展映回执类型与本请求不一致，结果仍未确认。");
+      if (result.kind === "exhibition.delete") {
+        exhibitions.value = exhibitions.value.filter(row => row.id !== result.exhibitionId);
+        finishRemoval("已查询原删除回执，校内展映已删除，原作品保留。");
+      } else {
+        const item = readExhibitions([result.exhibition], organizationId())[0]!;
+        exhibitions.value = [...exhibitions.value.filter(row => row.id !== item.id), item].sort((a, b) => a.sort - b.sort || Date.parse(b.startAt) - Date.parse(a.startAt));
+        exhibitionData.loaded.value = true;
+        finishExhibition(result.legacy ? "已读取旧展映创建回执的当前权威记录，未重复提交。" : result.kind === "exhibition.create" ? "已查询确认校内展映创建成功。" : "已查询确认校内展映保存成功。");
       }
-      const operation = operationResult.value as { requestKey?: string; organizationId?: string; actorId?: string; kind?: string; resourceId?: string; status?: string } | null;
-      if (!operation || operation.requestKey !== pending.requestKey || operation.organizationId !== organizationId() || operation.actorId !== session.admin?.id || operation.kind !== "exhibition.create" || operation.status !== "succeeded" || !operation.resourceId) throw new Error("操作记录与本次创建或当前身份不一致，结果仍未确认。");
-      const rows = rowsResult.status === "fulfilled" ? rowsResult.value : null;
-      if (!rows) throw new Error("创建操作已记录，但当前展映读取失败，请再次查询核对。");
-      const item = rows.find(row => row.id === operation.resourceId);
-      if (!item || !sameExhibition(item, pending.input, pending.cover)) throw new Error("创建操作已记录，但当前展映内容与本次输入不同或已不可访问，请继续核对。");
-      finishExhibition("已查询确认校内展映创建成功。");
+      void loadExhibitions();
     } else if (pending.kind === "feature" || pending.kind === "unfeature") {
-      const rows = await loadFeatured(); if (!valid()) return;
-      if (!rows) throw new Error("当前推荐列表读取失败，结果仍未确认。");
+      receiptLookup = true;
+      const response = await api.get<unknown>("/api/org/v1/works/featured"); if (!valid()) return;
+      const rows = readFeatured(response, organizationId());
+      featuredData.rows.value = rows; featuredData.loaded.value = true;
       const item = rows.find(row => row.work.id === pending.workId);
       if (pending.kind === "feature" && sameFeature(item, pending.input)) finishFeature("已查询确认校内推荐已保存。");
       else if (pending.kind === "unfeature" && !item) finishRemoval("已查询确认校内推荐已取消。");
       else if (!pending.unknown) { pendingMutation.value = null; checkMessage.value = "当前记录已核对，本次变更未完成。原输入已保留。"; checkError.value = pending.error; }
       else { checkMessage.value = "当前推荐尚不能确认本次变更已完成，请稍后再次查询。"; checkError.value = pending.error; }
-    } else {
-      const rows = await loadExhibitions(); if (!valid()) return;
-      if (!rows) throw new Error("当前展映列表读取失败，结果仍未确认。");
-      const item = rows.find(row => row.id === pending.exhibitionId);
-      if (pending.kind === "exhibition.delete" && !item) finishRemoval("已查询确认展映已删除，原作品保留。");
-      else if (pending.kind === "exhibition.update" && item && sameExhibition(item, pending.input, pending.cover)) finishExhibition("已查询确认校内展映已保存。");
-      else if (!pending.unknown) {
-        pendingMutation.value = null; checkMessage.value = "当前记录已核对，本次变更未完成。原输入已保留。"; checkError.value = pending.error;
-        if (pending.kind === "exhibition.update" && item?.updatedAt !== editingExhibition.value?.updatedAt) { exhibitionConflict.value = true; latestExhibition.value = item || null; }
-      } else { checkMessage.value = "当前展映尚不能确认本次变更已完成，请稍后再次查询。"; checkError.value = pending.error; }
     }
-  } catch (failure) { if (valid()) { checkError.value = formatApiError(failure); checkMessage.value = "提交结果仍未确认。可以重新查询，当前不会重复提交。"; } }
+  } catch (failure) {
+    if (valid()) {
+      checkError.value = formatApiError(failure);
+      receiptLookupNotFound.value = receiptLookup && failure instanceof ApiError && failure.status === 404 && !failure.commitUnconfirmed;
+      checkMessage.value = receiptLookupNotFound.value ? "当前查询返回 404。404 不能证明写入未执行；请先核对当前业务数据，再决定继续查询或人工结束本地未知状态。" : "提交结果仍未确认。可以重新查询，当前不会重复提交。";
+    }
+  }
   finally { if (version === checkVersion && current(pending.account)) checking.value = false; }
+}
+function openManualExit() {
+  if (!manualExitAvailable.value) return;
+  manualExitError.value = "";
+  manualExitOpen.value = true;
+}
+function cancelManualExit() {
+  if (checking.value || mutationBusy.value) return;
+  manualExitOpen.value = false;
+  manualExitError.value = "";
+}
+function confirmManualExit() {
+  const pending = pendingMutation.value;
+  if (!pending || !pending.unknown || !manualExitAvailable.value) return;
+  manualExitError.value = "";
+  try {
+    if (isExhibitionPending(pending)) clearExhibitionMetadata();
+  } catch {
+    manualExitError.value = "无法清除本地恢复元数据，写锁尚未解除；请检查浏览器存储后重试。";
+    return;
+  }
+  pendingMutation.value = null; receiptLookupNotFound.value = false; manualExitOpen.value = false;
+  checkError.value = ""; checkMessage.value = ""; blockedLeave.value = false;
+  announce("已结束本地未知状态；服务端回执和业务数据未改动。");
 }
 
 async function loadPreview() {
@@ -311,14 +396,18 @@ function switchPreview(index: number) { if (index < 0 || index >= previewIDs.val
 function closePreview() { previewVersion++; previewOpen.value = false; previewLoading.value = false; previewDetail.value = null; previewError.value = ""; }
 function previewAsset(item: Asset) { if (!canRead.value || mutationBusy.value || checking.value) return; assetTarget.value = item; assetMediaError.value = ""; assetMediaVersion.value++; assetOpen.value = true; }
 function retryAssetMedia() { assetMediaError.value = ""; assetMediaVersion.value++; }
-function beforeUnload(event: BeforeUnloadEvent) { if (mutationBusy.value || checking.value || pendingMutation.value || featureDirty.value || exhibitionDirty.value) { event.preventDefault(); event.returnValue = ""; } }
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (mutationBusy.value || checking.value || pendingMutation.value && !exhibitionMetadataPersisted() || featureDirty.value || exhibitionDirty.value) {
+    event.preventDefault(); event.returnValue = "";
+  }
+}
 
 function clearState() {
   for (const data of [workData, featuredData, exhibitionData, assetData]) { data.version++; data.rows.value = []; data.loading.value = false; data.loaded.value = false; data.error.value = ""; }
   mutationVersion++; checkVersion++; previewVersion++; latestVersion++; mutationBusy.value = false; checking.value = false; savingKind.value = ""; pendingMutation.value = null;
   featureOpen.value = false; exhibitionOpen.value = false; removalOpen.value = false; discardOpen.value = false; blockedLeave.value = false; previewOpen.value = false; assetOpen.value = false;
   featureTarget.value = null; editingExhibition.value = null; removalTarget.value = null; latestExhibition.value = null; previewDetail.value = null; previewIDs.value = []; assetTarget.value = null;
-  featureError.value = ""; exhibitionError.value = ""; removalError.value = ""; message.value = ""; checkError.value = ""; checkMessage.value = ""; previewError.value = ""; previewLoading.value = false; latestLoading.value = false; exhibitionConflict.value = false;
+  featureError.value = ""; exhibitionError.value = ""; removalError.value = ""; message.value = ""; checkError.value = ""; checkMessage.value = ""; receiptLookupNotFound.value = false; manualExitOpen.value = false; manualExitError.value = ""; previewError.value = ""; previewLoading.value = false; latestLoading.value = false; exhibitionConflict.value = false;
   Object.assign(featureForm, { note: "", sort: 0 }); Object.assign(exhibitionForm, { title: "", description: "", coverUrl: "", workIds: [], startAt: "", endAt: "", status: "draft", sort: 0 });
   featureBaseline.value = JSON.stringify(featureForm); exhibitionBaseline.value = JSON.stringify(exhibitionForm);
   query.value = ""; status.value = "all"; type.value = "all"; featuredQuery.value = ""; exhibitionQuery.value = ""; exhibitionFilter.value = "all"; assetQuery.value = ""; assetFilter.value = "all"; pickerQuery.value = "";
@@ -326,9 +415,17 @@ function clearState() {
 }
 watch([query, status, type], () => { workPage.value = 1; }); watch(featuredQuery, () => { featuredPage.value = 1; }); watch([exhibitionQuery, exhibitionFilter], () => { exhibitionPage.value = 1; }); watch([assetQuery, assetFilter], () => { assetPage.value = 1; }); watch(pickerQuery, () => { pickerPage.value = 1; });
 watch(workPages, value => { workPage.value = Math.min(workPage.value, value); }); watch(featuredPages, value => { featuredPage.value = Math.min(featuredPage.value, value); }); watch(exhibitionPages, value => { exhibitionPage.value = Math.min(exhibitionPage.value, value); }); watch(assetPages, value => { assetPage.value = Math.min(assetPage.value, value); }); watch(pickerPages, value => { pickerPage.value = Math.min(pickerPage.value, value); });
-watch(identity, () => { clearState(); if (canRead.value) void load(); }, { immediate: true, flush: "sync" });
+watch(identity, () => {
+  clearState();
+  if (canRead.value) {
+    void load();
+    restorePendingExhibition();
+    if (pendingMutation.value) void checkPendingMutation();
+  }
+}, { immediate: true, flush: "sync" });
 onBeforeRouteLeave(() => {
-  if (mutationBusy.value || checking.value || pendingMutation.value) { blockedLeave.value = true; return false; }
+  if (mutationBusy.value || checking.value) { blockedLeave.value = true; return false; }
+  if (pendingMutation.value && !exhibitionMetadataPersisted()) { blockedLeave.value = true; return false; }
   if (!featureDirty.value && !exhibitionDirty.value) return true;
   if (resolveLeave) return false;
   return new Promise<boolean>(resolve => { resolveLeave = resolve; requestDiscard("route"); });
@@ -388,17 +485,18 @@ onBeforeUnmount(() => { disposed = true; clearState(); window.removeEventListene
     </template>
 
     <OrgModal :open="featureOpen" :title="featureTarget && isFeatured(featureTarget.id) ? '编辑校内推荐' : '推荐校内作品'" subtitle="推荐语与展示顺序" width="580px" :busy="mutationBusy || checking" @close="closeFeature">
-      <div class="org-works-dialog"><div v-if="featureTarget" class="works-form-target"><img v-if="mediaURL(featureTarget.coverUrl, API_BASE_URL)" v-media-src="mediaURL(featureTarget.coverUrl, API_BASE_URL)" alt="" /><div><h3>{{ featureTarget.title }}</h3><p>{{ featureTarget.ownerName }} · {{ workSummary(featureTarget) }}</p></div></div><form id="org-feature-form" @submit.prevent="saveFeature"><fieldset :disabled="mutationLocked || !canWrite" class="works-form-fields"><label class="org-field"><span>推荐语 <small>{{ runeCount(featureForm.note.trim()) }} / 200 字</small></span><textarea v-model="featureForm.note" rows="4" required placeholder="说明推荐理由或课程背景" /></label><label class="org-field"><span>推荐展示顺序</span><input v-model.number="featureForm.sort" type="number" min="0" max="100000" step="1" required /><small>填写 0–100000 的整数，越小越靠前。</small></label></fieldset></form><p class="works-form-note">推荐只在校内展示，原作品和公开审核状态保持各自流程。</p><p v-if="featureError" class="works-form-error" role="alert">{{ featureError }}</p><div v-if="pendingFeature" class="works-form-pending"><p>{{ checkMessage }}</p><button type="button" class="org-secondary" :disabled="checking || mutationBusy" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询当前推荐' }}</button></div></div>
+      <div class="org-works-dialog"><div v-if="featureTarget" class="works-form-target"><img v-if="mediaURL(featureTarget.coverUrl, API_BASE_URL)" v-media-src="mediaURL(featureTarget.coverUrl, API_BASE_URL)" alt="" /><div><h3>{{ featureTarget.title }}</h3><p>{{ featureTarget.ownerName }} · {{ workSummary(featureTarget) }}</p></div></div><form id="org-feature-form" @submit.prevent="saveFeature"><fieldset :disabled="mutationLocked || !canWrite" class="works-form-fields"><label class="org-field"><span>推荐语 <small>{{ runeCount(featureForm.note.trim()) }} / 200 字</small></span><textarea v-model="featureForm.note" rows="4" required placeholder="说明推荐理由或课程背景" /></label><label class="org-field"><span>推荐展示顺序</span><input v-model.number="featureForm.sort" type="number" min="0" max="100000" step="1" required /><small>填写 0–100000 的整数，越小越靠前。</small></label></fieldset></form><p class="works-form-note">推荐只在校内展示，原作品和公开审核状态保持各自流程。</p><p v-if="featureError" class="works-form-error" role="alert">{{ featureError }}</p><div v-if="pendingFeature" class="works-form-pending"><p>{{ checkMessage }}</p><p v-if="checkError">{{ checkError }}</p><button type="button" class="org-secondary" :disabled="checking || mutationBusy" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询当前推荐' }}</button><button v-if="manualExitAvailable" type="button" class="org-text-btn danger" @click="openManualExit">人工结束未知状态</button></div></div>
       <template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="closeFeature">{{ pendingFeature ? '关闭' : '取消' }}</button><button v-if="!pendingFeature" type="submit" form="org-feature-form" class="org-primary" :disabled="mutationLocked || !canWrite">{{ savingKind === 'feature' ? '保存中…' : '保存推荐' }}</button></div></template>
     </OrgModal>
     <OrgModal :open="exhibitionOpen" :title="editingExhibition ? '编辑校内展映' : '新建校内展映'" subtitle="主题、作品与时间安排" width="860px" :busy="mutationBusy || checking || latestLoading" @close="closeExhibition">
-      <div class="org-works-dialog"><form id="org-exhibition-form" @submit.prevent="saveExhibition"><fieldset :disabled="mutationLocked || !canWrite || latestLoading" class="works-form-fields"><div class="works-form-grid"><label class="org-field full"><span>展映标题 <small>{{ runeCount(exhibitionForm.title.trim()) }} / 80 字</small></span><input v-model="exhibitionForm.title" required placeholder="例如：星光自然观察展" /></label><label class="org-field full"><span>展映简介 <small>{{ runeCount(exhibitionForm.description.trim()) }} / 500 字</small></span><textarea v-model="exhibitionForm.description" rows="3" placeholder="说明本次展映的主题、班级或课程背景" /></label><label class="org-field"><span>开始时间</span><input v-model="exhibitionForm.startAt" type="datetime-local" step="any" required /></label><label class="org-field"><span>结束时间</span><input v-model="exhibitionForm.endAt" type="datetime-local" step="any" required /></label><label class="org-field"><span>展映状态</span><select v-model="exhibitionForm.status"><option value="draft">草稿</option><option value="published">已发布</option><option value="archived">已归档</option></select></label><label class="org-field"><span>展映展示顺序</span><input v-model.number="exhibitionForm.sort" type="number" min="0" max="100000" step="1" required /></label><label class="org-field full"><span>封面地址</span><input v-model="exhibitionForm.coverUrl" placeholder="https://… 或 /uploads/…" /><small>留空时使用首部参展作品封面。</small></label></div><section class="works-picker"><div class="works-picker-head"><h3>选择参展作品</h3><span>已选 {{ exhibitionForm.workIds.length }} / 50 部</span></div><label class="works-search"><OrgIcon name="search" :size="18" /><input v-model="pickerQuery" type="search" aria-label="搜索参展作品" placeholder="搜索作品或创作者，多页选择会保留" /></label><ul v-if="exhibitionForm.workIds.length" class="works-selected-list" aria-label="已选参展作品"><li v-for="(id, index) in exhibitionForm.workIds" :key="id"><span>{{ index + 1 }}. {{ selectedWork(id)?.title || '作品当前不可访问' }}</span><button type="button" :aria-label="`移除参展作品 ${selectedWork(id)?.title || index + 1}`" @click="toggleExhibitionWork(id)"><OrgIcon name="close" :size="17" /></button></li></ul><p v-if="worksLoading" class="works-loading">正在读取参展作品…</p><div class="works-picker-list"><label v-for="work in visiblePickerWorks" :key="work.id" :class="{ selected: exhibitionForm.workIds.includes(work.id) }"><input type="checkbox" :checked="exhibitionForm.workIds.includes(work.id)" :disabled="!exhibitionForm.workIds.includes(work.id) && exhibitionForm.workIds.length >= 50" @change="toggleExhibitionWork(work.id)" /><img v-if="mediaURL(work.coverUrl, API_BASE_URL)" v-media-src="mediaURL(work.coverUrl, API_BASE_URL)" alt="" /><span><strong>{{ work.title }}</strong><small>{{ work.ownerName }} · {{ workSummary(work) }} · {{ workStatus(work.status) }}</small></span></label><p v-if="worksLoaded && !worksLoading && !visiblePickerWorks.length" class="works-picker-empty">没有符合搜索的参展作品。</p></div><nav v-if="pickerPages > 1" class="works-pagination" aria-label="参展作品分页"><span>第 {{ pickerPage }} / {{ pickerPages }} 页</span><div><button type="button" class="org-secondary" :disabled="pickerPage <= 1" @click="pickerPage--">上一页</button><button type="button" class="org-secondary" :disabled="pickerPage >= pickerPages" @click="pickerPage++">下一页</button></div></nav></section></fieldset></form><div v-if="worksError || !worksLoaded && !worksLoading" class="works-inline-error" role="alert"><p>{{ worksError || '参展作品尚未读取，请先确认可访问的作品范围。' }}</p><button type="button" class="org-secondary" :disabled="worksLoading || mutationBusy || checking" @click="loadWorks">重新读取参展作品</button></div><p v-if="editingExhibition" class="works-form-note">当前读取版本：{{ formatDate(editingExhibition.updatedAt) }}。保存会校验此版本。</p><p class="works-form-note">展映引用所选作品。删除展映保留成员的原作品。</p><p v-if="exhibitionError" class="works-form-error" role="alert">{{ exhibitionError }}</p><section v-if="exhibitionConflict" class="works-conflict"><h3>展映版本已变化</h3><p>当前输入已保留。请核对最新记录，再选择重新载入。</p><dl v-if="latestExhibition"><div><dt>最新标题</dt><dd>{{ latestExhibition.title }}</dd></div><div><dt>最新状态</dt><dd>{{ exhibitionStatus(latestExhibition.status) }} · {{ latestExhibition.workIds.length }} 部作品</dd></div><div><dt>最新时间</dt><dd>{{ formatDate(latestExhibition.startAt) }} 至 {{ formatDate(latestExhibition.endAt) }}</dd></div></dl><div class="works-conflict-actions"><button type="button" class="org-secondary" :disabled="latestLoading || mutationLocked" @click="readLatestExhibition">{{ latestLoading ? '读取中…' : '查询最新展映记录' }}</button><button v-if="latestExhibition" type="button" class="org-secondary" :disabled="latestLoading || mutationLocked" @click="reloadLatestExhibition">重新载入最新版本</button></div></section><div v-if="pendingExhibition" class="works-form-pending"><p>{{ checkMessage }}</p><p v-if="checkError">{{ checkError }}</p><button type="button" class="org-secondary" :disabled="checking || mutationBusy" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询展映保存结果' }}</button></div></div>
+      <div class="org-works-dialog"><form id="org-exhibition-form" @submit.prevent="saveExhibition"><fieldset :disabled="mutationLocked || !canWrite || latestLoading" class="works-form-fields"><div class="works-form-grid"><label class="org-field full"><span>展映标题 <small>{{ runeCount(exhibitionForm.title.trim()) }} / 80 字</small></span><input v-model="exhibitionForm.title" required placeholder="例如：星光自然观察展" /></label><label class="org-field full"><span>展映简介 <small>{{ runeCount(exhibitionForm.description.trim()) }} / 500 字</small></span><textarea v-model="exhibitionForm.description" rows="3" placeholder="说明本次展映的主题、班级或课程背景" /></label><label class="org-field"><span>开始时间</span><input v-model="exhibitionForm.startAt" type="datetime-local" step="any" required /></label><label class="org-field"><span>结束时间</span><input v-model="exhibitionForm.endAt" type="datetime-local" step="any" required /></label><label class="org-field"><span>展映状态</span><select v-model="exhibitionForm.status"><option value="draft">草稿</option><option value="published">已发布</option><option value="archived">已归档</option></select></label><label class="org-field"><span>展映展示顺序</span><input v-model.number="exhibitionForm.sort" type="number" min="0" max="100000" step="1" required /></label><label class="org-field full"><span>封面地址</span><input v-model="exhibitionForm.coverUrl" placeholder="https://… 或 /uploads/…" /><small>留空时使用首部参展作品封面。</small></label></div><section class="works-picker"><div class="works-picker-head"><h3>选择参展作品</h3><span>已选 {{ exhibitionForm.workIds.length }} / 50 部</span></div><label class="works-search"><OrgIcon name="search" :size="18" /><input v-model="pickerQuery" type="search" aria-label="搜索参展作品" placeholder="搜索作品或创作者，多页选择会保留" /></label><ul v-if="exhibitionForm.workIds.length" class="works-selected-list" aria-label="已选参展作品"><li v-for="(id, index) in exhibitionForm.workIds" :key="id"><span>{{ index + 1 }}. {{ selectedWork(id)?.title || '作品当前不可访问' }}</span><button type="button" :aria-label="`移除参展作品 ${selectedWork(id)?.title || index + 1}`" @click="toggleExhibitionWork(id)"><OrgIcon name="close" :size="17" /></button></li></ul><p v-if="worksLoading" class="works-loading">正在读取参展作品…</p><div class="works-picker-list"><label v-for="work in visiblePickerWorks" :key="work.id" :class="{ selected: exhibitionForm.workIds.includes(work.id) }"><input type="checkbox" :checked="exhibitionForm.workIds.includes(work.id)" :disabled="!exhibitionForm.workIds.includes(work.id) && exhibitionForm.workIds.length >= 50" @change="toggleExhibitionWork(work.id)" /><img v-if="mediaURL(work.coverUrl, API_BASE_URL)" v-media-src="mediaURL(work.coverUrl, API_BASE_URL)" alt="" /><span><strong>{{ work.title }}</strong><small>{{ work.ownerName }} · {{ workSummary(work) }} · {{ workStatus(work.status) }}</small></span></label><p v-if="worksLoaded && !worksLoading && !visiblePickerWorks.length" class="works-picker-empty">没有符合搜索的参展作品。</p></div><nav v-if="pickerPages > 1" class="works-pagination" aria-label="参展作品分页"><span>第 {{ pickerPage }} / {{ pickerPages }} 页</span><div><button type="button" class="org-secondary" :disabled="pickerPage <= 1" @click="pickerPage--">上一页</button><button type="button" class="org-secondary" :disabled="pickerPage >= pickerPages" @click="pickerPage++">下一页</button></div></nav></section></fieldset></form><div v-if="worksError || !worksLoaded && !worksLoading" class="works-inline-error" role="alert"><p>{{ worksError || '参展作品尚未读取，请先确认可访问的作品范围。' }}</p><button type="button" class="org-secondary" :disabled="worksLoading || mutationBusy || checking" @click="loadWorks">重新读取参展作品</button></div><p v-if="editingExhibition" class="works-form-note">当前读取版本：{{ formatDate(editingExhibition.updatedAt) }}。保存会校验此版本。</p><p class="works-form-note">展映引用所选作品。删除展映保留成员的原作品。</p><p v-if="exhibitionError" class="works-form-error" role="alert">{{ exhibitionError }}</p><section v-if="exhibitionConflict" class="works-conflict"><h3>展映版本已变化</h3><p>当前输入已保留。请核对最新记录，再选择重新载入。</p><dl v-if="latestExhibition"><div><dt>最新标题</dt><dd>{{ latestExhibition.title }}</dd></div><div><dt>最新状态</dt><dd>{{ exhibitionStatus(latestExhibition.status) }} · {{ latestExhibition.workIds.length }} 部作品</dd></div><div><dt>最新时间</dt><dd>{{ formatDate(latestExhibition.startAt) }} 至 {{ formatDate(latestExhibition.endAt) }}</dd></div></dl><div class="works-conflict-actions"><button type="button" class="org-secondary" :disabled="latestLoading || mutationLocked" @click="readLatestExhibition">{{ latestLoading ? '读取中…' : '查询最新展映记录' }}</button><button v-if="latestExhibition" type="button" class="org-secondary" :disabled="latestLoading || mutationLocked" @click="reloadLatestExhibition">重新载入最新版本</button></div></section><div v-if="pendingExhibition" class="works-form-pending"><p>{{ checkMessage }}</p><p v-if="checkError">{{ checkError }}</p><button type="button" class="org-secondary" :disabled="checking || mutationBusy" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询展映保存结果' }}</button><button v-if="manualExitAvailable" type="button" class="org-text-btn danger" @click="openManualExit">人工结束未知状态</button></div></div>
       <template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking || latestLoading" @click="closeExhibition">{{ pendingExhibition ? '关闭' : '取消' }}</button><button v-if="!pendingExhibition" type="submit" form="org-exhibition-form" class="org-primary" :disabled="mutationLocked || !canWrite || exhibitionConflict || latestLoading">{{ savingKind.startsWith('exhibition.') ? '保存中…' : '保存展映' }}</button></div></template>
     </OrgModal>
-    <OrgModal :open="removalOpen" :title="removalTarget?.kind === 'unfeature' ? '取消校内推荐？' : '删除校内展映？'" subtitle="请核对当前记录" width="560px" :busy="mutationBusy || checking" @close="closeRemoval"><div class="org-works-dialog"><h3 class="works-removal-name">{{ removalTarget?.kind === 'unfeature' ? removalTarget.item.work.title : removalTarget?.item.title }}</h3><p>{{ removalTarget?.kind === 'unfeature' ? '该作品将从校内推荐中移除，原作品保留。' : '将删除这场展映的编排记录，所有参展作品保留。' }}</p><p v-if="removalTarget?.kind === 'exhibition.delete'" class="works-form-note">{{ removalTarget.item.workIds.length }} 部参展作品 · {{ exhibitionStatus(removalTarget.item.status) }}</p><p v-if="removalError" class="works-form-error" role="alert">{{ removalError }}</p><p v-if="pendingMutation" class="works-form-pending">{{ checkMessage }}</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="closeRemoval">{{ pendingMutation ? '关闭' : '取消' }}</button><button v-if="pendingMutation" type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询当前状态' }}</button><button v-else type="button" class="org-primary works-danger-button" :disabled="mutationLocked || !canWrite" @click="confirmRemoval">{{ mutationBusy ? '正在处理…' : removalTarget?.kind === 'unfeature' ? '确认取消推荐' : '确认删除展映' }}</button></div></template></OrgModal>
+    <OrgModal :open="removalOpen" :title="removalTarget?.kind === 'unfeature' ? '取消校内推荐？' : '删除校内展映？'" subtitle="请核对当前记录" width="560px" :busy="mutationBusy || checking" @close="closeRemoval"><div class="org-works-dialog"><h3 class="works-removal-name">{{ removalTarget?.kind === 'unfeature' ? removalTarget.item.work.title : removalTarget?.item.title }}</h3><p>{{ removalTarget?.kind === 'unfeature' ? '该作品将从校内推荐中移除，原作品保留。' : '将删除这场展映的编排记录，所有参展作品保留。' }}</p><p v-if="removalTarget?.kind === 'exhibition.delete'" class="works-form-note">{{ removalTarget.item.workIds.length }} 部参展作品 · {{ exhibitionStatus(removalTarget.item.status) }}</p><p v-if="removalError" class="works-form-error" role="alert">{{ removalError }}</p><p v-if="pendingMutation" class="works-form-pending">{{ checkMessage }}</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="closeRemoval">{{ pendingMutation ? '关闭' : '取消' }}</button><button v-if="pendingMutation" type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="checkPendingMutation">{{ checking ? '正在核对…' : '查询当前状态' }}</button><button v-if="manualExitAvailable" type="button" class="org-text-btn danger" @click="openManualExit">人工结束未知状态</button><button v-if="!pendingMutation" type="button" class="org-primary works-danger-button" :disabled="mutationLocked || !canWrite" @click="confirmRemoval">{{ mutationBusy ? '正在处理…' : removalTarget?.kind === 'unfeature' ? '确认取消推荐' : '确认删除展映' }}</button></div></template></OrgModal>
     <OrgModal :open="discardOpen" title="放弃未保存的修改？" subtitle="当前输入尚未保存" width="520px" :busy="mutationBusy || checking" @close="cancelDiscard"><div class="org-works-dialog"><p>{{ discardTarget === 'reload-exhibition' ? '重新载入会使用最新展映记录替换当前输入。' : '离开当前编辑会放弃未保存的输入。' }}</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" @click="cancelDiscard">继续编辑</button><button type="button" class="org-primary" @click="confirmDiscard">{{ discardTarget === 'reload-exhibition' ? '使用最新记录' : '放弃修改' }}</button></div></template></OrgModal>
-    <OrgModal :open="blockedLeave" title="请先完成操作核对" subtitle="当前操作仍在处理中" width="540px" :busy="mutationBusy || checking" @close="blockedLeave = false"><div class="org-works-dialog"><p>{{ pendingMutation ? '本次提交结果仍未确认，请先查询对应操作记录后再离开，避免重复变更。' : '当前保存或查询尚未结束，请稍候。' }}</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="blockedLeave = false">留在作品页</button><button v-if="pendingMutation" type="button" class="org-primary" :disabled="mutationBusy || checking" @click="checkPendingMutation">查询本次操作结果</button></div></template></OrgModal>
+    <OrgModal :open="blockedLeave" title="请先完成操作核对" subtitle="当前操作仍在处理中" width="540px" :busy="mutationBusy || checking" @close="blockedLeave = false"><div class="org-works-dialog"><p>{{ pendingMutation ? '本次提交结果仍未确认，请先查询对应操作记录后再离开，避免重复变更。' : '当前保存或查询尚未结束，请稍候。' }}</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" :disabled="mutationBusy || checking" @click="blockedLeave = false">留在作品页</button><button v-if="pendingMutation" type="button" class="org-primary" :disabled="mutationBusy || checking" @click="checkPendingMutation">查询本次操作结果</button><button v-if="manualExitAvailable" type="button" class="org-text-btn danger" @click="openManualExit">人工结束未知状态</button></div></template></OrgModal>
     <OrgModal :open="previewOpen" :title="previewTitle" subtitle="当前作品内容 · 只读" width="1000px" @close="closePreview"><div class="org-works-dialog"><nav v-if="previewIDs.length > 1" class="works-exhibition-preview-nav" aria-label="展映作品切换"><button type="button" class="org-secondary" :disabled="previewIndex === 0" @click="switchPreview(previewIndex - 1)">上一部作品</button><span aria-live="polite">第 {{ previewIndex + 1 }} / {{ previewIDs.length }} 部</span><button type="button" class="org-secondary" :disabled="previewIndex >= previewIDs.length - 1" @click="switchPreview(previewIndex + 1)">下一部作品</button></nav><p v-if="previewLoading" class="works-loading" role="status">正在读取作品内容…</p><div v-else-if="previewError" class="works-inline-error" role="alert"><p>{{ previewError }}</p><button type="button" class="org-secondary" @click="loadPreview">重新读取作品预览</button></div><WorkPreview v-else-if="previewDetail" :key="previewDetail.work.id" :detail="previewDetail" /><p v-else class="works-empty">当前没有可访问的参展作品。</p></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" @click="closePreview">关闭预览</button></div></template></OrgModal>
     <OrgModal :open="assetOpen" :title="assetTarget?.name || '素材预览'" subtitle="教学素材 · 只读" width="820px" @close="assetOpen = false"><div v-if="assetTarget" class="org-works-dialog"><p class="works-form-note">{{ assetTarget.ownerName || '机构成员' }} · {{ assetKind(assetTarget.kind) }} · {{ fileSize(assetTarget.size) }}</p><img v-if="assetTarget.kind === 'image' && mediaURL(assetTarget.url, API_BASE_URL)" :key="assetMediaVersion" class="works-asset-image" v-media-src="mediaURL(assetTarget.url, API_BASE_URL)" :alt="assetTarget.name" @error="assetMediaError = '素材图片读取失败，请重试。'" /><audio v-else-if="assetTarget.kind === 'audio' && mediaURL(assetTarget.url, API_BASE_URL)" :key="assetMediaVersion" class="works-asset-media" controls preload="none" v-media-src="mediaURL(assetTarget.url, API_BASE_URL)" @error="assetMediaError = '素材音频读取失败，请重试。'" /><video v-else-if="assetTarget.kind === 'video' && mediaURL(assetTarget.url, API_BASE_URL)" :key="assetMediaVersion" class="works-asset-media" controls preload="none" v-media-src="mediaURL(assetTarget.url, API_BASE_URL)" @error="assetMediaError = '素材视频读取失败，请重试。'" /><p v-else class="works-form-note">{{ mediaURL(assetTarget.url, API_BASE_URL) ? '文件可通过下方链接打开。' : '素材地址无效，请重新读取素材列表。' }}</p><div v-if="assetMediaError" class="works-inline-error" role="alert"><p>{{ assetMediaError }}</p><button type="button" class="org-secondary" @click="retryAssetMedia">重新读取素材媒体</button></div></div><template #footer><div class="org-works-footer"><button type="button" class="org-secondary" @click="assetOpen = false">关闭</button><a v-if="assetTarget && mediaURL(assetTarget.url, API_BASE_URL)" class="org-primary" v-media-href="mediaURL(assetTarget.url, API_BASE_URL)" target="_blank" rel="noopener noreferrer">打开原素材</a></div></template></OrgModal>
+    <OrgUnknownCommandExitModal :open="manualExitOpen && !!pendingMutation" :busy="checking || mutationBusy" :error="manualExitError" @close="cancelManualExit" @confirm="confirmManualExit" />
   </div>
 </template>

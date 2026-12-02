@@ -1,4 +1,6 @@
-import type { OrgOperation, QuotaData } from "../../types";
+import type { QuotaData } from "../../types";
+import { readQuotaCommandReceipt } from "../../lib/org-command-recovery";
+import type { OrgQuotaCommandReceipt } from "../../lib/org-command-recovery";
 
 export type AllocationInput = { userId: string; points: number; reason: string; requestKey: string };
 export type PendingAllocation = { organizationId: string; actorId: string; userId: string; points: number; requestKey: string };
@@ -42,8 +44,11 @@ export function allocationInput(userId: string, points: number | string, reason:
   return { userId, points, reason: trimmed, requestKey: createRequestKey() };
 }
 
-export function operationMatches(value: unknown, pending: PendingAllocation): value is OrgOperation {
-  return record(value) && value.requestKey === pending.requestKey && value.organizationId === pending.organizationId && value.actorId === pending.actorId && value.kind === "quota.allocate" && value.resourceId === pending.userId && value.userId === pending.userId && value.points === pending.points && value.status === "succeeded";
+export function readQuotaCommandResponse(value: unknown, pending: PendingAllocation, teacher: boolean): { quota: QuotaData; receipt: OrgQuotaCommandReceipt } {
+  if (!record(value)) throw new Error("积分分配响应不完整，请查询原请求核对。");
+  const receipt = readQuotaCommandReceipt(value.receipt, pending.organizationId, pending.requestKey, pending.userId);
+  if (receipt.actorId !== pending.actorId || receipt.points !== pending.points) throw new Error("积分分配回执与原请求不一致，请继续核对。");
+  return { quota: readQuota(value.quota, pending.organizationId, teacher), receipt };
 }
 
 export function allocationStorageKey(organizationId: string, actorId: string) { return `starpage.orgAdmin.pendingQuota:${encodeURIComponent(organizationId)}:${encodeURIComponent(actorId)}`; }

@@ -16,6 +16,10 @@ import (
 )
 
 func openMediaAccessFixture(t *testing.T) (*StateStore, *StateStore, *pgx.Conn, map[string]any) {
+	return openMediaAccessFixtureWith(t, nil)
+}
+
+func openMediaAccessFixtureWith(t *testing.T, mutate func(map[string]any)) (*StateStore, *StateStore, *pgx.Conn, map[string]any) {
 	t.Helper()
 	url, schema, connection := identityDatabaseFixture(t)
 	ctx := context.Background()
@@ -38,6 +42,9 @@ func openMediaAccessFixture(t *testing.T) (*StateStore, *StateStore, *pgx.Conn, 
 	publication := body["publications"].(map[string]*editor.Publication)["first-work-publication"]
 	publication.Pages[0].Background = assets["public-image"].URL
 	body["artworks"] = map[string]any{"private-art": map[string]any{"id": "private-art", "ownerId": "owner", "url": "https://media.invalid/api/public/v1/artworks/private-art.svg", "mimeType": "image/svg+xml", "size": 12, "createdAt": at}}
+	if mutate != nil {
+		mutate(body)
+	}
 	if err := writer.Save(ctx, 1, encodeIdentityFixture(t, body)); err != nil {
 		t.Fatal(err)
 	}
@@ -199,19 +206,57 @@ func TestMediaAccessMigrationEmptyDowngradeAndUpgrade(t *testing.T) {
 	}
 }
 
-func TestMediaAccessOrganizationUsesCurrentMembershipAndTeacherClasses(t *testing.T) {
-	writer, reader, connection, body := openMediaAccessFixture(t)
+func TestMediaAccessTeacherMigrationBackfillsCurrentCourseMembers(t *testing.T) {
 	ctx := context.Background()
-	at := time.Now().UTC()
-	body["classes"] = map[string]*education.ClassGroup{"class-a": {ID: "class-a", OrganizationID: "org-a", TeacherID: "teacher", Name: "已分配班级", CourseIDs: []string{"private-course"}, CreatedAt: at}, "class-b": {ID: "class-b", OrganizationID: "org-a", Name: "未分配班级", CourseIDs: []string{}, CreatedAt: at}}
-	members := body["orgMembers"].(map[string]*identity.OrgMember)
-	members["teacher-member"].ClassIDs = []string{"class-a"}
-	members["student-member"].ClassIDs = []string{"class-a"}
-	assets := body["assets"].(map[string]storedMediaAsset)
-	body["courses"] = map[string]*education.Course{"private-course": {ID: "private-course", SchoolID: "org-a", Title: "私有校本课程", Status: "published", CreatedAt: at, UpdatedAt: at, Lessons: []education.Lesson{{ID: "private-lesson", Title: "校本课时", VideoURL: assets["teacher-image"].URL, Sort: 1}}}}
-	if err := writer.Save(ctx, 1, encodeIdentityFixture(t, body)); err != nil {
+	_, _, connection, _ := openMediaAccessFixtureWith(t, func(body map[string]any) {
+		at := time.Now().UTC()
+		body["classes"] = map[string]*education.ClassGroup{"class-a": {
+			ID: "class-a", OrganizationID: "org-a", TeacherID: "teacher", Name: "教师课程班", CourseIDs: []string{"teacher-course"}, CreatedAt: at,
+		}}
+		members := body["orgMembers"].(map[string]*identity.OrgMember)
+		members["teacher-member"].ClassIDs = []string{}
+		members["student-member"].ClassIDs = []string{"class-a"}
+		assets := body["assets"].(map[string]storedMediaAsset)
+		body["courses"] = map[string]*education.Course{"teacher-course": {
+			ID: "teacher-course", SchoolID: "org-a", Title: "教师课程", Status: "published", CreatedAt: at, UpdatedAt: at,
+			Lessons: []education.Lesson{{ID: "teacher-lesson", Title: "教师课时", VideoURL: assets["teacher-image"].URL, Sort: 1}},
+		}}
+	})
+	if _, err := connection.Exec(ctx, `DELETE FROM media_access_references
+	 WHERE resource_kind='asset' AND resource_id='teacher-image' AND scope='user'
+	   AND source_type='courses' AND source_id='teacher-course'`); err != nil {
 		t.Fatal(err)
 	}
+	body, err := os.ReadFile("../../../db/migrations/000079_org_course_teacher_media.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := strings.Split(string(body), "-- +goose Down")[0]
+	if _, err := connection.Exec(ctx, up); err != nil {
+		t.Fatal(err)
+	}
+	for _, userID := range []string{"teacher", "student"} {
+		var count int
+		if err := connection.QueryRow(ctx, `SELECT count(*) FROM media_access_references
+		 WHERE resource_kind='asset' AND resource_id='teacher-image' AND scope='user'
+		   AND subject_id=$1 AND organization_id='org-a' AND source_type='courses' AND source_id='teacher-course'`,
+			userID).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("课程教师迁移没有为当前%s回填唯一媒体引用: count=%d err=%v", userID, count, err)
+		}
+	}
+}
+
+func TestMediaAccessOrganizationUsesCurrentMembershipAndTeacherClasses(t *testing.T) {
+	ctx := context.Background()
+	_, reader, connection, _ := openMediaAccessFixtureWith(t, func(body map[string]any) {
+		at := time.Now().UTC()
+		body["classes"] = map[string]*education.ClassGroup{"class-a": {ID: "class-a", OrganizationID: "org-a", TeacherID: "teacher", Name: "已分配班级", CourseIDs: []string{"private-course"}, CreatedAt: at}, "class-b": {ID: "class-b", OrganizationID: "org-a", Name: "未分配班级", CourseIDs: []string{}, CreatedAt: at}}
+		members := body["orgMembers"].(map[string]*identity.OrgMember)
+		members["teacher-member"].ClassIDs = []string{"class-a"}
+		members["student-member"].ClassIDs = []string{"class-a"}
+		assets := body["assets"].(map[string]storedMediaAsset)
+		body["courses"] = map[string]*education.Course{"private-course": {ID: "private-course", SchoolID: "org-a", Title: "私有校本课程", Status: "published", CreatedAt: at, UpdatedAt: at, Lessons: []education.Lesson{{ID: "private-lesson", Title: "校本课时", VideoURL: assets["teacher-image"].URL, Sort: 1}}}}
+	})
 	principal := media.AccessPrincipal{Kind: media.AccessOrg, Actor: identity.Actor{AdminID: "org-admin", OrganizationID: "org-a", Role: "finance"}}
 	if _, err := reader.LoadMediaResource(ctx, principal, media.ResourceAsset, "student-image"); err != nil {
 		t.Fatal("机构管理员无法读取当前成员素材", err)

@@ -42,6 +42,9 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 	if _, err := tx.Exec(ctx, "SELECT set_config('app.repository_projection','1',true)"); err != nil {
 		return err
 	}
+	if err := beginPointLedgerOrderProjection(ctx, tx, current.Ledger); err != nil {
+		return err
+	}
 	for _, id := range sortedIDs(current.Providers) {
 		provider := current.Providers[id]
 		if provider == nil || provider.ID != id {
@@ -178,6 +181,9 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 			VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12)`, entry.ID, entry.UserID, entry.Type, entry.Amount, entry.BalanceAfter, entry.HeldAfter, entry.Scene, entry.RefID, entry.Note, entry.ExpiresAt, entry.CreatedAt, index+1); err != nil {
 			return fmt.Errorf("append point ledger: %w", err)
 		}
+	}
+	if err := finishPointLedgerOrderProjection(ctx, tx, current.Ledger); err != nil {
+		return err
 	}
 	for _, id := range sortedIDs(current.Jobs) {
 		job := current.Jobs[id]

@@ -108,17 +108,17 @@ func TestPostgresStatisticsLearningExportsCommitBeforeReturningCSV(t *testing.T)
 	}
 	var class *education.ClassGroup
 	var student, teacher *OrgMemberView
-	if err := s.runStateStep(ctx, func() error {
+	if err := s.runStateStepContext(ctx, func(mutation context.Context) error {
 		var err error
-		teacher, err = s.CreateOrgMember(actor, CreateOrgMemberInput{Role: "teacher", Name: "当前统计教师", Phone: "1" + strings.Repeat("0", 9) + "1", Password: orgTestSecret(t)})
+		teacher, err = s.CreateOrgMemberContext(mutation, actor, CreateOrgMemberInput{Role: "teacher", Name: "当前统计教师", Phone: "1" + strings.Repeat("0", 9) + "1", Password: orgTestSecret(t)})
 		if err != nil {
 			return err
 		}
-		class, err = s.CreateOrgClass(actor, CreateClassInput{Name: "统计当前班级", TeacherID: teacher.User.ID})
+		class, err = s.CreateOrgClassContext(mutation, actor, CreateClassInput{Name: "统计当前班级", TeacherID: teacher.User.ID})
 		if err != nil {
 			return err
 		}
-		student, err = s.CreateOrgMember(actor, CreateOrgMemberInput{Role: "student", Name: "=当前统计学生", Phone: "1" + strings.Repeat("0", 9) + "2", Password: orgTestSecret(t), ClassIDs: []string{class.ID}})
+		student, err = s.CreateOrgMemberContext(mutation, actor, CreateOrgMemberInput{Role: "student", Name: "=当前统计学生", Phone: "1" + strings.Repeat("0", 9) + "2", Password: orgTestSecret(t), ClassIDs: []string{class.ID}})
 		return err
 	}); err != nil {
 		t.Fatal(err)

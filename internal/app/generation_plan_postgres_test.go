@@ -76,15 +76,6 @@ func controlledRelease() (<-chan struct{}, func()) {
 	return held, func() { once.Do(func() { close(held) }) }
 }
 
-func awaitProvider(t *testing.T, entered <-chan struct{}) {
-	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("generation did not reach the isolated provider")
-	}
-}
-
 func awaitRunningProvider(t *testing.T, entered <-chan struct{}, run *runningGeneration) {
 	t.Helper()
 	select {
@@ -154,7 +145,7 @@ func TestPostgresProviderWaitDoesNotBlockSaveAndLateTargetEditIsPreserved(t *tes
 	})
 	job, lease := queuedGeneration(t, service, ai.CreateJobInput{WorkID: workID, Capability: ai.CapPageImage, Prompt: "隔离页面生成", Parameters: map[string]any{"pageId": pageID}})
 	run := beginGeneration(t, service, job.ID, lease.WorkerID, release)
-	awaitProvider(t, entered)
+	awaitRunningProvider(t, entered, run)
 	document, err := service.GetDocument(job.OwnerID, workID)
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +234,7 @@ func TestPostgresSpeechCanBeCanceledDuringProviderWaitWithoutSavingLateAudio(t *
 	})
 	job, lease := queuedGeneration(t, service, ai.CreateJobInput{Capability: ai.CapTTS, Prompt: "取消的旁白"})
 	run := beginGeneration(t, service, job.ID, lease.WorkerID, release)
-	awaitProvider(t, entered)
+	awaitRunningProvider(t, entered, run)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := service.runStateStep(ctx, func() error { _, err := service.CancelJob(job.OwnerID, job.ID); return err }); err != nil {
@@ -284,7 +275,7 @@ func TestPostgresReplacementLeaseFencesAProviderReplyFromPreviousAttempt(t *test
 	})
 	job, lease := queuedGeneration(t, service, ai.CreateJobInput{Capability: ai.CapText, Prompt: "旧租约结果不得落库"})
 	oldRun := beginGeneration(t, service, job.ID, lease.WorkerID, release)
-	awaitProvider(t, entered)
+	awaitRunningProvider(t, entered, oldRun)
 	if _, err := connection.Exec(context.Background(), "UPDATE async_worker_tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", job.ID); err != nil {
 		t.Fatal(err)
 	}

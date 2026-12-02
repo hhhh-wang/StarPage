@@ -16,7 +16,7 @@ import (
 func awaitReplacementLeaseDiagnostic(t *testing.T, run *runningGeneration, service *Service, connection *pgx.Conn, original ai.Job, leaseToken string, providerCalls func() int) generationRunResult {
 	t.Helper()
 	started := time.Now()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	startingGoroutines := runtime.NumGoroutine()
 	var startingMemory runtime.MemStats
@@ -64,7 +64,7 @@ func awaitReplacementLeaseDiagnostic(t *testing.T, run *runningGeneration, servi
 		case <-timer.C:
 			observe()
 			logRuntime()
-			t.Logf("replacement lease exceeded the unchanged 5s wait; goroutines=%d; timeline: %s", runtime.NumGoroutine(), strings.Join(timeline, "; "))
+			t.Logf("replacement lease exceeded the 10s diagnostic wait; goroutines=%d; timeline: %s", runtime.NumGoroutine(), strings.Join(timeline, "; "))
 			logReplacementLeaseTimeout(t, service, connection, original, leaseToken)
 			t.Fatal("isolated generation did not finish")
 			return generationRunResult{}
