@@ -246,6 +246,9 @@ func syncSourceTimestampProjection(ctx context.Context, tx pgx.Tx, payload []byt
 					}
 				}
 			}
+			if err := setTimestampOwner(ctx, tx, collection.table, id, entry); err != nil {
+				return err
+			}
 			if err := backfillSourceTimestamps(ctx, tx, collection.table, collection.id, id, fields); err != nil {
 				return err
 			}
@@ -253,6 +256,25 @@ func syncSourceTimestampProjection(ctx context.Context, tx pgx.Tx, payload []byt
 	}
 	_, err := tx.Exec(ctx, `UPDATE application_state SET timestamp_projection_version=1 WHERE id=$1`, applicationStateID)
 	return err
+}
+
+// Backfills span several users and institutions in one transaction. These tables
+// enforce the same owner/tenant policies for metadata updates as for ordinary writes.
+func setTimestampOwner(ctx context.Context, tx pgx.Tx, table, id string, entry map[string]json.RawMessage) error {
+	switch table {
+	case "users":
+		return setOwnerContext(ctx, tx, id, "")
+	case "organizations":
+		return setOwnerContext(ctx, tx, "", id)
+	case "submissions", "org_templates", "org_exhibitions":
+		var organizationID string
+		if err := json.Unmarshal(entry["organizationId"], &organizationID); err != nil || organizationID == "" {
+			return errors.New("timestamp projection organization is missing")
+		}
+		return setOwnerContext(ctx, tx, "", organizationID)
+	default:
+		return nil
+	}
 }
 
 func backfillSourceTimestamps(ctx context.Context, tx pgx.Tx, table, key, id string, fields map[string]any) error {
@@ -278,6 +300,12 @@ func backfillSourceTimestamps(ctx context.Context, tx pgx.Tx, table, key, id str
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE `+pgx.Identifier{table}.Sanitize()+` SET source_timestamps=jsonb_build_object('schemaVersion',1,'values',COALESCE(source_timestamps->'values','{}'::jsonb)||($2::jsonb->'values')) WHERE `+pgx.Identifier{key}.Sanitize()+`=$1`, id, string(encoded))
-	return err
+	command, err := tx.Exec(ctx, `UPDATE `+pgx.Identifier{table}.Sanitize()+` SET source_timestamps=jsonb_build_object('schemaVersion',1,'values',COALESCE(source_timestamps->'values','{}'::jsonb)||($2::jsonb->'values')) WHERE `+pgx.Identifier{key}.Sanitize()+`=$1`, id, string(encoded))
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() != 1 {
+		return errors.New("timestamp backfill did not update its source row")
+	}
+	return nil
 }

@@ -48,6 +48,9 @@ func backfillOrgCommandProjection(ctx context.Context, tx pgx.Tx, payload []byte
 			if class == nil || class.ID != id {
 				return errors.New("original institution class identity is invalid")
 			}
+			if err := setOwnerContext(ctx, tx, "", class.OrganizationID); err != nil {
+				return err
+			}
 			if err := backfillSourceTimestamps(ctx, tx, "classes", "id", id, map[string]any{"created_at": class.CreatedAt}); err != nil {
 				return err
 			}
@@ -59,6 +62,9 @@ func backfillOrgCommandProjection(ctx context.Context, tx pgx.Tx, payload []byte
 			member := current.Members[id]
 			if member == nil || member.ID != id {
 				return errors.New("original institution member identity is invalid")
+			}
+			if err := setOwnerContext(ctx, tx, member.UserID, member.OrganizationID); err != nil {
+				return err
 			}
 			if err := backfillSourceTimestamps(ctx, tx, "org_members", "id", id, map[string]any{"created_at": member.CreatedAt}); err != nil {
 				return err

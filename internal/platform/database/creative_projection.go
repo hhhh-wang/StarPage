@@ -8,6 +8,7 @@ import (
 
 	"github.com/hhhh-wang/starpage/internal/cards"
 	"github.com/hhhh-wang/starpage/internal/content"
+	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/video"
 	"github.com/jackc/pgx/v5"
 )
@@ -256,7 +257,7 @@ func syncCreativeParentTimestamps(ctx context.Context, tx pgx.Tx, current, previ
 		if value == nil || !initial && projectionEqual(value, previous.Works[id]) {
 			continue
 		}
-		if err := writeCreativeParentTimestamps(ctx, tx, "works", id, map[string]any{"created_at": value.CreatedAt, "updated_at": value.UpdatedAt, "published_at": value.PublishedAt, "deleted_at": value.DeletedAt}, initial); err != nil {
+		if err := writeCreativeParentTimestamps(ctx, tx, current.Users[value.OwnerID], "works", id, map[string]any{"created_at": value.CreatedAt, "updated_at": value.UpdatedAt, "published_at": value.PublishedAt, "deleted_at": value.DeletedAt}, initial); err != nil {
 			return err
 		}
 	}
@@ -265,14 +266,21 @@ func syncCreativeParentTimestamps(ctx context.Context, tx pgx.Tx, current, previ
 		if value == nil || !initial && projectionEqual(value, previous.Series[id]) {
 			continue
 		}
-		if err := writeCreativeParentTimestamps(ctx, tx, "series", id, map[string]any{"created_at": value.CreatedAt, "updated_at": value.UpdatedAt}, initial); err != nil {
+		if err := writeCreativeParentTimestamps(ctx, tx, current.Users[value.OwnerID], "series", id, map[string]any{"created_at": value.CreatedAt, "updated_at": value.UpdatedAt}, initial); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeCreativeParentTimestamps(ctx context.Context, tx pgx.Tx, table, id string, fields map[string]any, initial bool) error {
+func writeCreativeParentTimestamps(ctx context.Context, tx pgx.Tx, owner *identity.User, table, id string, fields map[string]any, initial bool) error {
+	if owner == nil || owner.ID == "" {
+		return errors.New("creative timestamp owner is missing")
+	}
+	// Works and series keep owner-scoped row policies during projection backfills.
+	if err := setOwnerContext(ctx, tx, owner.ID, owner.OrganizationID); err != nil {
+		return err
+	}
 	if initial {
 		return backfillSourceTimestamps(ctx, tx, table, "id", id, fields)
 	}

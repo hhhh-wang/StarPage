@@ -23,7 +23,12 @@ type statisticsProjection struct {
 	Completed map[string]map[string]map[string]time.Time `json:"courseLessonProgress"`
 }
 
-func writeStatisticsTimestamps(ctx context.Context, tx pgx.Tx, table string, keys, fields map[string]any, initial bool) error {
+func writeStatisticsTimestamps(ctx context.Context, tx pgx.Tx, ownerID, table string, keys, fields map[string]any, initial bool) error {
+	if ownerID != "" {
+		if err := setOwnerContext(ctx, tx, ownerID, ""); err != nil {
+			return err
+		}
+	}
 	args, clauses := []any{}, []string{}
 	for _, key := range sortedIDs(keys) {
 		args = append(args, keys[key])
@@ -77,8 +82,14 @@ func writeStatisticsTimestamps(ctx context.Context, tx pgx.Tx, table string, key
 		}
 	}
 	args = append(args, string(encoded))
-	_, err = tx.Exec(ctx, `UPDATE `+pgx.Identifier{table}.Sanitize()+` SET source_timestamps=$`+fmt.Sprint(len(args))+`::jsonb WHERE `+where, args...)
-	return err
+	command, err := tx.Exec(ctx, `UPDATE `+pgx.Identifier{table}.Sanitize()+` SET source_timestamps=$`+fmt.Sprint(len(args))+`::jsonb WHERE `+where, args...)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() != 1 {
+		return errors.New("statistics timestamp update missed its source row")
+	}
+	return nil
 }
 
 func syncStatisticsTimestamps(ctx context.Context, tx pgx.Tx, payload, previousPayload []byte, initial bool) error {
@@ -98,7 +109,7 @@ func syncStatisticsTimestamps(ctx context.Context, tx pgx.Tx, payload, previousP
 		if job == nil || !initial && projectionEqual(job, previous.Jobs[id]) {
 			continue
 		}
-		if err := writeStatisticsTimestamps(ctx, tx, "generation_jobs", map[string]any{"id": id}, map[string]any{"created_at": job.CreatedAt, "started_at": job.StartedAt, "completed_at": job.CompletedAt}, initial); err != nil {
+		if err := writeStatisticsTimestamps(ctx, tx, job.OwnerID, "generation_jobs", map[string]any{"id": id}, map[string]any{"created_at": job.CreatedAt, "started_at": job.StartedAt, "completed_at": job.CompletedAt}, initial); err != nil {
 			return err
 		}
 	}
@@ -106,7 +117,7 @@ func syncStatisticsTimestamps(ctx context.Context, tx pgx.Tx, payload, previousP
 		if order == nil || !initial && projectionEqual(order, previous.Orders[id]) {
 			continue
 		}
-		if err := writeStatisticsTimestamps(ctx, tx, "orders", map[string]any{"id": id}, map[string]any{"created_at": order.CreatedAt, "paid_at": order.PaidAt}, initial); err != nil {
+		if err := writeStatisticsTimestamps(ctx, tx, order.UserID, "orders", map[string]any{"id": id}, map[string]any{"created_at": order.CreatedAt, "paid_at": order.PaidAt}, initial); err != nil {
 			return err
 		}
 	}
@@ -128,21 +139,21 @@ func syncStatisticsTimestamps(ctx context.Context, tx pgx.Tx, payload, previousP
 	}
 	for _, value := range current.Ledger {
 		if value != nil && (initial || !oldLedger[value.ID]) {
-			if err := writeStatisticsTimestamps(ctx, tx, "point_ledger", map[string]any{"id": value.ID}, map[string]any{"created_at": value.CreatedAt, "expires_at": value.ExpiresAt}, initial); err != nil {
+			if err := writeStatisticsTimestamps(ctx, tx, value.UserID, "point_ledger", map[string]any{"id": value.ID}, map[string]any{"created_at": value.CreatedAt, "expires_at": value.ExpiresAt}, initial); err != nil {
 				return err
 			}
 		}
 	}
 	for _, value := range current.Events {
 		if value != nil && (initial || !oldEvents[value.ID]) {
-			if err := writeStatisticsTimestamps(ctx, tx, "user_activity_events", map[string]any{"id": value.ID}, map[string]any{"occurred_at": value.OccurredAt}, initial); err != nil {
+			if err := writeStatisticsTimestamps(ctx, tx, value.UserID, "user_activity_events", map[string]any{"id": value.ID}, map[string]any{"occurred_at": value.OccurredAt}, initial); err != nil {
 				return err
 			}
 		}
 	}
 	for _, value := range current.Audits {
 		if value != nil && (initial || !oldAudits[value.ID]) {
-			if err := writeStatisticsTimestamps(ctx, tx, "audit_logs", map[string]any{"id": value.ID}, map[string]any{"created_at": value.CreatedAt}, initial); err != nil {
+			if err := writeStatisticsTimestamps(ctx, tx, "", "audit_logs", map[string]any{"id": value.ID}, map[string]any{"created_at": value.CreatedAt}, initial); err != nil {
 				return err
 			}
 		}
@@ -153,7 +164,7 @@ func syncStatisticsTimestamps(ctx context.Context, tx pgx.Tx, payload, previousP
 				if old, exists := previous.Completed[userID][courseID][lessonID]; !initial && exists && old.Equal(at) {
 					continue
 				}
-				if err := writeStatisticsTimestamps(ctx, tx, "course_lesson_progress", map[string]any{"user_id": userID, "course_id": courseID, "lesson_id": lessonID}, map[string]any{"completed_at": at}, initial); err != nil {
+				if err := writeStatisticsTimestamps(ctx, tx, userID, "course_lesson_progress", map[string]any{"user_id": userID, "course_id": courseID, "lesson_id": lessonID}, map[string]any{"completed_at": at}, initial); err != nil {
 					return err
 				}
 			}
