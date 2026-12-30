@@ -31,6 +31,8 @@
 `text`、`story/synopsis/moral/characters/shots` 或 `images/imageUrl`。未配置网关的本地演示可以使用确定性生成器；
 已配置网关的请求失败按任务重试/失败路径处理并释放原预扣，不能将失败上游伪记为生成成功。
 
+网关 JSON 可返回非负整数 `costMicros` 或 `usage.costMicros`，单位为人民币微元，顶层值优先。显式 0 表示上游回传零费用。成功响应缺少有效金额时使用执行计划中的模型估价。每次尝试区分 `reported`、`estimated`、`local` 和 `fallback`，同一任务合计含多个来源时为 `mixed`。费用与用户积分分开统计，渠道账单仍需独立核对。
+
 ## TTS
 
 配置：
@@ -39,11 +41,13 @@
 - `TTS_PROVIDER_TOKEN`
 
 接口：`POST TTS_PROVIDER_URL`，请求 `text`、`voice`、`speed`、`format`。响应可直接是
-`audio/wav`、`audio/mpeg`、`audio/mp4`，也可为 `{ "audioBase64", "mimeType" }`。
+`audio/wav`、`audio/mpeg`、`audio/mp4`，也可为 `{ "audioBase64", "mimeType" }`。 JSON 沿用网关费用字段，二进制音频可通过 `X-Cost-Micros` 回传同单位费用。
 
 TTS 同样使用上述私网主机白名单和禁止跨来源重定向的客户端，附带原请求 ID 与输入去重键。未提供 MIME 的旧 JSON 音频按 WAV 保持兼容，不支持的 MIME 和损坏 base64 拒绝。网络等待不占用应用共享锁。
 
 ## 运营通知
+
+运营短信、微信通知通过 Webhook 发送。账号验证码由 `internal/app/auth.go` 的 `SendSMSCode` 单独处理，仅开发和测试环境可用。其他环境的验证码请求返回 HTTP 503、错误码 1505。微信扫码登录与绑定另需开放平台接入。
 
 配置为 `SMS_WEBHOOK_URL` / `SMS_WEBHOOK_TOKEN`、`WECHAT_WEBHOOK_URL` / `WECHAT_WEBHOOK_TOKEN`，
 以及 `SMTP_ADDR` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM`。
@@ -57,7 +61,13 @@ TTS 同样使用上述私网主机白名单和禁止跨来源重定向的客户�
 
 最终状态区分等待、已交付、失败和跳过。收件账号在认领时重新核对，停用或缺少地址不伪记为送达；
 错误记录不携带供应商响应正文、地址或凭据。旧发送历史没有外部投递证据时不推测送达结果。
-当前 Outbox 覆盖运营群发通知，发票交付和导出归档的全部外部提交边界仍待完成。
+### 发票与后台导出
+
+PostgreSQL 模式下，发票交付登记和后台导出任务随业务事务写入投递队列，API 提交后认领。每次租约 2 分钟，最多尝试外部提交 5 次。已记录回执的任务恢复时直接确认业务结果。若上游已经接收而本地回执仍未写入，重试去重取决于通道实现。
+
+- 发票邮件使用 SMTP，快递使用 `EXPRESS_WEBHOOK_URL` 和 `EXPRESS_WEBHOOK_TOKEN`。同一交付使用稳定的 `invoice.delivery.<发票 ID>`。交付登记时间与通知状态分别保存，通知为 `pending`、`sent`、`failed` 或 `skipped`。渠道接受通知和税务系统开票需要分别核验。
+- `EXPORT_ARCHIVE_URL` 启用后台 CSV 归档，可选 `EXPORT_ARCHIVE_TOKEN`。归档服务以 multipart 接收 `jobId`、`table` 和 `file`。使用任务 ID 作为 `Idempotency-Key` 和 `X-Request-ID`。重试读取同一份已保存且校验通过的 CSV。内网服务按 `NOTIFICATION_UPSTREAM_PRIVATE_HOSTS` 配置。
+- 归档成功需返回 2xx，提供 JSON 的 `url` 或响应头 `Location`。生产地址要求 HTTPS，地址中禁止凭据、查询参数和片段。后台下载还会校验操作权限、产物完整性与有效期。
 
 ## 内容审核
 
@@ -106,6 +116,12 @@ Worker 从 `async_worker_tasks` 认领任务，使用 `X-Worker-Token` 及该次
 - `RENDERER_FONT_DIRECTORY`：可选字体目录，以 `manifest.json` 将字体名称映射到目录内文件，供浏览器和服务端作品字体一致性配置使用。
 
 接口：`POST /render/document` 返回逐页 PNG 及需要的 PDF；`POST /render/pdf` 保留 PDF 响应入口。输入是版本化结构化文档、导出选项和已经读取的素材，拒绝原 HTML 请求；renderer 不持有用户认证或计费状态。缺失作品字体、损坏图片、尺寸或输出不完整时返回失败，不能静默使用简化 PDF 声称成功。原请求 ID 与任务去重标识随内部调用传递，输出必须通过页数、顺序和尺寸校验后才提交产物。
+
+## 视频合成
+
+API 进程配置 `FFMPEG_PATH`，配合本地 Chromium 或 `RENDERER_URL`。平台开关 `export.video` 决定可用范围。独立 Worker 负责认领和回调，FFmpeg 由 API 执行。导出执行限时 120 秒，内部处理请求、写响应及 Worker 客户端的等待时限依次为 150、155、160 秒。
+
+工作台经 `GET /api/v1/works/{workID}/video/export-options` 读取可用方式和本人已审核音轨。正式合成向 `POST /api/v1/exports` 提交 `format=mp4`、项目版本、请求标识、分辨率和所选音轨 ID。兼容录制需要新版客户端提交完成回执。环境配置、限制和回归入口见[渲染器说明](../../renderer/README.md)。
 
 ## 微信支付
 

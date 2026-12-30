@@ -167,22 +167,23 @@ type CouponRedemption struct {
 }
 
 type Invoice struct {
-	ID           string     `json:"id"`
-	UserID       string     `json:"userId"`
-	OrderID      string     `json:"orderId"`
-	Title        string     `json:"title"`
-	TaxNumber    string     `json:"taxNumber"`
-	Email        string     `json:"email"`
-	AmountCents  int64      `json:"amountCents"`
-	Status       string     `json:"status"`
-	FileURL      string     `json:"fileUrl,omitempty"`
-	DeliveryType string     `json:"deliveryType,omitempty"`
-	TrackingNo   string     `json:"trackingNo,omitempty"`
-	VoidReason   string     `json:"voidReason,omitempty"`
-	VoidedAt     *time.Time `json:"voidedAt,omitempty"`
-	DeliveredAt  *time.Time `json:"deliveredAt,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	IssuedAt     *time.Time `json:"issuedAt,omitempty"`
+	ID             string     `json:"id"`
+	UserID         string     `json:"userId"`
+	OrderID        string     `json:"orderId"`
+	Title          string     `json:"title"`
+	TaxNumber      string     `json:"taxNumber"`
+	Email          string     `json:"email"`
+	AmountCents    int64      `json:"amountCents"`
+	Status         string     `json:"status"`
+	FileURL        string     `json:"fileUrl,omitempty"`
+	DeliveryType   string     `json:"deliveryType,omitempty"`
+	DeliveryNotice string     `json:"deliveryNotice,omitempty"`
+	TrackingNo     string     `json:"trackingNo,omitempty"`
+	VoidReason     string     `json:"voidReason,omitempty"`
+	VoidedAt       *time.Time `json:"voidedAt,omitempty"`
+	DeliveredAt    *time.Time `json:"deliveredAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	IssuedAt       *time.Time `json:"issuedAt,omitempty"`
 }
 
 type PricingRule struct {

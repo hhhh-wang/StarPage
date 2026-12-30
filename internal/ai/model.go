@@ -49,6 +49,8 @@ type Job struct {
 	DeadLetter          bool           `json:"deadLetter,omitempty"`
 	Attempts            int            `json:"attempts"`
 	CostMicros          int64          `json:"costMicros,omitempty"`
+	CostSource          string         `json:"costSource,omitempty"`
+	AttemptHistory      []JobAttempt   `json:"attemptHistory,omitempty"`
 	QueueName           string         `json:"queueName"`
 	CreatedAt           time.Time      `json:"createdAt"`
 	StartedAt           *time.Time     `json:"startedAt,omitempty"`

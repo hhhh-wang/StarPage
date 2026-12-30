@@ -5,6 +5,7 @@ import { formatApiError } from "@starpage/api-client";
 import AppIcon from "../../components/AppIcon.vue";
 import AppModal from "../../components/AppModal.vue";
 import { api } from "../../lib/api";
+import { mediaAvailable } from "../../lib/media-library";
 import type { Asset } from "../../types";
 
 const props = defineProps<{
@@ -13,26 +14,32 @@ const props = defineProps<{
   coverUrl: string;
   ratio: string;
   saving: boolean;
+  saveError?: string;
 }>();
 
-const emit = defineEmits<{ close: []; save: [file: File] }>();
+const emit = defineEmits<{ close: []; change: []; save: [file: File] }>();
 
 const stage = ref<HTMLDivElement | null>(null);
 const sourceImage = ref<HTMLImageElement | null>(null);
 const sourceURL = ref("");
+const sourceFailed = ref(false);
+const imageVersion = ref(0);
 const zoom = ref(1);
 const offsetX = ref(0);
 const offsetY = ref(0);
 const baseScale = ref(1);
-const drag = reactive({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
+const drag = reactive({ pointerId: null as number | null, startX: 0, startY: 0, originX: 0, originY: 0 });
 const stageSize = reactive({ width: 0, height: 0 });
 const naturalSize = reactive({ width: 0, height: 0 });
 const assets = ref<Asset[]>([]);
 const loadingAssets = ref(false);
+const assetError = ref("");
+const assetLimit = ref(12);
 const uploadingSource = ref(false);
 const preparingSave = ref(false);
 const message = ref("");
 let resizeObserver: ResizeObserver | null = null;
+let pickerVersion = 0;
 
 const ratioPair = computed(() => {
   const [width, height] = props.ratio.split(":").map(Number);
@@ -44,7 +51,15 @@ const stageStyle = computed(() => {
   const value = ratioPair.value.width / ratioPair.value.height;
   return {
     aspectRatio: `${ratioPair.value.width} / ${ratioPair.value.height}`,
-    width: `min(100%, ${Math.round(420 * value)}px)`,
+    width: `min(100%, ${420 * value}px, ${52 * value}dvh)`,
+  };
+});
+
+const outputSize = computed(() => {
+  const ratio = ratioPair.value.width / ratioPair.value.height;
+  return {
+    width: ratio >= 1 ? 1600 : Math.round(1600 * ratio),
+    height: ratio >= 1 ? Math.round(1600 / ratio) : 1600,
   };
 });
 
@@ -58,31 +73,43 @@ const imageStyle = computed(() => {
   };
 });
 
-const imageAssets = computed(() => assets.value.filter((asset) => asset.mimeType.startsWith("image/")));
-const canSave = computed(() => Boolean(sourceImage.value && naturalSize.width && sourceURL.value && !preparingSave.value && !props.saving));
+const imageAssets = computed(() => assets.value.filter(asset => asset.mimeType.startsWith("image/") && mediaAvailable(asset)));
+const busy = computed(() => uploadingSource.value || preparingSave.value || props.saving);
+const imageReady = computed(() => Boolean(
+  sourceURL.value && sourceImage.value && !sourceFailed.value &&
+  naturalSize.width && naturalSize.height && stageSize.width && stageSize.height,
+));
+const canSave = computed(() => imageReady.value && !busy.value);
 
 watch(
   () => props.open,
   async (open) => {
+    const version = ++pickerVersion;
+    assets.value = [];
+    assetError.value = "";
+    assetLimit.value = 12;
+    uploadingSource.value = false;
+    preparingSave.value = false;
+    loadingAssets.value = false;
     if (!open) {
       stopObserving();
+      sourceURL.value = "";
       return;
     }
-    resetView();
-    sourceURL.value = props.coverUrl;
-    message.value = "";
+    setSource(props.coverUrl);
     await nextTick();
+    if (version !== pickerVersion) return;
     startObserving();
     void loadAssets();
   },
+  { immediate: true },
 );
 
 watch(
   () => props.coverUrl,
   (value) => {
     if (!props.open || value === sourceURL.value) return;
-    sourceURL.value = value;
-    resetView();
+    setSource(value);
   },
 );
 
@@ -94,10 +121,14 @@ watch(
   },
 );
 
-function resetView() {
-  zoom.value = 1;
-  offsetX.value = 0;
-  offsetY.value = 0;
+function setSource(url: string) {
+  drag.pointerId = null;
+  message.value = "";
+  if (url === sourceURL.value && imageReady.value) return;
+  resetPosition();
+  sourceURL.value = url;
+  sourceFailed.value = false;
+  imageVersion.value++;
   naturalSize.width = 0;
   naturalSize.height = 0;
   baseScale.value = 1;
@@ -105,10 +136,11 @@ function resetView() {
 
 function startObserving() {
   stopObserving();
-  if (!stage.value || typeof ResizeObserver === "undefined") return;
+  if (!stage.value) return;
+  measureStage();
+  if (typeof ResizeObserver === "undefined") return;
   resizeObserver = new ResizeObserver(measureStage);
   resizeObserver.observe(stage.value);
-  measureStage();
 }
 
 function stopObserving() {
@@ -118,25 +150,32 @@ function stopObserving() {
 
 function measureStage() {
   if (!stage.value) return;
-  const bounds = stage.value.getBoundingClientRect();
-  stageSize.width = bounds.width;
-  stageSize.height = bounds.height;
+  // 弹窗进场时有缩放，按布局尺寸换算构图，避免把动画比例计入导出。
+  const style = getComputedStyle(stage.value);
+  stageSize.width = parseFloat(style.width);
+  stageSize.height = parseFloat(style.height);
   if (!naturalSize.width || !naturalSize.height || !stageSize.width || !stageSize.height) return;
+  const previousScale = baseScale.value;
   baseScale.value = Math.max(stageSize.width / naturalSize.width, stageSize.height / naturalSize.height);
+  offsetX.value *= baseScale.value / previousScale;
+  offsetY.value *= baseScale.value / previousScale;
   clampOffsets();
 }
 
-function onImageLoad() {
+function onImageLoad(event: Event) {
   const image = sourceImage.value;
-  if (!image) return;
+  if (!image || image !== event.target) return;
+  sourceFailed.value = false;
   naturalSize.width = image.naturalWidth;
   naturalSize.height = image.naturalHeight;
-  message.value = "";
-  void nextTick(measureStage);
+  measureStage();
 }
 
-function onImageError() {
-  message.value = "图片加载失败，请确认素材仍有访问权限。";
+function onImageError(event: Event) {
+  if (event.target !== sourceImage.value) return;
+  naturalSize.width = 0;
+  naturalSize.height = 0;
+  sourceFailed.value = true;
 }
 
 function clampOffsets() {
@@ -159,38 +198,60 @@ function resetPosition() {
   offsetY.value = 0;
 }
 
+function nudgeImage(event: KeyboardEvent) {
+  if (!canSave.value) return;
+  const step = event.shiftKey ? 10 : 1;
+  switch (event.key) {
+    case "ArrowLeft": offsetX.value -= step; break;
+    case "ArrowRight": offsetX.value += step; break;
+    case "ArrowUp": offsetY.value -= step; break;
+    case "ArrowDown": offsetY.value += step; break;
+    default: return;
+  }
+  event.preventDefault();
+  clampOffsets();
+}
+
 function startDrag(event: PointerEvent) {
-  if (!sourceImage.value) return;
-  drag.active = true;
+  if (!canSave.value || !event.isPrimary || event.button !== 0 || drag.pointerId !== null) return;
+  drag.pointerId = event.pointerId;
   drag.startX = event.clientX;
   drag.startY = event.clientY;
   drag.originX = offsetX.value;
   drag.originY = offsetY.value;
+  stage.value?.focus({ preventScroll: true });
   stage.value?.setPointerCapture(event.pointerId);
   event.preventDefault();
 }
 
 function moveDrag(event: PointerEvent) {
-  if (!drag.active) return;
+  if (drag.pointerId !== event.pointerId || !canSave.value) return;
   offsetX.value = drag.originX + event.clientX - drag.startX;
   offsetY.value = drag.originY + event.clientY - drag.startY;
   clampOffsets();
 }
 
 function endDrag(event: PointerEvent) {
-  if (!drag.active) return;
-  drag.active = false;
+  if (drag.pointerId !== event.pointerId) return;
+  drag.pointerId = null;
   if (stage.value?.hasPointerCapture(event.pointerId)) stage.value.releasePointerCapture(event.pointerId);
 }
 
 async function loadAssets() {
+  if (loadingAssets.value || !props.open) return;
+  const version = pickerVersion;
   loadingAssets.value = true;
+  assetError.value = "";
   try {
-    assets.value = await api.get<Asset[]>("/api/v1/media/assets");
+    const result = await api.get<Asset[]>("/api/v1/media/assets");
+    if (version !== pickerVersion) return;
+    // 列表返回前可能已完成上传，保留本次刚选用的素材。
+    const added = new Set(assets.value.map(asset => asset.id));
+    assets.value = [...assets.value, ...result.filter(asset => !added.has(asset.id))];
   } catch (error) {
-    message.value = formatApiError(error);
+    if (version === pickerVersion) assetError.value = formatApiError(error);
   } finally {
-    loadingAssets.value = false;
+    if (version === pickerVersion) loadingAssets.value = false;
   }
 }
 
@@ -198,32 +259,37 @@ async function uploadSource(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || uploadingSource.value) return;
+  if (!file || busy.value) return;
+  emit("change");
   if (!file.type.startsWith("image/")) {
     message.value = "请选择图片文件。";
     return;
   }
   uploadingSource.value = true;
   message.value = "";
+  const version = pickerVersion;
   try {
     const asset = await api.upload<Asset>("/api/v1/media/uploads", file);
+    if (version !== pickerVersion) return;
     assets.value = [asset, ...assets.value.filter((item) => item.id !== asset.id)];
-    sourceURL.value = asset.url;
-    resetView();
+    setSource(asset.url);
   } catch (error) {
-    message.value = formatApiError(error);
+    if (version === pickerVersion) message.value = formatApiError(error);
   } finally {
-    uploadingSource.value = false;
+    if (version === pickerVersion) uploadingSource.value = false;
   }
 }
 
 function chooseAsset(asset: Asset) {
-  sourceURL.value = asset.url;
-  resetView();
-  message.value = "";
+  if (busy.value) return;
+  emit("change");
+  setSource(asset.url);
 }
 
 async function saveCrop() {
+  if (busy.value) return;
+  const version = pickerVersion;
+  measureStage();
   const image = sourceImage.value;
   const scale = baseScale.value * zoom.value;
   if (!image || !naturalSize.width || !naturalSize.height || !stageSize.width || !stageSize.height || !scale) {
@@ -237,9 +303,7 @@ async function saveCrop() {
     const sourceHeight = stageSize.height / scale;
     const sourceX = (naturalSize.width - sourceWidth) / 2 - offsetX.value / scale;
     const sourceY = (naturalSize.height - sourceHeight) / 2 - offsetY.value / scale;
-    const ratio = ratioPair.value.width / ratioPair.value.height;
-    const targetWidth = ratio >= 1 ? 1600 : Math.round(1600 * ratio);
-    const targetHeight = ratio >= 1 ? Math.round(1600 / ratio) : 1600;
+    const { width: targetWidth, height: targetHeight } = outputSize.value;
     const canvas = document.createElement("canvas");
     canvas.width = targetWidth;
     canvas.height = targetHeight;
@@ -261,144 +325,295 @@ async function saveCrop() {
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((result) => (result ? resolve(result) : reject(new Error("封面导出失败"))), "image/jpeg", 0.9);
     });
-    emit("save", new File([blob], `cover-${Date.now()}.jpg`, { type: "image/jpeg" }));
+    if (version === pickerVersion) emit("save", new File([blob], `cover-${Date.now()}.jpg`, { type: "image/jpeg" }));
   } catch (error) {
+    if (version !== pickerVersion) return;
     message.value = error instanceof DOMException && error.name === "SecurityError"
       ? "封面图片不允许浏览器裁剪，请重新上传后再保存。"
       : formatApiError(error);
   } finally {
-    preparingSave.value = false;
+    if (version === pickerVersion) preparingSave.value = false;
   }
 }
 
-onBeforeUnmount(stopObserving);
+onBeforeUnmount(() => {
+  pickerVersion++;
+  stopObserving();
+});
 </script>
 
 <template>
-  <AppModal :open="open" title="裁剪封面" subtitle="COVER COMPOSER" width="780px" @close="emit('close')">
+  <AppModal :open="open" title="裁剪封面" width="884px" :closable="!saving && !preparingSave" @close="emit('close')">
     <div class="cover-crop-layout">
       <div class="cover-crop-canvas">
-        <div
-          ref="stage"
-          class="cover-crop-stage"
-          :class="{ dragging: drag.active, empty: !sourceURL }"
-          :style="stageStyle"
-          @pointerdown="startDrag"
-          @pointermove="moveDrag"
-          @pointerup="endDrag"
-          @pointercancel="endDrag"
-        >
-          <img
-            v-if="sourceURL"
-            ref="sourceImage"
-            v-media-src="sourceURL"
-            :alt="`${workTitle} 封面预览`"
-            crossorigin="anonymous"
-            draggable="false"
-            :style="imageStyle"
-            @load="onImageLoad"
-            @error="onImageError"
-          />
-          <div v-else class="cover-crop-placeholder">
-            <AppIcon name="image" :size="26" />
-            <strong>选择图片后在这里构图</strong>
-            <span>拖动画面调整位置，使用缩放控制取景范围。</span>
-          </div>
-          <div class="cover-crop-grid" aria-hidden="true"><i /><i /><i /><i /></div>
-          <span class="cover-crop-ratio">{{ ratio }}</span>
+        <div class="cover-crop-head">
+          <h3 :title="workTitle">{{ workTitle }}</h3>
+          <span class="cover-crop-ratio">{{ ratioPair.width }}:{{ ratioPair.height }}</span>
         </div>
-        <p class="cover-crop-hint"><AppIcon name="image" :size="13" /> 预览即最终封面比例，拖动图片调整构图。</p>
+        <div class="cover-crop-mat">
+          <div
+            ref="stage"
+            class="cover-crop-stage"
+            :class="{ dragging: drag.pointerId !== null, ready: canSave, empty: !sourceURL }"
+            :style="stageStyle"
+            role="group"
+            aria-label="封面取景框"
+            aria-describedby="crop-position-hint"
+            :tabindex="canSave ? 0 : -1"
+            @keydown="nudgeImage"
+            @pointerdown="startDrag"
+            @pointermove="moveDrag"
+            @pointerup="endDrag"
+            @pointercancel="endDrag"
+            @lostpointercapture="endDrag"
+          >
+            <img
+              v-if="sourceURL"
+              :key="imageVersion"
+              ref="sourceImage"
+              v-media-src="sourceURL"
+              :alt="`${workTitle} 封面预览`"
+              crossorigin="anonymous"
+              draggable="false"
+              :style="imageStyle"
+              @load="onImageLoad"
+              @error="onImageError"
+            />
+            <div v-if="!sourceURL" class="cover-crop-placeholder">
+              <AppIcon name="image" :size="30" />
+              <strong>选择图片后在这里构图</strong>
+            </div>
+            <div v-else-if="sourceFailed" class="cover-crop-placeholder" role="alert">
+              <strong>图片加载失败</strong>
+              <button class="secondary-button" :disabled="busy" @click="setSource(sourceURL)">重新加载图片</button>
+            </div>
+            <div v-else-if="!imageReady" class="cover-crop-placeholder" role="status">正在加载图片…</div>
+            <div v-else class="cover-crop-grid" aria-hidden="true"><i /><i /><i /><i /></div>
+          </div>
+        </div>
+        <p id="crop-position-hint" class="cover-crop-hint">拖动图片调整构图，或选中取景框后用方向键微调。</p>
+        <div class="cover-crop-actions">
+          <label class="cover-crop-field">
+            <span>缩放</span>
+            <input
+              type="range" min="1" max="3" step="0.01" :value="zoom" :disabled="!canSave"
+              :aria-valuetext="`${Math.round(zoom * 100)}%`" @input="setZoom"
+            />
+            <span aria-hidden="true">{{ Math.round(zoom * 100) }}%</span>
+          </label>
+          <button class="secondary-button" :disabled="!canSave" @click="resetPosition">
+            <AppIcon name="refresh" :size="15" /> 重置位置
+          </button>
+        </div>
       </div>
 
-      <aside class="cover-crop-side">
-        <div>
-          <p class="eyebrow">FRAMING</p>
-          <h3>{{ workTitle }}</h3>
-          <p>上传新图片，或从素材库选择。封面会裁剪为 {{ ratio }} 并保存为 JPEG。</p>
-        </div>
-        <label class="cover-crop-field">
-          <span>缩放 <small>{{ Math.round(zoom * 100) }}%</small></span>
-          <input :value="zoom" type="range" min="1" max="3" step="0.01" :disabled="!sourceURL" @input="setZoom" />
+      <aside class="cover-crop-side" aria-label="封面图片来源">
+        <label class="cover-upload-button" :class="{ disabled: busy }">
+          <AppIcon name="upload" :size="18" /> {{ uploadingSource ? "上传中…" : "上传新图" }}
+          <input type="file" accept="image/*" :disabled="busy" @change="uploadSource" />
         </label>
-        <div class="cover-crop-actions">
-          <button class="secondary-button" :disabled="!sourceURL" @click="resetPosition"><AppIcon name="refresh" :size="14" /> 重置位置</button>
-          <label class="cover-upload-button">
-            <AppIcon name="upload" :size="14" /> {{ uploadingSource ? "上传中…" : "上传新图" }}
-            <input type="file" accept="image/*" :disabled="uploadingSource" @change="uploadSource" />
-          </label>
-        </div>
+        <p class="cover-crop-hint">支持 JPG、PNG、WebP 和 GIF。</p>
         <div class="cover-asset-picker">
-          <div class="cover-asset-head"><span>素材库</span><small>{{ imageAssets.length }} 张图片</small></div>
-          <div v-if="loadingAssets" class="cover-asset-grid"><span v-for="i in 6" :key="i" class="skeleton" /></div>
-          <div v-else-if="imageAssets.length" class="cover-asset-grid">
-            <button
-              v-for="asset in imageAssets.slice(0, 12)"
-              :key="asset.id"
-              type="button"
-              :class="{ active: sourceURL === asset.url }"
-              :aria-label="`使用素材 ${asset.name}`"
-              @click="chooseAsset(asset)"
-            >
-              <img v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" />
-            </button>
+          <div class="cover-asset-head">
+            <strong>素材库</strong>
+            <span v-if="!loadingAssets && !assetError">{{ imageAssets.length }} 张图片</span>
           </div>
+          <div v-if="loadingAssets" class="cover-asset-grid" role="status" aria-label="正在加载素材">
+            <span v-for="i in 8" :key="i" class="skeleton" />
+          </div>
+          <div v-else-if="assetError" class="cover-asset-error" role="alert">
+            <p>{{ assetError }}</p>
+            <button class="secondary-button" :disabled="busy" @click="loadAssets">重新加载素材</button>
+          </div>
+          <template v-else-if="imageAssets.length">
+            <div class="cover-asset-grid">
+              <button
+                v-for="asset in imageAssets.slice(0, assetLimit)"
+                :key="asset.id"
+                type="button"
+                :class="{ active: sourceURL === asset.url }"
+                :aria-label="`使用素材 ${asset.name}`"
+                :aria-pressed="sourceURL === asset.url"
+                :title="asset.name"
+                :disabled="busy"
+                @click="chooseAsset(asset)"
+              >
+                <img v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
+                <span v-if="sourceURL === asset.url"><AppIcon name="check" :size="14" /></span>
+              </button>
+            </div>
+            <button v-if="imageAssets.length > assetLimit" class="text-button" :disabled="busy" @click="assetLimit += 12">显示更多图片</button>
+          </template>
           <p v-else class="cover-asset-empty">素材库还没有可用图片。</p>
         </div>
-        <p v-if="message" class="cover-crop-message" role="alert">{{ message }}</p>
       </aside>
     </div>
     <template #footer>
-      <button class="secondary-button" @click="emit('close')">取消</button>
-      <button class="primary-button" :disabled="!canSave" @click="saveCrop">{{ preparingSave ? "生成中…" : saving ? "保存中…" : "保存封面" }}</button>
+      <div class="cover-crop-footer">
+        <p v-if="message || saveError" class="cover-crop-message" role="alert">{{ message || saveError }}</p>
+        <span>{{ outputSize.width }} × {{ outputSize.height }} 像素 · JPEG</span>
+        <button class="secondary-button" :disabled="saving || preparingSave" @click="emit('close')">取消</button>
+        <button class="primary-button" :disabled="!canSave" @click="saveCrop">
+          {{ preparingSave ? "生成中…" : saving ? "保存中…" : "保存封面" }}
+        </button>
+      </div>
     </template>
   </AppModal>
 </template>
 
 <style scoped>
-.cover-crop-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(210px, .8fr); gap: 18px; }
-.cover-crop-canvas { min-width: 0; }
-.cover-crop-stage { position: relative; margin: 0 auto; overflow: hidden; border-radius: 14px; background: #eee8f3; box-shadow: inset 0 0 0 1px rgba(50,35,66,.12); touch-action: none; user-select: none; cursor: grab; }
+.cover-crop-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(240px, 1fr);
+  align-items: start;
+  gap: 24px;
+  color: var(--sp-ink);
+  font-size: var(--text-sm);
+}
+.cover-crop-canvas, .cover-crop-side { min-width: 0; }
+.cover-crop-head, .cover-asset-head, .cover-crop-actions, .cover-crop-field, .cover-crop-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cover-crop-head, .cover-asset-head { justify-content: space-between; margin-bottom: 12px; }
+.cover-crop-head h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; }
+.cover-crop-ratio {
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: var(--sp-accent-soft);
+  color: var(--sp-accent-active);
+  font-size: 13px;
+  font-weight: 600;
+}
+.cover-crop-mat { display: grid; place-items: center; padding: 12px; border-radius: var(--sp-panel-radius); background: var(--sp-canvas); }
+.cover-crop-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #e6ebf5;
+  box-shadow: inset 0 0 0 1px var(--sp-line);
+  user-select: none;
+}
+.cover-crop-stage.ready { cursor: grab; touch-action: none; }
 .cover-crop-stage.dragging { cursor: grabbing; }
-.cover-crop-stage.empty { cursor: default; }
-.cover-crop-stage > img { position: absolute; left: 50%; top: 50%; max-width: none; object-fit: fill; pointer-events: none; transition: width .12s ease, height .12s ease; }
-.cover-crop-stage.dragging > img { transition: none; }
-.cover-crop-placeholder { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 7px; padding: 24px; color: #746984; text-align: center; background: radial-gradient(circle at 50% 35%, #fff 0, #f5f0f8 60%, #eee5f3 100%); }
-.cover-crop-placeholder strong { font-family: var(--font-ui); color: #3b3045; }
-.cover-crop-placeholder span { max-width: 260px; font-size: 12px; line-height: 1.6; }
-.cover-crop-grid { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 2px rgba(255,255,255,.82); }
-.cover-crop-grid i { position: absolute; background: rgba(255,255,255,.48); }
-.cover-crop-grid i:nth-child(1), .cover-crop-grid i:nth-child(2) { top: 0; bottom: 0; width: 1px; }
+.cover-crop-stage > img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+}
+.cover-crop-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: #e6ebf5;
+  color: var(--sp-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+.cover-crop-grid { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 85%); }
+.cover-crop-grid i { position: absolute; background: rgb(255 255 255 / 45%); }
+.cover-crop-grid i:nth-child(-n+2) { top: 0; bottom: 0; width: 1px; }
 .cover-crop-grid i:nth-child(1) { left: 33.333%; }
 .cover-crop-grid i:nth-child(2) { left: 66.666%; }
-.cover-crop-grid i:nth-child(3), .cover-crop-grid i:nth-child(4) { left: 0; right: 0; height: 1px; }
+.cover-crop-grid i:nth-child(n+3) { left: 0; right: 0; height: 1px; }
 .cover-crop-grid i:nth-child(3) { top: 33.333%; }
 .cover-crop-grid i:nth-child(4) { top: 66.666%; }
-.cover-crop-ratio { position: absolute; right: 9px; bottom: 9px; padding: 3px 7px; border-radius: 999px; color: #fff; background: rgba(30,22,39,.68); font-size: 10px; letter-spacing: .08em; }
-.cover-crop-hint { display: flex; justify-content: center; align-items: center; gap: 5px; margin: 9px 0 0; color: #867b91; font-size: 11px; }
-.cover-crop-side { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
-.cover-crop-side h3 { margin: 3px 0 6px; font-family: var(--font-ui); font-size: 19px; color: #2f2837; }
-.cover-crop-side > div > p:last-child { margin: 0; color: #776c82; font-size: 12px; line-height: 1.65; }
-.cover-crop-field > span { display: flex; justify-content: space-between; margin-bottom: 7px; color: #5f546b; font-size: 12px; }
-.cover-crop-field small { color: #9a8fa4; font-variant-numeric: lining-nums tabular-nums; }
-.cover-crop-field input { width: 100%; accent-color: #6d4c91; }
-.cover-crop-actions { display: grid; gap: 7px; }
-.cover-upload-button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px dashed #b9a9c9; border-radius: 9px; color: #604777; background: #faf7fc; font-size: 12px; cursor: pointer; }
-.cover-upload-button:hover { border-color: #8c6da8; background: #f5effa; }
-.cover-upload-button:focus-within { outline: 2px solid rgba(109,76,145,.35); outline-offset: 2px; }
-.cover-upload-button input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.cover-asset-picker { padding-top: 10px; border-top: 1px solid #ece5f1; }
-.cover-asset-head { display: flex; justify-content: space-between; margin-bottom: 7px; color: #5f546b; font-size: 11px; }
-.cover-asset-head small { color: #9a8fa4; }
-.cover-asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-.cover-asset-grid .skeleton { aspect-ratio: 1; border-radius: 7px; }
-.cover-asset-grid button { position: relative; aspect-ratio: 1; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: 8px; background: #f2edf6; cursor: pointer; }
-.cover-asset-grid button.active { border-color: #6d4c91; box-shadow: 0 0 0 2px #fff, 0 0 0 3px #c7b5d9; }
-.cover-asset-grid img { width: 100%; height: 100%; object-fit: cover; }
-.cover-asset-grid button:focus-visible { outline: 2px solid #6d4c91; outline-offset: 2px; }
-.cover-asset-empty { margin: 8px 0 0; color: #9b91a4; font-size: 11px; }
-.cover-crop-message { margin: 0; padding: 8px 10px; border-radius: 8px; color: #8b3b45; background: #fff0f1; font-size: 11px; line-height: 1.5; }
-@media (max-width: 680px) {
-  .cover-crop-layout { grid-template-columns: 1fr; }
-  .cover-crop-stage { max-width: 100%; }
+.cover-crop-hint, .cover-asset-head span, .cover-crop-footer > span { font-size: 13px; color: var(--sp-secondary); }
+.cover-crop-hint { line-height: 1.65; margin: 8px 0 0; }
+.cover-crop-actions { margin-top: 14px; gap: 16px; }
+.cover-crop-field { flex: 1; min-width: 0; }
+.cover-crop-field span { flex: none; font-weight: 600; }
+.cover-crop-field span:last-child { min-width: 5ch; text-align: right; color: var(--sp-accent-active); }
+.cover-crop-field input { flex: 1; min-width: 0; height: 38px; margin: 0; accent-color: var(--sp-accent); }
+.cover-crop-actions button { padding-inline: 12px; font-size: 13px; min-height: 40px; }
+.cover-upload-button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  border: 1px dashed var(--sp-accent);
+  border-radius: var(--sp-field-radius);
+  color: var(--sp-accent-active);
+  background: var(--sp-accent-soft);
+  font-weight: 600;
+  cursor: pointer;
+}
+.cover-upload-button:hover { border-style: solid; }
+.cover-upload-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.cover-asset-picker { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--sp-line); }
+.cover-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 4px;
+  margin: -4px;
+  max-height: 270px;
+  overflow-y: auto;
+}
+.cover-asset-grid .skeleton, .cover-asset-grid button { aspect-ratio: 1; border-radius: 9px; }
+.cover-asset-grid button {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--sp-line);
+  color: var(--sp-secondary);
+  background: var(--sp-canvas);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.cover-asset-grid button.active, .cover-asset-grid button:hover { border-color: var(--sp-accent); }
+.cover-asset-grid button.active { box-shadow: 0 0 0 1px var(--sp-accent); }
+.cover-asset-grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cover-asset-grid button span {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--sp-accent);
+  color: white;
+}
+.cover-asset-picker .text-button { margin-top: 8px; min-height: 38px; font-size: 13px; }
+.cover-asset-empty { margin: 0; padding: 20px 10px; text-align: center; color: var(--sp-secondary); background: var(--sp-canvas); border-radius: 10px; }
+.cover-crop-footer { width: 100%; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.cover-crop-footer > span { margin-right: auto; }
+.cover-crop-message, .cover-asset-error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: #96283c;
+  background: var(--rose-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cover-asset-error p { margin: 0 0 8px; }
+.cover-upload-button.disabled, .cover-asset-grid button:disabled { cursor: not-allowed; opacity: .6; }
+.cover-upload-button:focus-within, :focus-visible { outline: 2px solid var(--sp-accent); outline-offset: 2px; }
+@media (max-width: 740px) {
+  .cover-crop-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .cover-crop-mat { padding: 8px; }
+  .cover-crop-actions { gap: 8px; flex-wrap: wrap; }
+  .cover-crop-actions button { padding-inline: 8px; }
+  .cover-crop-field { min-width: min(100%, 165px); gap: 6px; }
+  .cover-asset-grid { grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); }
+}
+@media (max-width: 480px) {
+  .cover-crop-footer > span { flex-basis: 100%; }
+  .cover-crop-footer button { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after { animation: none; }
 }
 </style>

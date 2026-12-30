@@ -191,7 +191,7 @@ func (s *StateStore) PublishWorkCommand(ctx context.Context, actor identity.Acto
 		if err != nil {
 			return nil, err
 		}
-		event, err := publicationUserEvent(ctx, tx, user.ID, work.Type, now)
+		event, err := publicationUserEvent(ctx, tx, user.ID, "publish", work.Type, now)
 		if err != nil {
 			return nil, err
 		}

@@ -110,6 +110,9 @@ defineProps<{
     <template v-else-if="name === 'pause'">
       <path d="M8 5v14M16 5v14" />
     </template>
+    <template v-else-if="name === 'printer'">
+      <path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11.5h1" />
+    </template>
     <template v-else-if="name === 'download'">
       <path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M4 20h16" />
     </template>

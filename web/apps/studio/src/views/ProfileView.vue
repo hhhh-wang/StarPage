@@ -53,7 +53,6 @@ const resourceErrors = reactive<Record<Resource, string>>({ profile: "", notific
 const actionErrors = reactive<Record<Tab, string>>({ profile: "", notifications: "", sessions: "", agreements: "", privacy: "", guardian: "", feedback: "" });
 const resourceVersion: Record<Resource, number> = { profile: 0, notifications: 0, sessions: 0, agreements: 0, privacy: 0, guardian: 0 };
 const currentResource = computed(() => activeTab.value === "feedback" ? null : activeTab.value);
-const loading = computed(() => currentResource.value ? resourceBusy[currentResource.value] && !resourceLoaded[currentResource.value] : false);
 const loadError = computed(() => currentResource.value ? resourceErrors[currentResource.value] : "");
 const profileUnconfirmed = ref(false);
 const reconciledProfile = ref<User | null>(null);
@@ -69,7 +68,9 @@ const checkingIn = ref(false);
 const feedbackSending = ref(false);
 const deletion = ref<DeletionRequest | null>(null);
 const exportingData = ref(false);
+const exportError = ref("");
 const deletionSubmitting = ref(false);
+const showDeletionPassword = ref(false);
 const guardianCodeSending = ref(false);
 const guardianCodeCountdown = ref(0);
 const guardianSubmitting = ref(false);
@@ -102,19 +103,42 @@ let disposed = false;
 const tabs: Array<{ key: Tab; label: string; icon: string }> = [
   { key: "profile", label: "个人资料", icon: "user" },
   { key: "notifications", label: "通知", icon: "bell" },
+  { key: "sessions", label: "设备与会话", icon: "maximize" },
   { key: "agreements", label: "协议与隐私", icon: "shield" },
   { key: "guardian", label: "监护授权", icon: "users" },
   { key: "privacy", label: "账号与数据", icon: "lock" },
   { key: "feedback", label: "需求反馈", icon: "edit" },
-  { key: "sessions", label: "设备与会话", icon: "maximize" },
 ];
 const unread = computed(() => notifications.value.filter((item) => !item.read).length);
 const user = computed(() => profile.value?.user ?? session.user);
+const avatarUrl = computed(() => user.value?.avatarUrl || "");
+const loadedAvatar = ref("");
+const initial = computed(() => Array.from(user.value?.nickname?.trim() || "星")[0]);
 const isProtectedMinor = computed(() => Boolean(user.value?.minor || user.value?.kidMode));
 const visibleTabs = computed(() => tabs.filter((tab) => tab.key !== "guardian" || isProtectedMinor.value));
+const tabLabel = computed(() => tabs.find((tab) => tab.key === activeTab.value)?.label);
 const account = computed(() => profile.value?.account ?? session.account);
-const plan = computed(() => profile.value?.plan ?? session.plan);
-const joinedAt = computed(() => user.value?.createdAt ? new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long" }).format(new Date(user.value.createdAt)) : "");
+const planName = computed(() => {
+  if (!profile.value) return session.plan?.name;
+  return profile.value.plan?.name || profile.value.subscription?.planName || "免费版";
+});
+const joinedAt = computed(() => {
+  const createdAt = user.value?.createdAt;
+  if (!createdAt || !Number.isFinite(Date.parse(createdAt))) return "";
+  return new Date(createdAt).toLocaleDateString("zh-CN", { year: "numeric", month: "long" });
+});
+const stats = computed(() => [
+  { label: "作品", value: profile.value?.stats?.works },
+  { label: "已发布", value: profile.value?.stats?.published },
+  { label: "收到喜欢", value: profile.value?.stats?.likes },
+  { label: "积分", value: account.value?.balance },
+].map(item => ({ label: item.label, text: item.value?.toLocaleString("zh-CN") ?? "—" })));
+const longestStat = computed(() => Math.max(...stats.value.map(item => item.text.length)));
+const actionNotice = ref<HTMLElement | null>(null);
+
+function formatTime(value: string) {
+  return Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString("zh-CN") : "未记录";
+}
 
 function formFromUser(value: User) {
   return { nickname: value.nickname, bio: value.bio || "", email: value.email || "", kidMode: value.kidMode, preferredContentLanguage: value.preferredContentLanguage || "zh-CN", exportWatermark: value.exportWatermark || "" };
@@ -128,12 +152,13 @@ function applyUser(value: User) {
 async function loadResource(key: Resource): Promise<boolean> {
   if (disposed) return false;
   const version = ++resourceVersion[key];
+  const generation = session.generation;
   resourceBusy[key] = true;
   resourceErrors[key] = "";
   try {
     const paths: Record<Resource, string> = { profile: "/api/v1/me", notifications: "/api/v1/me/notifications", sessions: "/api/v1/me/sessions", agreements: "/api/v1/me/agreements", privacy: "/api/v1/me/deletion", guardian: "/api/v1/me/guardian-consent" };
     const data = await api.get<unknown>(paths[key]);
-    if (disposed || resourceVersion[key] !== version) return false;
+    if (disposed || resourceVersion[key] !== version || generation !== session.generation) return false;
     if (key === "profile") {
       const value = data as ProfileResponse;
       if ((!savedForm.value || !dirty.value) && !saving.value && !profileUnconfirmed.value) {
@@ -142,11 +167,21 @@ async function loadResource(key: Resource): Promise<boolean> {
       }
       profile.value = value;
       session.applyProfile(value);
-    } else if (key === "notifications") notifications.value = (data as { items: Notification[] }).items;
-    else if (key === "sessions") sessions.value = data as typeof sessions.value;
-    else if (key === "agreements") agreements.value = data as typeof agreements.value;
-    else if (key === "privacy") { deletion.value = data as DeletionRequest | null; if (deletionUnconfirmed.value) actionErrors.privacy = ""; deletionUnconfirmed.value = false; }
-    else if (key === "guardian") { guardianConsent.value = data as GuardianConsent | null; if (guardianUnconfirmed.value) actionErrors.guardian = ""; guardianUnconfirmed.value = false; }
+    } else if (key === "notifications") {
+      notifications.value = (data as { items: Notification[] }).items ?? [];
+      session.unreadNotifications = unread.value;
+    } else if (key === "sessions") {
+      sessions.value = (data ?? []) as typeof sessions.value;
+    } else if (key === "agreements") {
+      agreements.value = (data ?? []) as typeof agreements.value;
+    } else if (key === "privacy") {
+      deletion.value = data as DeletionRequest | null;
+      deletionUnconfirmed.value = false;
+    } else if (key === "guardian") {
+      guardianConsent.value = data as GuardianConsent | null;
+      guardianUnconfirmed.value = false;
+    }
+    if (key !== "profile") actionErrors[key] = "";
     resourceLoaded[key] = true;
     return true;
   } catch (error) {
@@ -163,11 +198,18 @@ function invalidate(key: Resource) { resourceVersion[key]++; resourceBusy[key] =
 
 function actionFailed(tab: Tab, error: unknown) {
   if (disposed) return;
-  actionErrors[tab] = error instanceof ApiError && error.commitUnconfirmed ? "提交结果暂未确认，请先刷新本区核对状态，避免重复操作。" : formatApiError(error);
+  if (error instanceof ApiError && error.commitUnconfirmed) {
+    actionErrors[tab] = tab === "profile"
+      ? "资料保存结果暂未确认，本地修改已保留。"
+      : "提交结果暂未确认，请先查询当前状态，避免重复操作。";
+    return;
+  }
+  actionErrors[tab] = formatApiError(error);
 }
 
 async function inspectProfile() {
   if (resourceBusy.profile || saving.value) return;
+  reconciledProfile.value = null;
   if (await loadResource("profile")) reconciledProfile.value = profile.value!.user;
 }
 
@@ -182,7 +224,7 @@ function resolveProfile(useServer: boolean) {
 }
 
 async function saveProfile() {
-  if (saving.value || profileUnconfirmed.value || !resourceLoaded.profile) return;
+  if (saving.value || profileUnconfirmed.value || !resourceLoaded.profile || !dirty.value) return;
   if (!form.nickname.trim() || [...form.nickname.trim()].length > 24 || [...form.bio].length > 160 || [...form.exportWatermark.trim().replace(/\s+/g, " ")].length > 30) {
     actionErrors.profile = "昵称需为 1–24 个字符，简介最多 160 个字符，水印最多 30 个字符。";
     return;
@@ -236,11 +278,14 @@ async function checkin() {
 async function markRead(notification: Notification) {
   if (notification.read || reading.has(notification.id)) return;
   reading.add(notification.id);
+  const generation = session.generation;
   actionErrors.notifications = "";
   invalidate("notifications");
   try {
     await api.post(`/api/v1/me/notifications/${notification.id}/read`);
-    if (!disposed) notifications.value = notifications.value.map((item) => item.id === notification.id ? { ...item, read: true } : item);
+    if (session.generation !== generation) return;
+    notifications.value = notifications.value.map((item) => item.id === notification.id ? { ...item, read: true } : item);
+    session.unreadNotifications = unread.value;
   } catch (error) {
     actionFailed("notifications", error);
   } finally {
@@ -250,7 +295,7 @@ async function markRead(notification: Notification) {
 
 async function submitFeedback() {
   if (feedbackSending.value || feedbackUnconfirmed.value) return;
-  if (feedback.content.trim().length < 5) {
+  if (Array.from(feedback.content.trim()).length < 5) {
     actionErrors.feedback = "请至少描述 5 个字符。";
     return;
   }
@@ -291,7 +336,7 @@ async function acceptAgreements() {
 async function exportData() {
   if (exportingData.value) return;
   exportingData.value = true;
-  actionErrors.privacy = "";
+  exportError.value = "";
   try {
     const artifact = await api.post<Artifact>("/api/v1/me/data-export");
     if (disposed) return;
@@ -299,7 +344,10 @@ async function exportData() {
     await downloadPrivateFile(artifact.url, artifact.name || "starpage-personal-data.json");
     toast.success("个人数据导出已生成，下载链接 7 天内有效");
   } catch (error) {
-    actionFailed("privacy", error);
+    if (disposed) return;
+    exportError.value = error instanceof ApiError && error.commitUnconfirmed
+      ? "数据包生成结果暂未确认，请稍后再试。"
+      : formatApiError(error);
   } finally {
     exportingData.value = false;
   }
@@ -307,6 +355,7 @@ async function exportData() {
 
 async function requestDeletion() {
   if (deletionSubmitting.value || deletionUnconfirmed.value || !resourceLoaded.privacy) return;
+  if (deletion.value && deletion.value.status !== "canceled") return;
   if (!deletionForm.confirmed) {
     toast.info("请确认你已了解注销影响");
     return;
@@ -316,6 +365,7 @@ async function requestDeletion() {
     return;
   }
   deletionSubmitting.value = true;
+  showDeletionPassword.value = false;
   invalidate("privacy");
   actionErrors.privacy = "";
   try {
@@ -325,9 +375,6 @@ async function requestDeletion() {
     });
     if (disposed) return;
     deletion.value = result;
-    deletionForm.password = "";
-    deletionForm.reason = "";
-    deletionForm.confirmed = false;
     toast.success("注销申请已提交，7 天冷静期内可随时撤销");
   } catch (error) {
     deletionUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
@@ -338,7 +385,7 @@ async function requestDeletion() {
 }
 
 async function cancelDeletion() {
-  if (!deletion.value || deletionSubmitting.value || deletionUnconfirmed.value) return;
+  if (deletion.value?.status !== "pending" || deletionSubmitting.value || deletionUnconfirmed.value) return;
   deletionSubmitting.value = true;
   invalidate("privacy");
   actionErrors.privacy = "";
@@ -400,8 +447,6 @@ async function submitGuardianConsent() {
     const result = await api.post<GuardianConsent>("/api/v1/me/guardian-consent", { ...guardianForm, scopes: [...guardianForm.scopes] });
     if (disposed) return;
     guardianConsent.value = result;
-    guardianDevCode.value = "";
-    guardianForm.code = "";
     toast.success("监护授权已生效");
   } catch (error) {
     guardianUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
@@ -422,7 +467,6 @@ async function revokeGuardianConsent() {
     if (disposed) return;
     guardianConsent.value = result;
     toast.success("监护授权已撤销");
-    guardianForm.policyVersion = "";
   } catch (error) {
     guardianUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
     actionFailed("guardian", error);
@@ -483,12 +527,35 @@ function setTab(tab: Tab) {
   void router.replace({ query: { ...route.query, tab } });
 }
 
+function clearGuardianCode() {
+  guardianForm.code = "";
+  guardianDevCode.value = "";
+}
+
 function agreementLink(title: string) { return `${SITE_BASE_URL}/${title.includes("隐私") ? "privacy" : "terms"}`; }
 
 watch(() => [route.query.tab, isProtectedMinor.value], () => {
   const candidate = route.query.tab;
   activeTab.value = visibleTabs.value.find((tab) => tab.key === candidate)?.key ?? "profile";
 }, { immediate: true });
+
+watch(activeTab, () => { showDeletionPassword.value = false; });
+watch(() => deletion.value?.status, (status) => {
+  // 直接提交和未确认后查询到的申请都要清空确认凭据。
+  if (status === "pending" || status === "completed") {
+    deletionForm.password = "";
+    deletionForm.reason = "";
+    deletionForm.confirmed = false;
+  }
+});
+watch(() => guardianForm.guardianPhone, clearGuardianCode, { flush: "sync" });
+watch(() => guardianConsent.value?.status, (status, previous) => {
+  if (status === "active") clearGuardianCode();
+  if (previous === "active" && status !== "active") guardianForm.policyVersion = "";
+});
+watch(() => actionErrors[activeTab.value], (message) => {
+  if (message) actionNotice.value?.scrollIntoView({ block: "nearest" });
+}, { flush: "post" });
 
 onBeforeRouteLeave(() => {
   if (saving.value || deletionSubmitting.value || guardianSubmitting.value) return false;
@@ -512,145 +579,513 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="profile-view">
-    <section class="profile-hero">
+    <section class="profile-hero" aria-label="账号概览">
       <div class="profile-identity">
-        <span class="profile-avatar">{{ session.initial }}</span>
-        <div><p class="eyebrow">YOUR SPACE</p><h2>{{ user?.nickname }}</h2><span>{{ plan?.name || "免费版" }} · {{ joinedAt }}加入</span></div>
+        <span class="profile-avatar" aria-hidden="true">
+          {{ initial }}
+          <img
+            v-if="avatarUrl" v-show="loadedAvatar === avatarUrl" :key="avatarUrl"
+            v-media-src="avatarUrl" alt="" referrerpolicy="no-referrer"
+            @load="loadedAvatar = avatarUrl" @error="loadedAvatar = ''"
+          />
+        </span>
+        <div>
+          <div class="profile-name">
+            <h2>{{ user?.nickname || session.displayName }}</h2>
+            <span v-if="planName" class="profile-plan">{{ planName }}</span>
+          </div>
+          <div v-if="joinedAt || user?.consecutiveCheckinDays" class="profile-meta">
+            <time v-if="joinedAt" :datetime="user?.createdAt">{{ joinedAt }}加入</time>
+            <span v-if="user?.consecutiveCheckinDays">连续签到 {{ user.consecutiveCheckinDays }} 天</span>
+          </div>
+        </div>
       </div>
-      <div class="profile-stats">
-        <div><strong>{{ profile?.stats.works ?? '—' }}</strong><span>作品</span></div>
-        <div><strong>{{ profile?.stats.published ?? '—' }}</strong><span>已发布</span></div>
-        <div><strong>{{ profile?.stats.likes ?? '—' }}</strong><span>获喜欢</span></div>
-        <div><strong>{{ account?.balance ?? '—' }}</strong><span>积分</span></div>
+
+      <dl
+        class="profile-stats" :class="{ 'long-values': longestStat > 6 }"
+        :style="{ '--stat-length': longestStat }" :aria-busy="resourceBusy.profile"
+      >
+        <div v-for="item in stats" :key="item.label">
+          <dt>{{ item.label }}</dt>
+          <dd>{{ item.text }}</dd>
+        </div>
+      </dl>
+
+      <div class="profile-actions">
+        <button class="secondary-button" :disabled="checkingIn" @click="checkin">
+          <AppIcon name="calendar" :size="17" />{{ checkingIn ? "签到中…" : "签到" }}
+        </button>
+        <RouterLink class="primary-button" to="/billing"><AppIcon name="credit" :size="17" />管理会员</RouterLink>
       </div>
-      <div class="profile-actions"><button class="secondary-button" :disabled="checkingIn" @click="checkin"><AppIcon name="calendar" :size="15" /> {{ checkingIn ? "签到中…" : "签到" }}</button><RouterLink class="primary-button" to="/billing">管理会员</RouterLink></div>
     </section>
 
     <div class="profile-layout">
-      <aside class="profile-nav">
-        <button v-for="tab in visibleTabs" :key="tab.key" :class="{ active: activeTab === tab.key }" :aria-current="activeTab === tab.key ? 'page' : undefined" @click="setTab(tab.key)"><AppIcon :name="tab.icon" :size="17" /><span>{{ tab.label }}</span><b v-if="tab.key === 'notifications' && unread">{{ unread }}</b></button>
-        <div class="profile-nav-foot"><button :disabled="saving || deletionSubmitting || guardianSubmitting" @click="signOut"><AppIcon name="logout" :size="16" /> 退出登录</button><a :href="SITE_BASE_URL" target="_blank" rel="noreferrer"><AppIcon name="external" :size="15" /> 公共站</a></div>
-      </aside>
+      <nav class="profile-nav" :class="{ 'with-guardian': isProtectedMinor }" aria-label="个人中心分区">
+        <button
+          v-for="tab in visibleTabs" :key="tab.key" :class="{ active: activeTab === tab.key }"
+          :aria-current="activeTab === tab.key ? 'page' : undefined" aria-controls="profile-panel"
+          @click="setTab(tab.key)"
+        >
+          <AppIcon :name="tab.icon" :size="18" /><span>{{ tab.label }}</span>
+          <b v-if="tab.key === 'notifications' && unread">{{ unread }}</b>
+        </button>
+        <div class="profile-nav-foot">
+          <a :href="SITE_BASE_URL" target="_blank" rel="noreferrer"><AppIcon name="external" :size="17" />公共站</a>
+          <button :disabled="saving || deletionSubmitting || guardianSubmitting" @click="signOut">
+            <AppIcon name="logout" :size="17" />退出登录
+          </button>
+        </div>
+      </nav>
 
-      <main class="profile-content">
-        <div v-if="loadError && currentResource" class="profile-error" role="alert"><span>{{ loadError }}</span><button class="secondary-button" :disabled="resourceBusy[currentResource] || saving || deletionSubmitting || guardianSubmitting || !!sessionRevoking" @click="loadResource(currentResource)">{{ resourceBusy[currentResource] ? '加载中…' : '重新加载本区' }}</button></div>
-        <div v-if="actionErrors[activeTab]" class="profile-error" role="alert"><span>{{ actionErrors[activeTab] }}</span><button v-if="deletionUnconfirmed && activeTab === 'privacy'" class="secondary-button" :disabled="resourceBusy.privacy" @click="loadResource('privacy')">查询注销状态</button><button v-else-if="guardianUnconfirmed && activeTab === 'guardian'" class="secondary-button" :disabled="resourceBusy.guardian" @click="loadResource('guardian')">查询授权状态</button><button v-else-if="currentResource && currentResource !== 'profile'" class="secondary-button" :disabled="resourceBusy[currentResource] || deletionSubmitting || guardianSubmitting || !!sessionRevoking || agreeing" @click="loadResource(currentResource)">刷新本区</button></div>
-        <div v-if="loading" class="profile-loading" role="status" aria-label="正在加载本区"><div class="skeleton" /><div class="skeleton" /></div>
-
-        <div v-else-if="currentResource && !resourceLoaded[currentResource]" class="profile-card small-empty">本区数据尚未加载成功，请重试。其他分区仍可使用。</div>
+      <section id="profile-panel" class="profile-content" :aria-label="tabLabel">
+        <div v-if="loadError && currentResource" class="profile-error" role="alert">
+          <div><strong>{{ tabLabel }}加载失败</strong><p>{{ loadError }}</p></div>
+          <button
+            class="secondary-button"
+            :disabled="resourceBusy[currentResource] || saving || deletionSubmitting || guardianSubmitting || !!sessionRevoking"
+            @click="currentResource === 'profile' && profileUnconfirmed ? inspectProfile() : loadResource(currentResource)"
+          >
+            <AppIcon name="refresh" :size="16" />重新加载本区
+          </button>
+        </div>
+        <div v-if="actionErrors[activeTab]" ref="actionNotice" class="profile-error" role="alert">
+          <span>{{ actionErrors[activeTab] }}</span>
+          <button v-if="activeTab === 'profile' && profileUnconfirmed" class="secondary-button"
+            :disabled="resourceBusy.profile" @click="inspectProfile">
+            {{ resourceBusy.profile ? "查询中…" : "查询服务器资料" }}
+          </button>
+          <button v-else-if="activeTab === 'privacy' && deletionUnconfirmed" class="secondary-button"
+            :disabled="resourceBusy.privacy" @click="loadResource('privacy')">
+            {{ resourceBusy.privacy ? "查询中…" : "查询注销状态" }}
+          </button>
+          <button v-else-if="activeTab === 'guardian' && guardianUnconfirmed" class="secondary-button"
+            :disabled="resourceBusy.guardian" @click="loadResource('guardian')">
+            {{ resourceBusy.guardian ? "查询中…" : "查询授权状态" }}
+          </button>
+          <button v-else-if="currentResource && currentResource !== 'profile'" class="secondary-button"
+            :disabled="resourceBusy[currentResource] || deletionSubmitting || guardianSubmitting || !!sessionRevoking || agreeing"
+            @click="loadResource(currentResource)">
+            {{ resourceBusy[currentResource] ? "刷新中…" : "刷新本区" }}
+          </button>
+        </div>
+        <template v-if="currentResource && !resourceLoaded[currentResource]">
+          <div v-if="!loadError" class="profile-loading" role="status" aria-label="正在加载本区">
+            <span>正在加载{{ tabLabel }}…</span>
+            <div class="skeleton" aria-hidden="true" /><div class="skeleton" aria-hidden="true" />
+          </div>
+        </template>
 
         <section v-else-if="activeTab === 'profile'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">PROFILE</p><h3>个人资料</h3><p>昵称与简介可用于作品作者展示；手机号、邮箱不会作为公开简介。</p></div><button class="primary-button" :disabled="saving || profileUnconfirmed || !dirty" @click="saveProfile">{{ saving ? "保存中…" : dirty ? "保存修改" : "已保存" }}</button></div>
-          <div v-if="profileUnconfirmed" class="profile-reconcile">
-            <p>本地修改已保留，请查询服务器上的资料后再决定如何保存。</p>
-            <button class="secondary-button" :disabled="resourceBusy.profile" @click="inspectProfile">{{ resourceBusy.profile ? '查询中…' : '查询服务器资料' }}</button>
-            <template v-if="reconciledProfile">
-              <dl><dt>服务器昵称</dt><dd>{{ reconciledProfile.nickname }}</dd><dt>邮箱</dt><dd>{{ reconciledProfile.email || '未填写' }}</dd><dt>简介</dt><dd>{{ reconciledProfile.bio || '未填写' }}</dd><dt>水印</dt><dd>{{ reconciledProfile.exportWatermark || '平台默认水印' }}</dd><dt>内容语言</dt><dd>{{ reconciledProfile.preferredContentLanguage }}</dd><dt>儿童模式</dt><dd>{{ reconciledProfile.kidMode ? '开启' : '关闭' }}</dd></dl>
-              <div class="profile-reconcile-actions"><button class="secondary-button" :disabled="resourceBusy.profile" @click="resolveProfile(true)">采用服务器资料</button><button class="primary-button" :disabled="resourceBusy.profile" @click="resolveProfile(false)">已核对，保留本地编辑</button></div>
-            </template>
+          <header class="profile-card-head">
+            <h3>个人资料</h3>
+            <span v-if="user?.id" class="profile-account-id">账号 ID <bdi>{{ user.id }}</bdi></span>
+          </header>
+
+          <div v-if="profileUnconfirmed && reconciledProfile" class="profile-reconcile">
+            <strong role="status">已查到服务器资料，请与下方本地编辑内容核对。</strong>
+            <dl>
+              <dt>服务器昵称</dt><dd>{{ reconciledProfile.nickname }}</dd>
+              <dt>邮箱</dt><dd>{{ reconciledProfile.email || "未填写" }}</dd>
+              <dt>简介</dt><dd>{{ reconciledProfile.bio || "未填写" }}</dd>
+              <dt>水印</dt><dd>{{ reconciledProfile.exportWatermark || "平台默认水印" }}</dd>
+              <dt>内容语言</dt><dd>{{ reconciledProfile.preferredContentLanguage === "en-US" ? "English" : "简体中文" }}</dd>
+              <dt>儿童模式</dt><dd>{{ reconciledProfile.kidMode ? "开启" : "关闭" }}</dd>
+            </dl>
+            <div class="profile-reconcile-actions">
+              <button class="secondary-button" :disabled="resourceBusy.profile" @click="resolveProfile(true)">采用服务器资料</button>
+              <button class="primary-button" :disabled="resourceBusy.profile" @click="resolveProfile(false)">已核对，保留本地编辑</button>
+            </div>
           </div>
-          <div class="profile-avatar-row"><span class="profile-avatar large">{{ form.nickname.slice(0, 1) || "星" }}</span><div><strong>头像</strong><p>头像会根据昵称与品牌色自动生成，作品页会同步展示。</p><span class="badge draft">自动生成</span></div></div>
-          <div class="profile-form-grid">
-            <label class="field"><span>昵称</span><input v-model="form.nickname" maxlength="24" /></label>
-            <label class="field"><span>手机号</span><input :value="user?.phone" disabled /><small class="field-hint">修改手机号需要重新验证</small></label>
-            <label class="field"><span>邮箱</span><input v-model="form.email" type="email" placeholder="用于接收发票和通知" /></label>
-            <label class="field"><span>内容语言</span><select v-model="form.preferredContentLanguage"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></label>
-            <label class="field full"><span>个人简介</span><textarea v-model="form.bio" rows="4" maxlength="160" placeholder="介绍一下你自己，或者你希望创作什么故事。" /><small class="field-hint">{{ form.bio.length }}/160</small></label>
-            <label class="field full"><span>自定义导出水印 <small>畅享版及以上</small></span><input v-model="form.exportWatermark" maxlength="30" placeholder="例如：林小满原创故事 · 请勿转载" /><small class="field-hint">留空时使用「星页 · AI 创作」；免费版导出始终保留平台 AIGC 水印。</small></label>
-          </div>
-          <div class="profile-toggle-row"><div><strong>儿童模式</strong><p>开启后使用更严格的审核与更小的数据收集范围。修改后需保存。</p></div><label class="switch"><input v-model="form.kidMode" type="checkbox" aria-label="儿童模式" /><i /></label></div>
-          <p class="profile-draft-note" role="status">{{ saving ? '正在保存；继续编辑的内容会保留，保存完成后可再次提交。' : dirty ? '有未保存的修改。切换分区会保留输入。' : '当前资料已同步。' }}</p>
+
+          <form class="profile-editor" aria-label="编辑个人资料" @submit.prevent="saveProfile">
+            <section class="profile-group">
+              <div>
+                <h4>作者信息</h4>
+                <p>昵称和简介可随作品公开展示。</p>
+              </div>
+              <div class="profile-form-grid">
+                <div class="field full">
+                  <div class="profile-label">
+                    <label for="profile-nickname">昵称</label>
+                    <small v-if="!avatarUrl" class="field-hint">头像取昵称首字</small>
+                  </div>
+                  <input id="profile-nickname" v-model="form.nickname" autocomplete="nickname" required maxlength="24" />
+                </div>
+                <div class="field full">
+                  <div class="profile-label">
+                    <label for="profile-bio">个人简介</label>
+                    <small id="profile-bio-length" class="field-hint">{{ form.bio.length }}/160</small>
+                  </div>
+                  <textarea id="profile-bio" v-model="form.bio" rows="3" maxlength="160" aria-describedby="profile-bio-length"
+                    placeholder="介绍一下自己，或是你想创作的故事。" />
+                </div>
+              </div>
+            </section>
+
+            <section class="profile-group">
+              <div>
+                <h4>联系方式</h4>
+                <p>手机号和邮箱不会显示在公开简介中。</p>
+              </div>
+              <div class="profile-form-grid">
+                <div class="field">
+                  <label for="profile-phone">手机号</label>
+                  <input id="profile-phone" type="tel" :value="user?.phone || '未绑定'" readonly aria-describedby="profile-phone-note" />
+                  <small id="profile-phone-note" class="field-hint">修改手机号需要重新验证</small>
+                </div>
+                <div class="field">
+                  <div class="profile-label">
+                    <label for="profile-email">邮箱</label><small class="field-hint">选填</small>
+                  </div>
+                  <input id="profile-email" v-model="form.email" type="email" maxlength="254" autocomplete="email" placeholder="用于接收发票和通知" />
+                </div>
+              </div>
+            </section>
+
+            <section class="profile-group">
+              <div>
+                <h4>创作偏好</h4>
+                <p>设置默认内容语言和导出水印。</p>
+              </div>
+              <div class="profile-form-grid">
+                <label class="field">
+                  <span>内容语言</span>
+                  <select v-model="form.preferredContentLanguage">
+                    <option value="zh-CN">简体中文</option>
+                    <option value="en-US">English</option>
+                  </select>
+                </label>
+                <div class="field">
+                  <div class="profile-label">
+                    <label for="profile-watermark">自定义导出水印</label><small class="field-hint">畅享版及以上</small>
+                  </div>
+                  <input id="profile-watermark" v-model="form.exportWatermark" maxlength="30" aria-describedby="profile-watermark-note"
+                    placeholder="最多 30 个字符" />
+                </div>
+                <small id="profile-watermark-note" class="field-hint full">留空时使用「星页 · AI 创作」。免费版导出始终保留平台 AIGC 水印。</small>
+              </div>
+            </section>
+
+            <div class="profile-toggle-row">
+              <div>
+                <h4>儿童模式</h4>
+                <p id="profile-child-note">开启后将加强内容审核，减少数据收集。保存修改后生效。</p>
+              </div>
+              <label class="switch">
+                <input v-model="form.kidMode" type="checkbox" aria-label="儿童模式" aria-describedby="profile-child-note" />
+                <i aria-hidden="true" />
+              </label>
+            </div>
+            <footer class="profile-save">
+              <p class="profile-draft-note" :class="{ pending: dirty || profileUnconfirmed }" role="status">
+                <AppIcon :name="dirty || profileUnconfirmed || saving ? 'clock' : 'check'" :size="17" />
+                <span v-if="profileUnconfirmed">等待核对保存结果。</span>
+                <span v-else-if="saving">正在保存，继续编辑的内容会保留。</span>
+                <span v-else-if="dirty">有未保存的修改。切换分区会保留输入。</span>
+                <span v-else>当前资料已同步。</span>
+              </p>
+              <button class="primary-button" type="submit" :disabled="saving || profileUnconfirmed || !dirty">
+                {{ saving ? "保存中…" : profileUnconfirmed ? "待核对" : dirty ? "保存修改" : "已保存" }}
+              </button>
+            </footer>
+          </form>
         </section>
 
         <section v-else-if="activeTab === 'notifications'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">NOTIFICATIONS</p><h3>通知</h3><p>系统、审核、积分和任务完成提醒。</p></div><span class="badge pending">{{ unread }} 条未读</span></div>
-          <div v-if="notifications.length" class="notification-list">
-            <button v-for="item in notifications" :key="item.id" :disabled="reading.has(item.id)" :class="{ unread: !item.read }" @click="markRead(item)"><span class="notification-icon" :class="item.kind"><AppIcon :name="item.kind === 'review' ? 'shield' : item.kind === 'billing' ? 'credit' : item.kind === 'job' ? 'sparkles' : 'bell'" :size="17" /></span><span><strong>{{ item.title }}</strong><p>{{ item.body }}</p><small>{{ new Date(item.createdAt).toLocaleString("zh-CN") }} · {{ reading.has(item.id) ? '更新中' : item.read ? '已读' : '点击标记已读' }}</small></span><i v-if="!item.read" /></button>
+          <header class="profile-card-head">
+            <h3>通知</h3>
+            <span class="profile-status" :class="{ pending: unread }">{{ unread }} 条未读</span>
+          </header>
+          <div v-if="notifications.length" class="notification-list profile-list">
+            <button
+              v-for="item in notifications" :key="item.id" class="profile-entry"
+              :disabled="item.read || reading.has(item.id)" :class="{ unread: !item.read }" @click="markRead(item)"
+            >
+              <span class="profile-icon" :class="item.kind">
+                <AppIcon :name="item.kind === 'review' ? 'shield' : item.kind === 'billing' ? 'credit' : item.kind === 'job' ? 'sparkles' : 'bell'" :size="18" />
+              </span>
+              <span class="profile-entry-copy">
+                <strong>{{ item.title }}</strong>
+                <span>{{ item.body }}</span>
+                <small>
+                  <time :datetime="item.createdAt">{{ formatTime(item.createdAt) }}</time>
+                  · {{ reading.has(item.id) ? "更新中" : item.read ? "已读" : "点击标记已读" }}
+                </small>
+              </span>
+              <i v-if="!item.read" aria-hidden="true" />
+            </button>
           </div>
-          <div v-else class="small-empty">暂时没有通知</div>
+          <div v-else class="small-empty"><AppIcon name="bell" :size="27" />暂时没有通知</div>
         </section>
 
         <section v-else-if="activeTab === 'agreements'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">CONSENT & PRIVACY</p><h3>协议与隐私</h3><p>当前已同意版本：{{ user?.agreementVersion || '尚未确认' }}。请阅读全文后确认。</p></div><button class="primary-button" :disabled="agreeing" @click="acceptAgreements">{{ agreeing ? '确认中…' : '确认当前版本' }}</button></div>
-          <div class="agreement-list">
-            <article v-for="agreement in agreements" :key="agreement.title"><span class="agreement-icon"><AppIcon name="file" :size="19" /></span><div><strong>{{ agreement.title }}</strong><p>{{ agreement.summary }}</p><small>版本 {{ agreement.version }} · 生效于 {{ new Date(agreement.effectiveAt).toLocaleDateString("zh-CN") }}</small></div><a :href="agreementLink(agreement.title)" target="_blank" rel="noopener">查看全文</a></article>
+          <header class="profile-card-head">
+            <div>
+              <h3>协议与隐私</h3>
+              <p v-if="user?.agreementVersion">
+                当前已同意版本 {{ user.agreementVersion }}
+                <time v-if="user.agreementAcceptedAt" :datetime="user.agreementAcceptedAt"> · {{ formatTime(user.agreementAcceptedAt) }}</time>
+              </p>
+              <p v-else-if="user">尚未确认协议，请先阅读协议全文。</p>
+            </div>
+            <button class="primary-button" :disabled="agreeing || !agreements.length" @click="acceptAgreements">
+              {{ agreeing ? "确认中…" : "确认当前版本" }}
+            </button>
+          </header>
+          <div v-if="agreements.length" class="agreement-list profile-list">
+            <article v-for="agreement in agreements" :key="agreement.title" class="profile-entry">
+              <span class="profile-icon"><AppIcon name="file" :size="19" /></span>
+              <div class="profile-entry-copy">
+                <strong>{{ agreement.title }}</strong>
+                <p>{{ agreement.summary }}</p>
+                <small>版本 {{ agreement.version }} · 生效于 {{ new Date(agreement.effectiveAt).toLocaleDateString("zh-CN") }}</small>
+              </div>
+              <a :href="agreementLink(agreement.title)" target="_blank" rel="noopener" :aria-label="'查看全文 ' + agreement.title">
+                查看全文<AppIcon name="external" :size="15" />
+              </a>
+            </article>
           </div>
-          <div class="privacy-note"><AppIcon name="shield" :size="18" /><div><strong>数据最小化</strong><p>我们只收集完成服务所必要的信息。儿童账号不会默认公开作品，也不会在未经监护人授权时使用语音克隆。</p></div></div>
+          <div v-else class="small-empty"><AppIcon name="file" :size="27" />暂无可确认的协议</div>
+          <div class="privacy-note">
+            <AppIcon name="shield" :size="19" />
+            <div>
+              <strong>数据最小化</strong>
+              <p>我们只收集提供服务所需的信息。儿童账号默认不公开作品，使用语音克隆前需取得监护授权。</p>
+            </div>
+          </div>
         </section>
 
         <section v-else-if="activeTab === 'guardian'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">GUARDIAN CONSENT</p><h3>监护授权</h3><p>儿童账号的公开作品、语音克隆和素材上传需要可验证的监护人、教师或学校授权。</p></div><span class="badge" :class="guardianConsent?.status === 'active' ? 'success' : 'pending'">{{ guardianConsent?.status === "active" ? "授权生效中" : "尚未授权" }}</span></div>
-          <div v-if="!isProtectedMinor" class="privacy-note"><AppIcon name="user" :size="18" /><div><strong>当前账号无需监护授权</strong><p>该页面用于儿童模式或未成年人账号。普通成年创作者可直接使用作品发布与语音能力。</p></div></div>
+          <header class="profile-card-head">
+            <h3>监护授权</h3>
+            <span class="profile-status" :class="{ pending: guardianConsent?.status !== 'active' }">
+              {{ guardianConsent?.status === "active" ? "授权生效中" : "尚未授权" }}
+            </span>
+          </header>
+          <div v-if="!isProtectedMinor" class="small-empty">当前账号无需监护授权</div>
           <template v-else-if="guardianConsent?.status === 'active'">
             <div class="guardian-consent-card">
-              <span class="guardian-seal"><AppIcon name="shield" :size="24" /></span>
-              <div class="guardian-consent-main"><span>授权已通过手机验证码验证</span><h4>{{ guardianConsent.guardianName }} · {{ guardianRelationshipLabels[guardianConsent.relationship] || guardianConsent.relationship }}</h4><p>{{ formatGuardianPhone(guardianConsent.guardianPhone) }} · 政策版本 {{ guardianConsent.policyVersion }}</p></div>
-              <button class="secondary-button" :disabled="guardianSubmitting || guardianUnconfirmed" @click="revokeGuardianConsent">{{ guardianSubmitting ? '撤销中…' : '撤销授权' }}</button>
+              <span class="profile-icon"><AppIcon name="shield" :size="21" /></span>
+              <div class="guardian-consent-main">
+                <h4>{{ guardianConsent.guardianName }} · {{ guardianRelationshipLabels[guardianConsent.relationship] || guardianConsent.relationship }}</h4>
+                <p>已验证手机 {{ formatGuardianPhone(guardianConsent.guardianPhone) }} · 政策版本 {{ guardianConsent.policyVersion }}</p>
+              </div>
             </div>
-            <div class="guardian-scope-list"><span>已授权范围</span><div><b v-for="scope in guardianConsent.scopes" :key="scope"><AppIcon name="check" :size="13" />{{ guardianScopeLabels[scope] || scope }}</b></div></div>
-            <div class="guardian-dates"><span>验证时间 {{ new Date(guardianConsent.verifiedAt).toLocaleString("zh-CN") }}</span><span>有效期至 {{ new Date(guardianConsent.expiresAt).toLocaleDateString("zh-CN") }}</span></div>
-            <div class="privacy-note"><AppIcon name="lock" :size="18" /><div><strong>撤销后的影响</strong><p>将停止新的公开发布、语音克隆和素材上传；已公开作品会下架，草稿保留在作品管理中。</p></div></div>
+            <div class="guardian-scope-list">
+              <strong>已授权范围</strong>
+              <div>
+                <span v-for="scope in guardianConsent.scopes" :key="scope" class="profile-status">
+                  <AppIcon name="check" :size="15" />{{ guardianScopeLabels[scope] || scope }}
+                </span>
+              </div>
+            </div>
+            <div class="guardian-dates">
+              <span>验证时间 {{ formatTime(guardianConsent.verifiedAt) }}</span>
+              <span>有效期至 {{ new Date(guardianConsent.expiresAt).toLocaleDateString("zh-CN") }}</span>
+            </div>
+            <div class="profile-danger guardian-revoke">
+              <div>
+                <h4>撤销后的影响</h4>
+                <p>暂停新的公开发布、语音克隆和素材上传。已公开作品会下架，草稿保留在作品管理中。</p>
+              </div>
+              <button class="secondary-button" :disabled="guardianSubmitting || guardianUnconfirmed" @click="revokeGuardianConsent">
+                {{ guardianSubmitting ? "撤销中…" : "撤销授权" }}
+              </button>
+            </div>
           </template>
-          <fieldset v-else class="guardian-form profile-fields" :disabled="guardianSubmitting || guardianCodeSending || guardianUnconfirmed">
-            <div class="guardian-gate-note"><span class="account-data-icon"><AppIcon name="users" :size="20" /></span><div><strong>由监护人完成验证</strong><p>验证码会发送到监护人手机号。请由父母、法定监护人、教师或学校管理员本人在场完成。</p></div></div>
-            <div class="profile-form-grid">
-              <label class="field"><span>监护人姓名</span><input v-model="guardianForm.guardianName" maxlength="30" placeholder="真实姓名" /></label>
-              <label class="field"><span>与儿童的关系</span><select v-model="guardianForm.relationship"><option value="parent">父母</option><option value="guardian">法定监护人</option><option value="teacher">教师</option><option value="school">学校/机构</option></select></label>
-              <label class="field full"><span>监护人手机号</span><input v-model="guardianForm.guardianPhone" inputmode="tel" maxlength="11" placeholder="用于接收验证码，不能与儿童账号相同" /></label>
-            </div>
-            <div class="guardian-scope-picker">
-              <span>申请授权范围</span>
-              <label v-for="(label, scope) in guardianScopeLabels" :key="scope"><input v-model="guardianForm.scopes" type="checkbox" :value="scope" /><span><strong>{{ label }}</strong><small>{{ scope === "data_processing" ? "上传照片、录音以及提交 AI 生成提示词" : scope === "publish" ? "将作品提交审核并公开到广场" : "创建专属音色或处理真实录音" }}</small></span></label>
-            </div>
-            <div class="guardian-code-row">
-              <label class="field"><span>验证码</span><input v-model="guardianForm.code" inputmode="numeric" maxlength="6" placeholder="6 位验证码" /></label>
-              <button class="secondary-button" :disabled="guardianCodeSending || guardianCodeCountdown > 0" @click="requestGuardianCode">{{ guardianCodeSending ? "发送中…" : guardianCodeCountdown > 0 ? `${guardianCodeCountdown}s 后重发` : "发送验证码" }}</button>
-            </div>
-            <div v-if="guardianDevCode" class="guardian-dev-code">开发环境验证码：<strong>{{ guardianDevCode }}</strong></div>
-            <label class="guardian-confirm"><input v-model="guardianForm.policyVersion" type="checkbox" true-value="2026-01" false-value="" /><span>监护人已阅读并同意《儿童与未成年人保护规则》《隐私政策》和 AIGC 内容规范，并确认上述授权范围。</span></label>
-            <button class="primary-button" :disabled="guardianSubmitting || !guardianForm.policyVersion || guardianForm.scopes.length === 0" @click="submitGuardianConsent">{{ guardianSubmitting ? "验证中…" : "提交并验证授权" }}</button>
-          </fieldset>
+          <form v-else aria-label="申请监护授权" @submit.prevent="submitGuardianConsent">
+            <fieldset class="guardian-form profile-fields" :disabled="guardianSubmitting || guardianCodeSending || guardianUnconfirmed">
+              <div class="guardian-gate-note">
+                <span class="profile-icon"><AppIcon name="users" :size="20" /></span>
+                <div>
+                  <h4>由监护人完成验证</h4>
+                  <p>儿童账号公开作品、使用语音克隆或上传素材前，请由父母、法定监护人、教师或学校管理员本人在场授权。</p>
+                </div>
+              </div>
+              <div class="profile-form-grid">
+                <label class="field">
+                  <span>监护人姓名</span>
+                  <input v-model="guardianForm.guardianName" maxlength="30" required placeholder="真实姓名" />
+                </label>
+                <label class="field">
+                  <span>与儿童的关系</span>
+                  <select v-model="guardianForm.relationship">
+                    <option v-for="(label, key) in guardianRelationshipLabels" :key="key" :value="key">{{ label }}</option>
+                  </select>
+                </label>
+                <div class="field full">
+                  <label for="guardian-phone">监护人手机号</label>
+                  <input id="guardian-phone" v-model="guardianForm.guardianPhone" type="tel" maxlength="11" required
+                    aria-describedby="guardian-phone-note" placeholder="11 位手机号" />
+                  <small id="guardian-phone-note" class="field-hint">验证码将发至此号码，请使用与儿童账号不同的手机号。</small>
+                </div>
+              </div>
+              <div class="guardian-scope-picker" role="group" aria-labelledby="guardian-scope-heading">
+                <div class="profile-label">
+                  <strong id="guardian-scope-heading">申请授权范围</strong>
+                  <small class="field-hint">至少选择一项</small>
+                </div>
+                <label v-for="(label, scope) in guardianScopeLabels" :key="scope">
+                  <input v-model="guardianForm.scopes" type="checkbox" :value="scope" />
+                  <span>
+                    <strong>{{ label }}</strong>
+                    <small>{{ scope === "data_processing" ? "上传照片、录音以及提交 AI 生成提示词" : scope === "publish" ? "将作品提交审核并公开到广场" : "创建专属音色或处理真实录音" }}</small>
+                  </span>
+                </label>
+              </div>
+              <div class="guardian-code-row">
+                <label class="field">
+                  <span>验证码</span>
+                  <input v-model="guardianForm.code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required placeholder="6 位验证码" />
+                </label>
+                <button class="secondary-button" type="button" :disabled="guardianCodeSending || guardianCodeCountdown > 0" @click="requestGuardianCode">
+                  {{ guardianCodeSending ? "发送中…" : guardianCodeCountdown > 0 ? guardianCodeCountdown + " 秒后重发" : "发送验证码" }}
+                </button>
+              </div>
+              <div v-if="guardianDevCode" class="guardian-dev-code" role="status">开发环境验证码 <strong>{{ guardianDevCode }}</strong></div>
+              <label class="guardian-confirm">
+                <input v-model="guardianForm.policyVersion" type="checkbox" true-value="2026-01" false-value="" required />
+                <span>监护人已阅读并同意《儿童与未成年人保护规则》《隐私政策》和 AIGC 内容规范，并确认上述授权范围。</span>
+              </label>
+              <button class="primary-button" type="submit" :disabled="guardianSubmitting || !guardianForm.policyVersion || !guardianForm.scopes.length">
+                {{ guardianSubmitting ? "验证中…" : "提交并验证授权" }}
+              </button>
+            </fieldset>
+          </form>
         </section>
 
         <section v-else-if="activeTab === 'privacy'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">ACCOUNT & DATA</p><h3>账号与数据</h3><p>随时导出你的个人数据，或申请注销账号。</p></div><span class="badge success">数据可携带</span></div>
+          <header class="profile-card-head">
+            <h3>账号与数据</h3>
+          </header>
           <div class="account-data-block">
-            <span class="account-data-icon"><AppIcon name="download" :size="20" /></span>
-            <div><strong>导出个人数据</strong><p>包含个人资料、作品与文档、视频项目、任务、积分明细、订单、发票、评论与通知。文件以 JSON 下载，链接 7 天有效。</p></div>
-            <button class="secondary-button" :disabled="exportingData" @click="exportData"><AppIcon name="download" :size="15" /> {{ exportingData ? "生成中…" : "生成数据包" }}</button>
+            <span class="profile-icon"><AppIcon name="download" :size="20" /></span>
+            <div>
+              <h4>导出个人数据</h4>
+              <p>数据包包含个人资料、作品与文档、视频项目、任务、积分明细、订单、发票、评论和通知。文件格式为 JSON，下载链接 7 天有效。</p>
+            </div>
+            <button class="secondary-button" :disabled="exportingData" @click="exportData">
+              {{ exportingData ? "生成中…" : "生成数据包" }}
+            </button>
           </div>
-          <div class="account-data-block">
-            <span class="account-data-icon"><AppIcon name="shield" :size="20" /></span>
-            <div><strong>注销影响说明</strong><p>提交后进入 7 天冷静期，期间可撤销。生效后账号停用、手机号/邮箱/昵称等资料匿名化，登录凭证清除，作品下架并从公开广场移除。依法需要保留的订单、发票和财务记录不会立即删除。</p></div>
-          </div>
+          <p v-if="exportError" class="profile-error" role="alert">{{ exportError }}</p>
 
-          <div v-if="deletion?.status === 'pending'" class="deletion-pending">
-            <div class="deletion-pending-head"><span class="account-data-icon danger"><AppIcon name="clock" :size="20" /></span><div><strong>账号将在 {{ new Date(deletion.scheduledAt).toLocaleString("zh-CN") }} 停用</strong><p>申请时间 {{ new Date(deletion.requestedAt).toLocaleString("zh-CN") }}。在冷静期结束前，你仍可以使用并导出全部个人数据。</p></div></div>
-            <button class="secondary-button" :disabled="deletionSubmitting || deletionUnconfirmed" @click="cancelDeletion"><AppIcon name="undo" :size="15" /> {{ deletionSubmitting ? '撤销中…' : '撤销注销申请' }}</button>
-          </div>
-          <fieldset v-else class="deletion-form profile-fields" :disabled="deletionSubmitting || deletionUnconfirmed">
-            <div class="deletion-form-head"><span class="account-data-icon danger"><AppIcon name="trash" :size="20" /></span><div><strong>申请注销账号</strong><p>建议先导出个人数据。注销申请需要密码确认。</p></div></div>
-            <label class="field"><span>当前密码</span><input v-model="deletionForm.password" type="password" autocomplete="current-password" placeholder="输入当前登录密码" /></label>
-            <label class="field"><span>注销原因 <small class="field-hint">选填</small></span><textarea v-model="deletionForm.reason" rows="3" maxlength="200" placeholder="帮助我们理解你的决定，也可以留空。" /></label>
-            <label class="deletion-confirm"><input v-model="deletionForm.confirmed" type="checkbox" /><span>我已阅读注销影响说明，并确认在 7 天冷静期后停用账号、删除可删除的个人数据。</span></label>
-            <button class="deletion-submit" :disabled="deletionSubmitting || !deletionForm.confirmed || !deletionForm.password" @click="requestDeletion">{{ deletionSubmitting ? "提交中…" : "提交注销申请" }}</button>
-          </fieldset>
+          <section class="profile-danger" aria-labelledby="deletion-heading">
+            <div class="deletion-form-head">
+              <span class="profile-icon"><AppIcon :name="deletion?.status === 'pending' ? 'clock' : 'trash'" :size="20" /></span>
+              <div>
+                <h4 id="deletion-heading">{{ deletion?.status === "pending" ? "注销冷静期" : deletion?.status === "completed" ? "账号已注销" : "申请注销账号" }}</h4>
+                <p v-if="deletion?.status === 'canceled'" role="status">
+                  上次注销申请已撤销<time v-if="deletion.canceledAt" :datetime="deletion.canceledAt"> · {{ formatTime(deletion.canceledAt) }}</time>
+                </p>
+                <p v-else-if="deletion?.status === 'completed' && deletion.completedAt">生效时间 {{ formatTime(deletion.completedAt) }}</p>
+              </div>
+            </div>
+
+            <div v-if="deletion?.status === 'pending'" class="deletion-pending">
+              <div>
+                <strong>账号将在 {{ formatTime(deletion.scheduledAt) }} 停用</strong>
+                <p>申请时间 {{ formatTime(deletion.requestedAt) }}。在冷静期结束前，仍可使用账号、导出个人数据或撤销申请。</p>
+              </div>
+              <button class="secondary-button" :disabled="deletionSubmitting || deletionUnconfirmed" @click="cancelDeletion">
+                <AppIcon name="undo" :size="16" />{{ deletionSubmitting ? "撤销中…" : "撤销注销申请" }}
+              </button>
+            </div>
+            <div id="deletion-impact" class="deletion-impact">
+              <strong>注销影响说明</strong>
+              <ul>
+                <li>提交后有 7 天冷静期，期间可撤销申请。请提前导出需要保留的数据。</li>
+                <li>注销生效后，账号停用，手机号、邮箱和昵称等资料将被匿名化，登录凭证清除，作品从公开广场下架。</li>
+                <li>依法需要保留的订单、发票和财务记录不会立即删除。</li>
+              </ul>
+            </div>
+
+            <fieldset v-if="!deletion || deletion.status === 'canceled'" class="deletion-form profile-fields"
+              aria-labelledby="deletion-heading" aria-describedby="deletion-impact" :disabled="deletionSubmitting || deletionUnconfirmed">
+              <div class="field">
+                <label for="deletion-password">当前密码</label>
+                <div class="profile-password">
+                  <input id="deletion-password" v-model="deletionForm.password" :type="showDeletionPassword ? 'text' : 'password'"
+                    autocomplete="current-password" placeholder="输入当前登录密码以确认身份" />
+                  <button type="button" :aria-label="showDeletionPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showDeletionPassword"
+                    @click="showDeletionPassword = !showDeletionPassword">
+                    <AppIcon :name="showDeletionPassword ? 'eye-off' : 'eye'" :size="18" />
+                  </button>
+                </div>
+              </div>
+              <div class="field">
+                <div class="profile-label">
+                  <label for="deletion-reason">注销原因</label>
+                  <small class="field-hint">选填 · {{ deletionForm.reason.length }}/200</small>
+                </div>
+                <textarea id="deletion-reason" v-model="deletionForm.reason" rows="3" maxlength="200" placeholder="可以告诉我们你的原因。" />
+              </div>
+              <label class="deletion-confirm">
+                <input v-model="deletionForm.confirmed" type="checkbox" />
+                <span>我已阅读注销影响说明，并确认在 7 天冷静期后停用账号、删除可删除的个人数据。</span>
+              </label>
+              <button class="deletion-submit" type="button" :disabled="deletionSubmitting || !deletionForm.confirmed || !deletionForm.password" @click="requestDeletion">
+                {{ deletionSubmitting ? "提交中…" : "提交注销申请" }}
+              </button>
+            </fieldset>
+          </section>
         </section>
 
         <section v-else-if="activeTab === 'feedback'" class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">FEEDBACK</p><h3>需求与问题</h3><p>描述你遇到的问题或建议，处理结果会通过通知告知。</p></div></div>
-          <label class="field"><span>问题或建议</span><textarea v-model="feedback.content" rows="7" placeholder="尽量描述你当时想完成什么、在哪里遇到了问题。" /></label>
-          <label class="field"><span>联系方式 <small class="field-hint">选填</small></span><input v-model="feedback.contact" placeholder="手机号或邮箱" /></label>
-          <button class="primary-button" :disabled="feedbackSending || feedbackUnconfirmed" @click="submitFeedback">{{ feedbackSending ? "提交中…" : "提交反馈" }}</button>
+          <header class="profile-card-head">
+            <div><h3>需求与问题</h3><p>处理结果会通过工作台通知告知。</p></div>
+          </header>
+          <form class="profile-feedback" @submit.prevent="submitFeedback">
+            <div class="field">
+              <div class="profile-label">
+                <label for="feedback-content">问题或建议</label>
+                <small id="feedback-min" class="field-hint">至少 5 个字符</small>
+              </div>
+              <textarea id="feedback-content" v-model="feedback.content" rows="7" required aria-describedby="feedback-min"
+                placeholder="请描述你在什么页面、做哪一步操作时遇到了问题，或希望有哪些改进。" />
+            </div>
+            <div class="field">
+              <div class="profile-label">
+                <label for="feedback-contact">联系方式</label><small class="field-hint">选填</small>
+              </div>
+              <input id="feedback-contact" v-model="feedback.contact" placeholder="手机号或邮箱" />
+            </div>
+            <button class="primary-button" type="submit" :disabled="feedbackSending || feedbackUnconfirmed">
+              {{ feedbackSending ? "提交中…" : "提交反馈" }}
+            </button>
+          </form>
         </section>
 
         <section v-else class="profile-card">
-          <div class="profile-card-head"><div><p class="eyebrow">SESSIONS</p><h3>设备与会话</h3><p>检查当前登录设备，发现异常时立即退出。</p></div><div class="session-head-actions"><span class="badge success">{{ sessions.length }} 个会话</span><button class="secondary-button" :disabled="!sessions.some(item => !item.current) || !!sessionRevoking" @click="revokeOtherSessions">{{ sessionRevoking === 'all' ? '退出中…' : '退出其他设备' }}</button></div></div>
-          <div class="session-list"><article v-for="item in sessions" :key="item.id"><span class="session-icon"><AppIcon name="maximize" :size="19" /></span><div><strong>{{ item.device }} <span v-if="item.current" class="badge success">当前</span></strong><p>{{ item.ip || "未记录 IP" }}</p><small>最近活跃 {{ new Date(item.lastActive).toLocaleString("zh-CN") }}</small></div><button class="ghost-button" :disabled="item.current || !!sessionRevoking" @click="revokeSession(item.id)">{{ sessionRevoking === item.id ? '退出中…' : '退出' }}</button></article></div>
-          <div v-if="!sessions.length" class="small-empty">当前没有有效会话记录。</div>
-          <div class="privacy-note"><AppIcon name="shield" :size="18" /><div><strong>会话安全</strong><p>每次登录都会登记设备、IP 和最近活跃时间。退出单个设备或全部其他设备后，对应访问令牌和刷新令牌立即失效。</p></div></div>
+          <header class="profile-card-head">
+            <div><h3>设备与会话</h3><p>当前共有 {{ sessions.length }} 个登录会话</p></div>
+            <button class="secondary-button" :disabled="!sessions.some(item => !item.current) || !!sessionRevoking" @click="revokeOtherSessions">
+              <AppIcon name="logout" :size="16" />{{ sessionRevoking === "all" ? "退出中…" : "退出其他设备" }}
+            </button>
+          </header>
+          <div v-if="sessions.length" class="session-list profile-list">
+            <article v-for="item in sessions" :key="item.id" class="profile-entry">
+              <span class="profile-icon"><AppIcon name="maximize" :size="18" /></span>
+              <div class="profile-entry-copy">
+                <strong>{{ item.device || "未知设备" }} <span v-if="item.current" class="profile-status">当前</span></strong>
+                <p>{{ item.ip || "未记录 IP" }}</p>
+                <small>最近活跃 <time :datetime="item.lastActive">{{ formatTime(item.lastActive) }}</time></small>
+              </div>
+              <button class="ghost-button" :disabled="item.current || !!sessionRevoking" @click="revokeSession(item.id)">
+                {{ sessionRevoking === item.id ? "退出中…" : "退出" }}
+              </button>
+            </article>
+          </div>
+          <div v-else class="small-empty"><AppIcon name="maximize" :size="27" />当前没有有效会话记录。</div>
+          <div class="privacy-note">
+            <AppIcon name="shield" :size="19" />
+            <div>
+              <strong>会话安全</strong>
+              <p>每次登录都会记录设备、IP 和最近活跃时间。退出设备后，该设备的访问令牌和刷新令牌立即失效。</p>
+            </div>
+          </div>
         </section>
-      </main>
+      </section>
     </div>
   </div>
 </template>

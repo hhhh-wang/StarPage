@@ -14,3 +14,13 @@ export function variantLines(value:unknown) { return Object.entries((value||{}) 
 export function parseVariants(value:string) { const result:Record<string,{points:number;memberPoints:number}>={};for(const line of value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)){const match=/^([^=]+)=(\d+)\/(\d+)$/.exec(line);if(!match)throw new Error('维度价格格式为 key=标准积分/会员积分，每行一条。');const key=match[1].trim().toLowerCase();if(!key||Object.hasOwn(result,key))throw new Error('价格维度键为空或重复。');result[key]={points:integer(match[2]),memberPoints:integer(match[3])};}return result; }
 export const labels:Record<string,string>={pending:'待支付',paid:'已支付',closed:'已关闭',refunded:'已登记退款',refund_requested:'退款待初审',refund_finance_approved:'退款待复核',processing:'待开具',issued:'已登记开具',void:'已作废',pending_payment:'待支付',production:'生产中',shipped:'已发货',completed:'已完成',canceled:'已取消',accepted:'奖励已发放',frozen:'已冻结',blocked:'待核验',suspected:'待核验',low:'低风险',medium:'中风险',high:'高风险',grant:'发放',reserve:'预扣',settle:'结算',release:'释放',expire:'过期',adjust:'调整',refund:'退款回收',points:'积分包',plan:'会员套餐',physical_book:'实体书',wechat:'微信',alipay:'支付宝',email:'邮件',express:'快递'};
 export function label(value:unknown){return labels[String(value)]||String(value??'—');}
+const noticeLabels: Record<string, string> = {
+  pending: '通知排队中',
+  sent: '渠道已接收',
+  failed: '通知失败，请核对渠道记录',
+  skipped: '仅登记',
+};
+
+export function invoiceNotice(value: unknown) {
+  return noticeLabels[String(value)] || '暂无通知记录';
+}

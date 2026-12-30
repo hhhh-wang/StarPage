@@ -94,7 +94,47 @@ type PatchProjectInput struct {
 	Shots             *[]Shot  `json:"shots"`
 }
 
+// ExportSource 只保存入队时的结构化项目和素材身份，渲染进程另行核验读取权限。
+type ExportSource struct {
+	SchemaVersion int          `json:"schemaVersion"`
+	JobID         string       `json:"jobId"`
+	Title         string       `json:"title"`
+	Project       Project      `json:"project"`
+	Width         int          `json:"width"`
+	Height        int          `json:"height"`
+	Watermark     bool         `json:"watermark"`
+	FreeQuota     bool         `json:"freeQuota"`
+	Narration     *AudioSource `json:"narration,omitempty"`
+	Music         *AudioSource `json:"music,omitempty"`
+	CapturedAt    time.Time    `json:"capturedAt"`
+}
+
+type AudioSource struct {
+	AssetID string `json:"assetId"`
+	Hash    string `json:"hash"`
+}
+
+type BrowserExport struct {
+	OwnerID     string     `json:"ownerId"`
+	WorkID      string     `json:"workId"`
+	Version     time.Time  `json:"version"`
+	Watermark   bool       `json:"watermark"`
+	ExpiresAt   time.Time  `json:"expiresAt"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+}
+
+type ExportOptions struct {
+	Server bool          `json:"server"`
+	Audio  []AudioOption `json:"audio"`
+}
+
+type AudioOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type ExportTicket struct {
+	TicketID  string       `json:"ticketId"`
 	Allowed   bool         `json:"allowed"`
 	Format    string       `json:"format"`
 	Width     int          `json:"width"`

@@ -1,0 +1,57 @@
+:root {
+  --sp-ink: #172645;
+  --sp-ink-soft: #304265;
+  --sp-secondary: #53627b;
+  --sp-accent: #344ed1;
+  --sp-accent-active: #273cae;
+  --sp-accent-soft: #eaf0ff;
+  --sp-sun: #ffcd53;
+  --sp-paper: #fffaf1;
+  --sp-canvas: #f5f7fc;
+  --sp-surface: #fff;
+  --sp-line: #dde3ef;
+  --sp-line-strong: #c4cede;
+  --sp-field-radius: 10px;
+  --sp-panel-radius: 16px;
+  --sp-shadow: 0 2px 4px rgb(23 38 69 / 3%), 0 10px 28px rgb(23 38 69 / 6%);
+  --sp-float-shadow: 0 6px 18px rgb(23 38 69 / 6%), 0 20px 56px rgb(23 38 69 / 12%);
+}
+
+.starpage-mark {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--mark-size, 36px);
+  aspect-ratio: 1;
+  border-radius: 28% 28% 28% 8%;
+  background: var(--sp-accent);
+  vertical-align: middle;
+}
+
+.starpage-mark::before,
+.starpage-mark::after {
+  position: absolute;
+  content: "";
+}
+
+.starpage-mark::before {
+  inset: 36% 15% 17%;
+  background: white;
+  clip-path: polygon(0 0, 12% 2%, 32% 14%, 46% 28%, 50% 73%, 54% 28%, 68% 14%, 88% 2%, 100% 0, 100% 77%, 77% 81%, 61% 90%, 50% 100%, 39% 90%, 23% 81%, 0 77%);
+}
+
+.starpage-mark::after {
+  inset: 8% 32% 55%;
+  background: var(--sp-sun);
+  clip-path: polygon(50% 0, 64% 36%, 100% 50%, 64% 64%, 50% 100%, 36% 64%, 0 50%, 36% 36%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within, html {
+    scroll-behavior: auto !important;
+  }
+
+  :where(button, a, input, select, textarea, dialog, [role="button"]) {
+    transition-duration: 0s !important;
+  }
+}

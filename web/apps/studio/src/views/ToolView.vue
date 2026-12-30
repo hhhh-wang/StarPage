@@ -5,6 +5,7 @@ import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
+import ToolArtwork from "./tools/ToolArtwork.vue";
 import { api } from "../lib/api";
 import { watchJob, type JobWatcher, type JobConnection } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
@@ -23,6 +24,7 @@ const voices = ref<Voice[]>([]);
 const loading = ref(true);
 const loadError = ref("");
 const catalogError = ref("");
+const catalogLoading = ref(false);
 const estimateError = ref("");
 const actionError = ref("");
 const historyError = ref("");
@@ -32,13 +34,19 @@ const submissionUnconfirmed = ref(false);
 const pendingRequestKey = ref("");
 const historyChecked = ref(false);
 const observationInterrupted = ref(false);
+const reconnectID = ref("");
 const connection = ref<JobConnection>("connecting");
 const referenceInput = ref<HTMLInputElement | null>(null);
 const promptInput = ref<HTMLTextAreaElement | null>(null);
+const resultHeading = ref<HTMLElement | null>(null);
 const chatScroll = ref<HTMLElement | null>(null);
 const videoUrl = ref("");
 const resultJobID = ref("");
 const imagePreview = ref("");
+const mediaError = ref(false);
+const mediaVersion = ref(0);
+const downloading = ref("");
+const audioExtension = ref("wav");
 const prompt = ref("");
 const ratio = ref("4:3");
 const count = ref(1);
@@ -50,6 +58,7 @@ const resolution = ref("1080p");
 const referenceURL = ref("");
 const referenceName = ref("");
 const uploading = ref(false);
+const uploadError = ref("");
 const generating = ref(false);
 const activeJob = ref<Job | null>(null);
 const estimate = ref<JobEstimate | null>(null);
@@ -57,12 +66,7 @@ const estimating = ref(false);
 const results = ref<string[]>([]);
 const textResult = ref("");
 const audioUrl = ref("");
-const chatMessages = ref<ChatMessage[]>([
-  {
-    role: "assistant",
-    content: "你好，我是星页的创作助手。可以和我一起构思故事、拆解分镜、润色旁白，或者把一句模糊的灵感变清楚。",
-  },
-]);
+const chatMessages = ref<ChatMessage[]>([]);
 const chatInput = ref("");
 const chatSending = ref(false);
 const presets = ref<PromptPreset[]>([]);
@@ -73,6 +77,7 @@ const presetName = ref("");
 const presetShared = ref(false);
 const savingPreset = ref(false);
 let watcher: JobWatcher | null = null;
+let pendingReplyIndex: number | undefined;
 let estimateTimer: number | undefined;
 let loadVersion = 0;
 let estimateVersion = 0;
@@ -89,24 +94,111 @@ const cost = computed(() => estimate.value?.cost);
 const requiresReference = computed(() => tool.value?.inputs.includes("image") || false);
 const isVoiceClone = computed(() => tool.value?.key === "voice-clone");
 const defaultPrompt = computed(() => ({ cutout: "去除图片背景，保留主体。", outpaint: "按指定比例扩展画布，保持原图主体和风格。" } as Record<string, string>)[tool.value?.key || ""] || "");
-const locked = computed(() => generating.value || uploading.value || savingPreset.value || observationInterrupted.value || submissionUnconfirmed.value);
+const locked = computed(() => generating.value || uploading.value || savingPreset.value ||
+  Boolean(deletionID.value) || observationInterrupted.value || submissionUnconfirmed.value);
+const statusLabels: Record<Job["status"], string> = {
+  queued: "排队中", running: "进行中", succeeded: "已完成", failed: "失败", canceled: "已取消",
+};
+const retryableJob = computed(() => {
+  const job = activeJob.value;
+  return job && canRetry(job) ? job : null;
+});
+const jobParameters = computed(() => ({
+  ratio: ratio.value,
+  count: count.value,
+  style: style.value,
+  voice: voice.value,
+  speed: speed.value,
+  duration: duration.value,
+  resolution: resolution.value,
+  referenceUrl: referenceURL.value,
+}));
+const inputHint = computed(() => {
+  if (locked.value || isVoiceClone.value) return "";
+  if (requiresReference.value && !referenceURL.value) return "请先上传参考图";
+  if (!prompt.value.trim() && !defaultPrompt.value) return isAudio.value ? "请先填写旁白" : "请先填写创作内容";
+  return "";
+});
 const canGenerate = computed(() => {
   if (locked.value || estimating.value || !estimate.value?.canRun || isVoiceClone.value) return false;
   if (requiresReference.value && !referenceURL.value) return false;
-  return Boolean((isChat.value ? chatInput.value : prompt.value || defaultPrompt.value).trim());
+  return isChat.value ? Boolean(chatInput.value.trim()) : Boolean(prompt.value.trim() || defaultPrompt.value);
 });
 const connectionLabel = computed(() => ({ connecting: "连接进度中", streaming: "实时更新", polling: "定时查询中", reconnecting: "连接恢复中" })[connection.value]);
 const hasResult = computed(() => results.value.length > 0 || Boolean(textResult.value || audioUrl.value || videoUrl.value));
+const previousOutput = computed(() => Boolean(
+  resultJobID.value && resultJobID.value !== activeJob.value?.id && (generating.value || actionError.value),
+));
+const resultLabel = computed(() => {
+  if (submissionUnconfirmed.value) return "待核对";
+  if (observationInterrupted.value) return "连接中断";
+  if (retryableJob.value) return statusLabels[retryableJob.value.status];
+  if (generating.value) return activeJob.value ? statusLabels[activeJob.value.status] : "处理中";
+  if (activeJob.value?.status === "succeeded" && !hasResult.value) return "已完成";
+  if (actionError.value) return "未生成";
+  if (hasResult.value) return "已有结果";
+  return isVoiceClone.value ? "暂未开放" : "等待创作";
+});
+const imageHeadings: Record<string, string> = {
+  "image-to-image": "想怎样改画这张图？",
+  background: "描述新的背景",
+  doodle: "描述线稿的配色与风格",
+  eraser: "想去掉哪些内容？",
+  inpaint: "描述要重绘的部分",
+  cutout: "想保留哪个主体？",
+  outpaint: "描述画面外的场景",
+};
+const formCopy = computed(() => {
+  if (isVideo.value) return {
+    heading: "描述你的视频镜头", placeholder: "描述场景、人物动作与镜头运动……",
+    submit: "生成视频", result: "视频与镜头结果", hint: "描述场景和动作，生成后可在这里查看镜头方案。",
+  };
+  if (isAudio.value) return {
+    heading: "写下要朗读的文字", placeholder: "输入要朗读的旁白……",
+    submit: "生成旁白", result: "旁白结果",
+    hint: "填写旁白、选择音色和语速，生成后可在这里试听和下载。",
+  };
+  if (tool.value?.key === "prompt-translate") return {
+    heading: "写下中文画面描述", placeholder: "输入场景、光线和画面风格……",
+    submit: "翻译提示词", result: "翻译结果", hint: "翻译完成后，可以复制提示词用于创作。",
+  };
+  if (isTextOnly.value) return {
+    heading: "输入需要处理的文字", placeholder: "输入需要翻译或处理的文字……",
+    submit: "开始生成", result: "生成结果", hint: "输入要处理的文字，确认积分后生成并复制结果。",
+  };
+  return {
+    heading: imageHeadings[tool.value?.key || ""] || "描述你想要的画面",
+    placeholder: defaultPrompt.value || `例如，${examples.value[0]}`,
+    submit: "开始绘图", result: "生成结果",
+    hint: `${requiresReference.value ? "上传参考图" : "写下画面描述"}，确认积分后生成。点击图片可放大查看。`,
+  };
+});
 const examples = computed(() => {
   switch (tool.value?.key) {
     case "text-to-image":
       return ["月光下的云朵邮局，纸鹤停在窗口", "会发光的森林，一个孩子提着旧提灯", "城市屋顶上的秘密花园"];
+    case "image-to-image":
+      return ["保留角色的外形和服装，换成铅笔淡彩画风", "让主角走进春天的花园"];
+    case "background":
+      return ["把背景换成傍晚的海边，保留原来的光线方向"];
+    case "doodle":
+      return ["沿着线稿填上明亮的水彩，保留铅笔笔触"];
+    case "eraser":
+      return ["去掉远处的路牌，补上周围的草地"];
+    case "inpaint":
+      return ["把主角手里的花换成一把黄色小伞"];
+    case "cutout":
+      return ["只保留人物，注意发梢和衣物边缘"];
+    case "outpaint":
+      return ["向两侧延伸天空和水面，保持原来的光线方向"];
     case "ai-video":
       return ["一颗种子乘着风穿过城市，最终落在屋顶花园", "小狐狸在雨天的商店里整理发光的瓶子"];
     case "chat":
-      return ["帮我构思一个关于“最后一颗星星”的星页故事", "这个结尾太平了，可以怎样改得更有余味？"];
+      return ["给《最后一颗星星》想个开头", "怎样让故事结尾更有余味？"];
     case "tts":
-      return ["月亮升起来的时候，云朵邮局才真正开始营业。"];
+      return ["收音机里传来一声早安。小蓝鸟歪了歪头，跟着唱了起来。", "月亮升起来的时候，云朵邮局才真正开始营业。"];
+    case "prompt-translate":
+      return ["晨光落在摊开的笔记本上，蓝色铅笔，红茶杯，窗外的树影"];
     default:
       return ["一个孩子在云朵上写信，温柔治愈的儿童故事插画"];
   }
@@ -117,27 +209,37 @@ const relevantPresets = computed(() => {
   return presets.value.filter((preset) => !preset.toolKey || preset.toolKey === key);
 });
 const recentPresets = computed(() => relevantPresets.value.filter((preset) => preset.lastUsedAt).slice(0, 3));
-const officialPresets = computed(() => relevantPresets.value.filter((preset) => preset.official && !preset.lastUsedAt));
-const myPresets = computed(() => relevantPresets.value.filter((preset) => !preset.official));
+const otherPresets = computed(() => relevantPresets.value.filter((preset) => !recentPresets.value.includes(preset)));
+const officialPresets = computed(() => otherPresets.value.filter((preset) => preset.official));
+const myPresets = computed(() => otherPresets.value.filter((preset) => !preset.official));
+
+function canRetry(job: Job) {
+  return job.status === "failed" || job.status === "canceled";
+}
 
 async function load() {
   const version = ++loadVersion;
   const key = String(route.params.key || "");
   runVersion++; estimateVersion++; historyVersion++;
-  watcher?.cancel(); watcher = null;
+  watcher?.cancel();
+  watcher = null;
   if (estimateTimer) window.clearTimeout(estimateTimer);
+  window.speechSynthesis?.cancel();
   loading.value = true;
   tool.value = null;
   generating.value = false; chatSending.value = false; uploading.value = false;
   activeJob.value = null; observationInterrupted.value = false; submissionUnconfirmed.value = false;
-  pendingRequestKey.value = "";
-  historyChecked.value = false; presetOpen.value = false; savingPreset.value = false; imagePreview.value = "";
-  loadError.value = ""; catalogError.value = ""; actionError.value = "";
-  prompt.value = ""; chatInput.value = ""; referenceURL.value = ""; referenceName.value = "";
-  textResult.value = ""; audioUrl.value = ""; videoUrl.value = ""; results.value = []; resultJobID.value = "";
+  reconnectID.value = ""; pendingRequestKey.value = ""; pendingReplyIndex = undefined;
+  historyChecked.value = false; historyLoading.value = false; deletionID.value = "";
+  presetOpen.value = false; savingPreset.value = false; presetError.value = "";
+  loadError.value = ""; catalogError.value = ""; actionError.value = ""; historyError.value = "";
+  prompt.value = ""; chatInput.value = ""; referenceURL.value = ""; referenceName.value = ""; uploadError.value = "";
+  chatMessages.value = []; downloading.value = "";
+  clearOutput();
   history.value = []; presets.value = []; styles.value = []; voices.value = [];
-  estimate.value = null; count.value = 1; duration.value = 5; speed.value = .92; resolution.value = "1080p";
-  chatMessages.value = [{ role: "assistant", content: "写下你的故事想法，我们从这里开始。" }];
+  style.value = "柔光水彩"; voice.value = "star-gentle";
+  estimate.value = null; estimateError.value = ""; estimating.value = false;
+  count.value = 1; duration.value = 5; speed.value = .92; resolution.value = "1080p";
   try {
     const toolData = await api.get<Tool>(`/api/v1/tools/${encodeURIComponent(key)}`);
     if (disposed || version !== loadVersion) return;
@@ -148,12 +250,12 @@ async function load() {
       actionError.value = "上次生成的结果待核对，请先查询原任务。";
     }
     ratio.value = toolData.ratio || "4:3";
-    await loadCatalog(version);
+    if (!isVoiceClone.value) await loadCatalog(version);
     if (disposed || version !== loadVersion) return;
     void loadHistory();
     void refreshEstimate();
     const jobID = readPendingJob(key);
-    if (jobID) void resumeJob(jobID);
+    if (jobID && !submissionUnconfirmed.value) void resumeJob(jobID);
   } catch (error) {
     if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
@@ -162,41 +264,55 @@ async function load() {
 }
 
 async function loadCatalog(version = loadVersion) {
-  catalogError.value = "";
+  catalogLoading.value = true;
   const [styleData, voiceData, presetData] = await Promise.allSettled([
-    api.get<Style[]>("/api/v1/catalog/styles"), api.get<Voice[]>("/api/v1/catalog/voices"), api.get<PromptPreset[]>("/api/v1/presets"),
+    api.get<Style[]>("/api/v1/catalog/styles"),
+    api.get<Voice[]>("/api/v1/catalog/voices"),
+    api.get<PromptPreset[]>("/api/v1/presets"),
   ]);
   if (disposed || version !== loadVersion) return;
-  if (styleData.status === "fulfilled") { styles.value = styleData.value; if (!styles.value.some((s) => s.name === style.value) && styles.value[0]) style.value = styles.value[0].name; }
-  if (voiceData.status === "fulfilled") { voices.value = voiceData.value; if (!voices.value.some((v) => v.id === voice.value) && voices.value[0]) voice.value = voices.value[0].id; }
+  const missing: string[] = [];
+  if (styleData.status === "fulfilled") {
+    styles.value = styleData.value;
+    if (!styles.value.some((item) => item.name === style.value) && styles.value[0]) style.value = styles.value[0].name;
+  } else if (isImageTool.value || isVideo.value) missing.push("风格");
+  if (voiceData.status === "fulfilled") {
+    voices.value = voiceData.value;
+    if (!voices.value.some((item) => item.id === voice.value) && voices.value[0]) voice.value = voices.value[0].id;
+  } else if (isAudio.value) missing.push("音色");
   if (presetData.status === "fulfilled") presets.value = presetData.value;
-  if ([styleData, voiceData, presetData].some((result) => result.status === "rejected")) catalogError.value = "部分风格、音色或预设暂未加载，可重试获取。";
+  else missing.push("提示词预设");
+  catalogError.value = missing.length ? `${missing.join("、")}暂未加载，可重试获取。` : "";
+  catalogLoading.value = false;
 }
 
 async function loadHistory() {
   if (!tool.value || disposed) return;
   const version = ++historyVersion;
   const key = tool.value.key;
+  const requestKey = submissionUnconfirmed.value ? pendingRequestKey.value : "";
   historyLoading.value = true;
   historyError.value = "";
   try {
-    const requestKey = pendingRequestKey.value;
     const response = await api.get<JobList>("/api/v1/jobs", { tool: key, requestKey: requestKey || undefined, pageSize: 6 });
     if (disposed || version !== historyVersion) return;
-    history.value = response.items;
-    historyChecked.value = !requestKey;
-    if (requestKey) {
-      const original = response.items.find(job => job.requestKey === requestKey);
-      if (original) {
-        pendingRequestKey.value = "";
-        rememberRequest(key, "");
-        submissionUnconfirmed.value = false;
-        actionError.value = "已找到原任务，将继续查询生成结果。";
-        void resumeJob(original.id);
-      } else {
-        actionError.value = "暂未找到原任务，当前结果仍待核对。请稍后再次查询。";
-      }
+    // 普通历史列表的迟到响应不能解除原请求的核对锁。
+    if (!requestKey) {
+      history.value = response.items;
+      historyChecked.value = !submissionUnconfirmed.value;
+      return;
     }
+    if (requestKey !== pendingRequestKey.value) return;
+    const original = response.items.find(job => job.requestKey === requestKey && job.id);
+    if (!original) {
+      actionError.value = "暂未找到原任务，当前结果仍待核对。请稍后再次查询。";
+      return;
+    }
+    rememberJob(key, original.id);
+    rememberRequest(key, "");
+    pendingRequestKey.value = "";
+    submissionUnconfirmed.value = false;
+    void resumeJob(original.id);
   } catch (error) {
     if (!disposed && version === historyVersion) historyError.value = formatApiError(error);
   } finally {
@@ -220,18 +336,26 @@ function historyPrompt(job: Job): string {
 }
 
 function reuseHistory(job: Job) {
-  if (locked.value) return;
+  if (locked.value || isVoiceClone.value) return;
   const savedPrompt = historyPrompt(job);
-  if (savedPrompt) {
-    if (isChat.value) chatInput.value = savedPrompt;
-    else prompt.value = savedPrompt;
-  }
-  const parameters = job.input.parameters as Record<string, unknown> | undefined;
+  if (isChat.value) chatInput.value = savedPrompt;
+  else prompt.value = savedPrompt;
+  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
   if (typeof parameters?.ratio === "string" && ratios.includes(parameters.ratio)) ratio.value = parameters.ratio;
-  if (typeof parameters?.style === "string") style.value = parameters.style;
-  if (typeof parameters?.referenceUrl === "string") referenceURL.value = parameters.referenceUrl;
+  if (typeof parameters?.style === "string" && styles.value.some(item => item.name === parameters.style)) style.value = parameters.style;
+  if (typeof parameters?.count === "number" && [1, 2, 4].includes(parameters.count)) count.value = parameters.count;
+  if (typeof parameters?.duration === "number" && [3, 5, 10].includes(parameters.duration)) duration.value = parameters.duration;
+  if (typeof parameters?.resolution === "string" && ["720p", "1080p", "4k"].includes(parameters.resolution)) resolution.value = parameters.resolution;
+  if (typeof parameters?.voice === "string" && voices.value.some(item => item.id === parameters.voice)) voice.value = parameters.voice;
+  if (typeof parameters?.speed === "number" && parameters.speed >= .6 && parameters.speed <= 1.5) speed.value = parameters.speed;
+  referenceURL.value = typeof parameters?.referenceUrl === "string" ? parameters.referenceUrl : "";
+  referenceName.value = referenceURL.value ? "历史参考图" : "";
+  uploadError.value = "";
+  activeJob.value = null;
+  actionError.value = "";
   if (job.status === "succeeded") applyOutput(job);
-  toast.success("已载入这次历史结果");
+  toast.success(job.status === "succeeded" && !isChat.value ? "已载入这次历史结果" : "已载入原任务输入，请确认后再生成");
+  void nextTick(() => promptInput.value?.focus());
 }
 
 async function removeHistory(job: Job) {
@@ -239,15 +363,23 @@ async function removeHistory(job: Job) {
   if (!window.confirm("删除这条生成历史？已下载的文件不会受影响。")) return;
   deletionID.value = job.id;
   const version = loadVersion;
-  actionError.value = "";
   try {
-    await api.delete(`/api/v1/jobs/${job.id}`);
+    await api.delete(`/api/v1/jobs/${encodeURIComponent(job.id)}`);
     if (disposed || version !== loadVersion) return;
+    historyVersion++;
+    historyLoading.value = false;
     history.value = history.value.filter((item) => item.id !== job.id);
+    if (activeJob.value?.id === job.id) {
+      activeJob.value = null;
+      actionError.value = "";
+    }
+    if (resultJobID.value === job.id) clearOutput();
     toast.success("历史记录已删除");
   } catch (error) {
-    if (!disposed && version === loadVersion) actionError.value = formatApiError(error);
-  } finally { deletionID.value = ""; }
+    if (!disposed && version === loadVersion) toast.error(formatApiError(error));
+  } finally {
+    if (!disposed && version === loadVersion) deletionID.value = "";
+  }
 }
 
 function historyDate(value: string) {
@@ -260,16 +392,18 @@ async function applyPreset(preset: PromptPreset) {
   const version = loadVersion;
   prompt.value = preset.prompt;
   if (isChat.value) chatInput.value = preset.prompt;
+  promptInput.value?.focus();
   try {
     await api.post(`/api/v1/presets/${preset.id}/use`);
     const list = await api.get<PromptPreset[]>("/api/v1/presets");
     if (!disposed && version === loadVersion) presets.value = list;
   } catch (error) {
-    toast.error(formatApiError(error));
+    if (!disposed && version === loadVersion) toast.error(formatApiError(error));
   }
 }
 
 function openPresetDialog() {
+  presetError.value = "";
   presetName.value = prompt.value.trim().slice(0, 24) || "我的预设";
   presetShared.value = false;
   presetOpen.value = true;
@@ -302,7 +436,7 @@ async function savePreset() {
 }
 
 function toolIcon() {
-  if (isChat.value) return "type";
+  if (isChat.value || isTextOnly.value) return "type";
   if (isVideo.value) return "video";
   if (isAudio.value) return "mic";
   return "image";
@@ -312,17 +446,18 @@ function applyExample(example: string) {
   if (locked.value) return;
   if (isChat.value) chatInput.value = example;
   else prompt.value = example;
+  promptInput.value?.focus();
 }
 
 function scheduleEstimate() {
-  if (!tool.value || loading.value || generating.value) return;
+  if (!tool.value || loading.value || generating.value || isVoiceClone.value) return;
   estimateVersion++; estimate.value = null; estimating.value = true;
   if (estimateTimer) window.clearTimeout(estimateTimer);
   estimateTimer = window.setTimeout(() => void refreshEstimate(), 350);
 }
 
 async function refreshEstimate() {
-  if (!tool.value || disposed) return;
+  if (!tool.value || disposed || isVoiceClone.value) return;
   const version = ++estimateVersion;
   if (estimateTimer) window.clearTimeout(estimateTimer);
   estimating.value = true;
@@ -330,17 +465,8 @@ async function refreshEstimate() {
   try {
     const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", {
       tool: tool.value.key,
-      prompt: isChat.value ? chatInput.value : prompt.value || defaultPrompt.value,
-      parameters: {
-        ratio: ratio.value,
-        count: count.value,
-        style: style.value,
-        voice: voice.value,
-        speed: speed.value,
-        duration: duration.value,
-        resolution: resolution.value,
-        referenceUrl: referenceURL.value,
-      },
+      prompt: isChat.value ? chatInput.value.trim() : prompt.value.trim() || defaultPrompt.value,
+      parameters: jobParameters.value,
     });
     if (!disposed && version === estimateVersion) estimate.value = result;
   } catch (error) {
@@ -351,9 +477,12 @@ async function refreshEstimate() {
 }
 
 async function uploadReference(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
   if (!file || locked.value) return;
-  if (!file.type.startsWith("image/")) { actionError.value = "请选择图片文件。"; return; }
+  uploadError.value = "";
+  if (!file.type.startsWith("image/")) { uploadError.value = "请选择图片文件。"; return; }
   const version = loadVersion;
   uploading.value = true;
   try {
@@ -363,10 +492,9 @@ async function uploadReference(event: Event) {
     referenceName.value = asset.name;
     toast.success("参考图已上传");
   } catch (error) {
-    if (!disposed && version === loadVersion) actionError.value = formatApiError(error);
+    if (!disposed && version === loadVersion) uploadError.value = formatApiError(error);
   } finally {
     if (!disposed && version === loadVersion) uploading.value = false;
-    (event.target as HTMLInputElement).value = "";
   }
 }
 
@@ -395,13 +523,31 @@ function rememberJob(key: string, id: string, ownerID = session.user?.id || 'cur
   } catch { /* 无存储权限时仍可从任务中心恢复。 */ }
 }
 
+function reloadMedia() {
+  mediaError.value = false;
+  mediaVersion.value++;
+}
+
+function clearOutput() {
+  results.value = [];
+  textResult.value = "";
+  audioUrl.value = "";
+  videoUrl.value = "";
+  resultJobID.value = "";
+  imagePreview.value = "";
+  reloadMedia();
+}
+
 function applyOutput(job: Job) {
   results.value = historyImages(job);
   textResult.value = historyText(job);
   audioUrl.value = typeof job.output?.audioUrl === "string" ? job.output.audioUrl : "";
+  const mimeType = job.output?.mimeType;
+  audioExtension.value = mimeType === "audio/mpeg" ? "mp3" : mimeType === "audio/mp4" ? "m4a" : "wav";
   const video = job.output?.videoUrl ?? job.output?.clipUrl;
   videoUrl.value = typeof video === "string" ? video : "";
   resultJobID.value = job.id;
+  reloadMedia();
 }
 
 async function observeJob(job: Job, version: number, key: string, chatIndex?: number) {
@@ -417,43 +563,82 @@ async function observeJob(job: Job, version: number, key: string, chatIndex?: nu
     activeJob.value = finished;
     applyOutput(finished);
     rememberJob(key, "");
-    if (chatIndex !== undefined) chatMessages.value[chatIndex] = { role: "assistant", content: historyText(finished) || "任务已完成，可在任务详情中查看结果。" };
+    if (chatIndex !== undefined) {
+      chatMessages.value[chatIndex] = { role: "assistant", content: historyText(finished) || "任务已完成，可在任务详情中查看结果。" };
+    }
     if (!hasResult.value && !isChat.value) actionError.value = "任务已结束，但没有返回可展示的结果。请到任务详情核对。";
     try { await session.refreshProfile(); } catch { toast.info("结果已生成，积分余额暂未刷新。"); }
     if (!disposed && version === runVersion) void loadHistory();
   } catch (error) {
     if (disposed || version !== runVersion) return;
     actionError.value = formatApiError(error);
-    const terminal = activeJob.value?.status === "failed" || activeJob.value?.status === "canceled";
+    const terminal = activeJob.value !== null && canRetry(activeJob.value);
     observationInterrupted.value = !terminal;
-    if (terminal) rememberJob(key, "");
-    if (chatIndex !== undefined) chatMessages.value[chatIndex] = { role: "assistant", content: terminal ? actionError.value : "进度连接已中断，请重新连接查询这次任务，不必再次发送。", error: true };
+    if (terminal) {
+      rememberJob(key, "");
+      void loadHistory();
+    } else {
+      reconnectID.value = job.id;
+      pendingReplyIndex = chatIndex;
+    }
+    if (chatIndex !== undefined) {
+      chatMessages.value[chatIndex] = {
+        role: "assistant",
+        content: terminal ? actionError.value : "进度连接已中断，请重新连接查询这次任务，不必再次发送。",
+        error: true,
+      };
+    }
   } finally {
-    if (!disposed && version === runVersion) { generating.value = false; chatSending.value = false; watcher = null; void nextTick(scrollChatToEnd); }
+    if (!disposed && version === runVersion) {
+      generating.value = false;
+      chatSending.value = false;
+      watcher = null;
+      void nextTick(scrollChatToEnd);
+    }
   }
 }
 
-async function resumeJob(id = activeJob.value?.id || "") {
-  if (!tool.value || !id || generating.value) return;
+async function resumeJob(id = reconnectID.value || activeJob.value?.id || "") {
+  if (!tool.value || !id || generating.value || submissionUnconfirmed.value) return;
   const key = tool.value.key;
   const version = ++runVersion;
-  generating.value = true; actionError.value = ""; observationInterrupted.value = false;
+  generating.value = true;
+  actionError.value = "";
+  observationInterrupted.value = false;
+  reconnectID.value = id;
   try {
     const job = await api.get<Job>(`/api/v1/jobs/${encodeURIComponent(id)}`);
     if (disposed || version !== runVersion) return;
     const jobTool = (job.input?.parameters as Record<string, unknown> | undefined)?.tool;
-    if (jobTool !== key) { rememberJob(key, ""); throw new Error("该任务不属于当前工具，请到任务中心查看。"); }
-    if (isChat.value) {
-      chatMessages.value.push({ role: "user", content: historyPrompt(job) }, { role: "assistant", content: "", pending: true });
-      await observeJob(job, version, key, chatMessages.value.length - 1);
-    } else await observeJob(job, version, key);
-  } catch (error) {
-    if (!disposed && version === runVersion) {
-      actionError.value = formatApiError(error);
-      observationInterrupted.value = true;
-      if (!activeJob.value) activeJob.value = { id, status: "queued", progress: 0, stage: "等待查询" } as Job;
+    if (jobTool !== key) {
+      rememberJob(key, "");
+      reconnectID.value = "";
+      actionError.value = "该任务不属于当前工具，请到任务中心查看。";
+      return;
     }
-  } finally { if (!disposed && version === runVersion) generating.value = false; }
+    if (isChat.value) {
+      if (pendingReplyIndex === undefined) {
+        chatMessages.value.push({ role: "user", content: historyPrompt(job) });
+        pendingReplyIndex = chatMessages.value.length;
+      }
+      chatMessages.value[pendingReplyIndex] = { role: "assistant", content: "", pending: true };
+      if (chatInput.value.trim() === historyPrompt(job)) chatInput.value = "";
+      void nextTick(scrollChatToEnd);
+    }
+    const chatIndex = pendingReplyIndex;
+    pendingReplyIndex = undefined;
+    reconnectID.value = "";
+    await observeJob(job, version, key, chatIndex);
+  } catch (error) {
+    if (disposed || version !== runVersion) return;
+    actionError.value = formatApiError(error);
+    observationInterrupted.value = true;
+  } finally {
+    if (!disposed && version === runVersion) {
+      generating.value = false;
+      void refreshEstimate();
+    }
+  }
 }
 
 async function runJob(inputPrompt: string, chatIndex?: number) {
@@ -463,21 +648,24 @@ async function runJob(inputPrompt: string, chatIndex?: number) {
   const version = ++runVersion;
   generating.value = true; chatSending.value = isChat.value;
   actionError.value = ""; activeJob.value = null;
+  pendingReplyIndex = undefined;
+  reconnectID.value = "";
   try {
     pendingRequestKey.value ||= createRequestKey();
   } catch (error) {
     actionError.value = formatApiError(error);
     generating.value = false; chatSending.value = false;
     submissionUnconfirmed.value = false;
+    if (chatIndex !== undefined) chatMessages.value[chatIndex] = { role: "assistant", content: actionError.value, error: true };
     return;
   }
   const requestKey = pendingRequestKey.value;
   try {
     rememberRequest(key, requestKey, ownerID);
-    const job = await api.post<Job>(`/api/v1/tools/${key}/runs`, {
+    const job = await api.post<Job>(`/api/v1/tools/${encodeURIComponent(key)}/runs`, {
       requestKey,
       prompt: inputPrompt,
-      parameters: { ratio: ratio.value, count: count.value, style: style.value, voice: voice.value, speed: speed.value, duration: duration.value, resolution: resolution.value, referenceUrl: referenceURL.value },
+      parameters: jobParameters.value,
     });
     if (!job || typeof job.id !== "string" || !job.id.trim()) throw new ApiError("生成响应缺少任务标识，请查询原任务", 200, 1504);
     if (!disposed && version === runVersion && pendingRequestKey.value === requestKey) pendingRequestKey.value = "";
@@ -491,6 +679,7 @@ async function runJob(inputPrompt: string, chatIndex?: number) {
       if (!submissionUnconfirmed.value) { pendingRequestKey.value = ""; rememberRequest(key, "", ownerID); }
       historyChecked.value = false;
       if (chatIndex !== undefined) {
+        if (submissionUnconfirmed.value) pendingReplyIndex = chatIndex;
         chatMessages.value[chatIndex] = { role: "assistant", content: actionError.value, error: true };
         chatInput.value = inputPrompt;
       }
@@ -502,6 +691,7 @@ async function runJob(inputPrompt: string, chatIndex?: number) {
 
 async function generate() {
   if (!tool.value || !canGenerate.value) return;
+  void nextTick(() => resultHeading.value?.focus());
   await runJob(prompt.value.trim() || defaultPrompt.value);
 }
 
@@ -512,7 +702,7 @@ async function sendChat(message?: string) {
   chatMessages.value.push({ role: "assistant", content: "", pending: true });
   const index = chatMessages.value.length - 1;
   const running = runJob(content, index);
-  chatInput.value = "";
+  if (generating.value) chatInput.value = "";
   await nextTick(); scrollChatToEnd();
   await running;
 }
@@ -524,14 +714,25 @@ function onChatKeydown(event: KeyboardEvent) {
 }
 function clearChat() {
   if (locked.value) return;
-  chatMessages.value = [{ role: "assistant", content: "新的创作从这里开始。" }];
+  chatMessages.value = [];
   chatInput.value = "";
+  activeJob.value = null;
+  actionError.value = "";
+  clearOutput();
+  void nextTick(() => promptInput.value?.focus());
 }
-function allowAfterReview() { if (historyChecked.value) { submissionUnconfirmed.value = false; actionError.value = ""; } }
+function allowAfterReview() {
+  if (!historyChecked.value || pendingRequestKey.value) return;
+  submissionUnconfirmed.value = false;
+  actionError.value = "";
+}
 
 function speakText(text: string) {
   if (!text) return;
-  if (typeof SpeechSynthesisUtterance === "undefined" || !window.speechSynthesis) { actionError.value = "当前浏览器不支持试听，可生成后播放音频文件。"; return; }
+  if (typeof SpeechSynthesisUtterance === "undefined" || !window.speechSynthesis) {
+    toast.info("当前浏览器不支持试听，可生成后播放音频文件。");
+    return;
+  }
   window.speechSynthesis?.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "zh-CN";
@@ -539,26 +740,35 @@ function speakText(text: string) {
   window.speechSynthesis?.speak(utterance);
 }
 
-function download(url: string, index: number) {
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${tool.value?.name || "starpage"}-${index + 1}.png`;
-  anchor.target = "_blank";
-  anchor.click();
+async function download(url: string, index?: number) {
+  if (!url || downloading.value) return;
+  const version = loadVersion;
+  downloading.value = url;
+  try {
+    const source = await api.mediaSource(url);
+    if (disposed || version !== loadVersion) {
+      source.release();
+      return;
+    }
+    const anchor = document.createElement("a");
+    anchor.href = source.url;
+    const name = tool.value?.name || "星页";
+    const imageType = url.match(/\.(png|jpe?g|webp|svg)(?:[?#]|$)/i)?.[1] || "png";
+    anchor.download = index === undefined ? `${name}.${audioExtension.value}` : `${name}-${index + 1}.${imageType}`;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.click();
+    window.setTimeout(source.release, 4000);
+  } catch (error) {
+    if (!disposed && version === loadVersion) toast.error(formatApiError(error));
+  } finally {
+    if (!disposed && version === loadVersion) downloading.value = "";
+  }
 }
 
 async function copyText(value: string) {
   try { await navigator.clipboard.writeText(value); toast.success("已复制"); }
-  catch { actionError.value = "复制失败，可选中文字后手动复制。"; }
-}
-
-function downloadAudio() {
-  if (!audioUrl.value) return;
-  const anchor = document.createElement("a");
-  anchor.href = audioUrl.value;
-  anchor.download = `${tool.value?.name || "星页旁白"}.wav`;
-  anchor.target = "_blank";
-  anchor.click();
+  catch { toast.error("复制失败，可选中文字后手动复制。"); }
 }
 
 watch([() => route.params.key, () => session.user?.id], load);
@@ -573,177 +783,397 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="loading" class="tool-workspace-loading" role="status" aria-busy="true" aria-label="正在加载工具"><div class="skeleton tool-workspace-loading-head" /><div class="tool-workspace-loading-grid"><div class="skeleton" /><div class="skeleton" /></div></div>
-
-  <div v-else-if="loadError" class="page-load-error" role="alert"><AppIcon name="wand" :size="28" /><strong>工具暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="load">重新加载</button><RouterLink class="ghost-button" to="/tools">返回全部工具</RouterLink></div>
+  <div v-if="loading" class="tool-workspace-loading" role="status" aria-busy="true" aria-label="正在加载工具">
+    <div class="skeleton tool-workspace-loading-head" />
+    <div class="tool-workspace-loading-grid"><div class="skeleton" /><div class="skeleton" /></div>
+  </div>
+  <div v-else-if="loadError" class="page-load-error" role="alert">
+    <AppIcon name="wand" :size="28" />
+    <strong>工具暂时无法加载</strong>
+    <p>{{ loadError }}</p>
+    <button class="secondary-button" @click="load">重新加载</button>
+    <RouterLink class="ghost-button" to="/tools">返回全部工具</RouterLink>
+  </div>
 
   <div v-else-if="tool" class="tool-workspace" :class="{ 'chat-mode': isChat }">
     <header class="tool-workspace-head">
-      <button class="wizard-back" @click="router.push('/tools')"><AppIcon name="chevron-left" :size="18" /> 全部工具</button>
+      <button class="wizard-back" @click="router.push('/tools')"><AppIcon name="chevron-left" :size="17" /> 全部工具</button>
       <div class="tool-title">
-        <span class="tool-title-icon"><AppIcon :name="toolIcon()" :size="20" /></span>
+        <span class="tool-title-icon"><AppIcon :name="toolIcon()" :size="23" /></span>
         <div><h2>{{ tool.name }}</h2><p>{{ tool.description }}</p></div>
       </div>
-      <div class="tool-head-actions"><RouterLink class="balance-note" to="/billing"><span class="points-gem">✦</span>{{ session.balance }} 可用积分</RouterLink><span class="tool-cost" role="status">{{ estimating ? "正在预估…" : cost !== undefined ? `本次预计 ${cost} 积分` : "积分暂不可用" }}</span></div>
+      <div class="tool-head-actions">
+        <RouterLink class="balance-note" to="/billing"><AppIcon name="credit" :size="17" /> {{ session.formattedBalance }} 可用积分</RouterLink>
+        <span v-if="!isVoiceClone" class="tool-cost" :class="{ 'estimate-blocked': estimateError || (estimate && !estimate.canRun) }" role="status">
+          {{ estimating ? "正在预估…" : cost !== undefined ? `本次预计 ${cost} 积分` : "积分暂不可用" }}
+        </span>
+      </div>
     </header>
 
-    <div v-if="catalogError" class="tool-feedback" role="alert"><span>{{ catalogError }}</span><button class="text-button" @click="loadCatalog()">重新加载</button></div>
-    <div v-if="estimateError" class="tool-feedback" role="alert"><span>{{ estimateError }}。请获取本次积分后再生成。</span><button class="text-button" :disabled="estimating" @click="refreshEstimate">重新预估</button></div>
-    <div v-if="estimate && !estimate.canRun" class="tool-feedback" role="alert"><span>{{ estimate.blockedReason || `当前余额不足，本次预计需要 ${estimate.cost} 积分。` }}</span><RouterLink to="/billing" class="text-button">查看积分</RouterLink></div>
-    <div v-if="actionError" class="tool-feedback error" role="alert"><span>{{ actionError }}</span><button v-if="observationInterrupted" class="secondary-button" @click="resumeJob()">重新连接任务</button><button v-if="submissionUnconfirmed" class="secondary-button" :disabled="historyLoading" @click="loadHistory">查询最新记录</button><button v-if="submissionUnconfirmed && historyChecked" class="secondary-button" @click="allowAfterReview">已核对，返回编辑</button></div>
-    <div v-if="activeJob" class="tool-task-bar" role="status"><span>{{ activeJob.stage || '任务状态' }} · {{ connectionLabel }}</span><b>{{ activeJob.progress }}%</b><RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }">查看任务详情 <AppIcon name="chevron-right" :size="15" /></RouterLink></div>
-    <div v-if="isVoiceClone" class="tool-feedback error"><span>专属音色录音、授权与克隆流程尚未接入此页面，当前不能提交语音克隆。可使用已有音色进行语音合成。</span><RouterLink to="/tools/tts" class="secondary-button">语音合成</RouterLink></div>
+    <div v-if="catalogError" class="tool-feedback" role="alert">
+      <span>{{ catalogError }}</span>
+      <button class="text-button" :disabled="catalogLoading" @click="loadCatalog()">{{ catalogLoading ? "加载中…" : "重新加载" }}</button>
+    </div>
+    <div v-if="estimateError" class="tool-feedback error" role="alert">
+      <span>{{ estimateError }}。请获取本次积分后再生成。</span>
+      <button class="text-button" :disabled="estimating" @click="refreshEstimate">重新预估</button>
+    </div>
+    <div v-if="estimate && !estimate.canRun" class="tool-feedback" role="alert">
+      <span>{{ estimate.blockedReason || `当前余额不足，本次预计需要 ${estimate.cost} 积分。` }}</span>
+      <RouterLink to="/billing" class="text-button">查看积分</RouterLink>
+      <button class="text-button" :disabled="estimating" @click="refreshEstimate">重新预估</button>
+    </div>
 
-    <section v-if="isChat" class="chat-workspace">
-      <div class="chat-main">
-        <div class="chat-toolbar"><span>创作对话</span><button class="ghost-button" :disabled="locked" @click="clearChat">新对话</button></div>
-        <div ref="chatScroll" class="chat-scroll" role="log" aria-live="polite">
+    <section :class="isChat ? 'chat-workspace' : 'generator-workspace'">
+      <div v-if="isChat" class="chat-main">
+        <div class="chat-toolbar">
+          <h3>创作对话</h3>
+          <button class="ghost-button" :disabled="locked" @click="clearChat"><AppIcon name="plus" :size="16" /> 新对话</button>
+        </div>
+        <div ref="chatScroll" class="chat-scroll" role="log" aria-live="polite" aria-label="创作对话记录" tabindex="0">
+          <div v-if="!chatMessages.length && !generating" class="chat-prompt-card">
+            <ToolArtwork class="chat-art" tool-key="chat">
+              <AppIcon name="book" :size="28" />
+            </ToolArtwork>
+            <strong>试试这样问</strong>
+            <button v-for="example in examples" :key="example" :disabled="locked" @click="applyExample(example)">
+              {{ example }}<AppIcon name="chevron-right" :size="16" />
+            </button>
+          </div>
           <div v-for="(message, index) in chatMessages" :key="index" class="chat-message" :class="message.role">
-            <span class="chat-avatar"><template v-if="message.role === 'assistant'">✦</template><template v-else>{{ session.initial }}</template></span>
+            <span class="chat-avatar" aria-hidden="true">
+              <AppIcon v-if="message.role === 'assistant'" name="sparkles" :size="18" />
+              <template v-else>{{ session.initial }}</template>
+            </span>
             <div class="chat-bubble" :class="{ 'message-error': message.error }">
-              <p v-if="!message.pending">{{ message.content }}</p>
-              <div v-else class="chat-typing"><i /><i /><i /><span>{{ activeJob?.stage || "正在思考" }}</span></div>
+              <div v-if="message.pending" class="chat-typing"><i /><i /><i /><span>{{ activeJob?.stage || "正在思考" }}</span></div>
+              <template v-else>
+                <p>{{ message.content }}</p>
+                <button v-if="message.role === 'assistant' && !message.error" class="text-button" @click="copyText(message.content)">
+                  <AppIcon name="copy" :size="14" /> 复制
+                </button>
+              </template>
             </div>
           </div>
         </div>
         <div class="chat-composer">
-          <textarea v-model="chatInput" :disabled="locked" rows="3" maxlength="2000" aria-label="发送给创作助手的内容" placeholder="写下你的问题或故事想法……" @keydown="onChatKeydown" />
+          <textarea
+            ref="promptInput" v-model="chatInput" :disabled="locked" rows="3" maxlength="2000"
+            aria-label="发送给创作助手的内容" placeholder="写下你的问题或故事想法……" @keydown="onChatKeydown"
+          />
           <div class="chat-composer-foot">
             <span>Enter 发送 · Shift+Enter 换行 · {{ chatInput.length }}/2000</span>
-            <button class="chat-send" :disabled="!canGenerate" aria-label="发送消息" @click="sendChat()"><AppIcon :name="chatSending ? 'refresh' : 'chevron-right'" :size="18" :class="{ spin: chatSending }" /></button>
+            <button class="chat-send" :disabled="!canGenerate" aria-label="发送消息" @click="sendChat()">
+              <AppIcon :name="chatSending ? 'refresh' : 'chevron-right'" :size="20" :class="{ spin: chatSending }" />
+            </button>
           </div>
         </div>
       </div>
-      <aside class="chat-side">
-        <div class="chat-prompt-card"><span>试试这样问</span><button v-for="example in examples" :key="example" :disabled="locked" @click="applyExample(example)">{{ example }}</button></div>
-        <div class="chat-tip-card"><AppIcon name="sparkles" :size="17" /><strong>创作助手擅长</strong><ul><li>把一句话扩成故事骨架</li><li>检查分镜的节奏与留白</li><li>为角色写更具体的外观</li><li>把长段文字改得更适合朗读</li></ul></div>
-        <div class="chat-history-note"><AppIcon name="shield" :size="14" /><span>对话会经过内容安全审核；生成结果可继续编辑与用于作品。</span></div>
-      </aside>
-    </section>
 
-    <section v-else class="generator-workspace">
-      <div class="generator-panel">
-        <fieldset class="tool-input-fields" :disabled="locked || isVoiceClone">
-        <div class="generator-panel-head"><span>01</span><div><p class="eyebrow">创作输入</p><h3>{{ isVideo ? "描述你的视频镜头" : isAudio ? "写下要朗读的文字" : isTextOnly ? "输入需要处理的文字" : "描述你想要的画面" }}</h3></div></div>
-        <label class="generator-prompt">
-          <textarea ref="promptInput" v-model="prompt" maxlength="2000" rows="6" aria-label="创作提示词或正文" :placeholder="isVideo ? '描述场景、人物动作与镜头运动……' : isAudio ? '输入旁白文本，或者从星页页面复制一段文字。' : isTextOnly ? '输入需要翻译或处理的文字……' : '例如：月光下，纸鹤停在云朵邮局的窗口……'" />
-          <span>{{ prompt.length }}/2000</span>
-        </label>
-        <div class="generator-example-row"><span>灵感</span><button v-for="example in examples.slice(0, 3)" :key="example" @click="applyExample(example)">{{ example }}</button></div>
-        <div class="preset-strip">
-          <div class="preset-strip-head"><span>提示词预设</span><button class="ghost-button small" @click="openPresetDialog"><AppIcon name="save" :size="13" /> 保存当前提示词</button></div>
-          <div v-if="recentPresets.length" class="preset-row"><small>最近使用</small><button v-for="preset in recentPresets" :key="preset.id" @click="applyPreset(preset)">{{ preset.name }}</button></div>
-          <div v-if="officialPresets.length" class="preset-row"><small>官方模板</small><button v-for="preset in officialPresets.slice(0, 4)" :key="preset.id" @click="applyPreset(preset)">{{ preset.name }}</button></div>
-          <div v-if="myPresets.length" class="preset-row"><small>我的预设</small><button v-for="preset in myPresets.slice(0, 4)" :key="preset.id" @click="applyPreset(preset)">{{ preset.name }}</button></div>
-        </div>
+      <section v-else-if="isVoiceClone" class="generator-panel voice-availability" aria-labelledby="voice-status">
+        <ToolArtwork class="voice-art" tool-key="voice-clone">
+          <AppIcon name="mic" :size="32" />
+        </ToolArtwork>
+        <h3 id="voice-status">语音克隆暂未开放</h3>
+        <p>克隆音色需要本人录音和授权。为故事配旁白时，可以先选用已有音色，调整语速并试听。</p>
+        <RouterLink to="/tools/tts" class="primary-button">使用语音合成 <AppIcon name="chevron-right" :size="16" /></RouterLink>
+      </section>
 
-        <div v-if="isImageTool || isVideo" class="generator-section">
-          <div class="generator-section-head"><span>02</span><h3>画面设置</h3></div>
-          <div class="field compact"><span>画面比例</span><div class="ratio-grid compact-ratios"><button v-for="item in ratios" :key="item" :class="{ active: ratio === item }" @click="ratio = item">{{ item }}</button></div></div>
-          <div class="field-row">
-            <label class="field compact"><span>风格</span><select v-model="style"><option v-for="item in styles" :key="item.id">{{ item.name }}</option></select></label>
-            <label v-if="!isVideo" class="field compact"><span>生成数量</span><select v-model.number="count"><option :value="1">1 张</option><option :value="2">2 张</option><option :value="4">4 张</option></select></label>
+      <div v-else class="generator-panel">
+        <fieldset class="tool-input-fields" :disabled="locked" aria-labelledby="input-title">
+          <div class="generator-panel-head">
+            <h3 id="input-title">{{ formCopy.heading }}</h3>
+            <button class="ghost-button small" :disabled="!prompt.trim()" @click="openPresetDialog">
+              <AppIcon name="save" :size="15" /> 保存当前提示词
+            </button>
           </div>
-          <div v-if="isVideo" class="field-row"><label class="field compact"><span>时长</span><select v-model.number="duration"><option :value="3">3 秒</option><option :value="5">5 秒</option><option :value="10">10 秒</option></select></label><label class="field compact"><span>分辨率</span><select v-model="resolution"><option>720p</option><option>1080p</option><option>4k</option></select></label></div>
-          <button class="reference-upload" type="button" @click="referenceInput?.click()">
-            <template v-if="referenceURL"><img v-media-src="referenceURL" alt="参考图" /><span>{{ referenceName || "参考图已上传" }}</span></template>
-            <template v-else><AppIcon name="upload" :size="17" /><span>{{ uploading ? "正在上传…" : requiresReference ? "上传参考图（必填）" : "添加参考图（可选）" }}</span><small>上传照片或线稿，帮助 AI 理解角色与构图</small></template>
-          </button><input ref="referenceInput" type="file" hidden accept="image/*" @change="uploadReference" />
-          <button v-if="referenceURL" class="ghost-button" @click="referenceURL = ''; referenceName = ''">移除参考图</button>
-          <div v-if="styles.length" class="style-thumb-row">
-            <button v-for="item in styles.slice(0, 4)" :key="item.id" :class="{ active: style === item.name }" @click="style = item.name"><img v-media-src="item.previewUrl" :alt="item.name" /><span>{{ item.name }}</span></button>
+          <label class="generator-prompt">
+            <textarea
+              ref="promptInput" v-model="prompt" maxlength="2000" rows="4" aria-label="创作提示词或正文"
+              :placeholder="formCopy.placeholder"
+            />
+            <span><span v-if="defaultPrompt">留空时使用默认描述</span>{{ prompt.length }}/2000</span>
+          </label>
+          <details v-if="examples.length" class="generator-inspiration">
+            <summary><AppIcon name="sparkles" :size="16" /> 灵感示例 <AppIcon name="chevron-down" :size="15" /></summary>
+            <div class="generator-example-row">
+              <button v-for="example in examples" :key="example" @click="applyExample(example)">{{ example }}</button>
+            </div>
+          </details>
+          <div v-if="relevantPresets.length" class="preset-strip" role="group" aria-label="提示词预设">
+            <div v-if="recentPresets.length" class="preset-row">
+              <small>最近使用</small>
+              <button v-for="preset in recentPresets" :key="preset.id" :title="preset.prompt" @click="applyPreset(preset)">{{ preset.name }}</button>
+            </div>
+            <div v-if="officialPresets.length" class="preset-row">
+              <small>官方模板</small>
+              <button v-for="preset in officialPresets.slice(0, 4)" :key="preset.id" :title="preset.prompt" @click="applyPreset(preset)">{{ preset.name }}</button>
+            </div>
+            <div v-if="myPresets.length" class="preset-row">
+              <small>我的预设</small>
+              <button v-for="preset in myPresets.slice(0, 4)" :key="preset.id" :title="preset.prompt" @click="applyPreset(preset)">{{ preset.name }}</button>
+            </div>
           </div>
-        </div>
 
-        <div v-if="isAudio" class="generator-section">
-          <div class="generator-section-head"><span>02</span><h3>声音设置</h3></div>
-          <label class="field compact"><span>音色</span><select v-model="voice"><option v-for="item in voices" :key="item.id" :value="item.id">{{ item.name }} · {{ item.style }}</option></select></label>
-          <label class="field compact"><span>语速 <b>{{ speed.toFixed(2) }}×</b></span><input v-model.number="speed" type="range" min="0.6" max="1.5" step="0.02" /></label>
-          <button class="voice-preview-button soft" :disabled="!prompt" @click="speakText(prompt)"><AppIcon name="play" :size="15" /> 使用浏览器音色试听</button>
-        </div>
+          <div v-if="isImageTool || isVideo" class="generator-section">
+            <div class="generator-section-head"><h3>画面设置</h3></div>
+            <div class="reference-controls">
+              <button class="reference-upload" type="button" :aria-busy="uploading" @click="referenceInput?.click()">
+                <img v-if="referenceURL" v-media-src="referenceURL" alt="参考图" />
+                <AppIcon v-else name="upload" :size="21" />
+                <span v-if="uploading">正在上传…</span>
+                <span v-else-if="referenceURL">{{ referenceName || "参考图已上传" }}<small>点击更换图片</small></span>
+                <span v-else>
+                  {{ requiresReference ? "上传参考图（必填）" : "添加参考图（可选）" }}
+                  <small>上传照片或线稿，帮助 AI 理解角色与构图</small>
+                </span>
+              </button>
+              <input ref="referenceInput" type="file" hidden accept="image/*" @change="uploadReference" />
+              <button v-if="referenceURL" class="ghost-button" @click="referenceURL = ''; referenceName = ''; uploadError = ''">移除参考图</button>
+            </div>
+            <div v-if="uploadError" class="tool-feedback error" role="alert">
+              <span>{{ uploadError }}</span>
+              <button class="text-button" @click="referenceInput?.click()">重新选择图片</button>
+            </div>
+            <div class="field compact">
+              <span>画面比例</span>
+              <div class="ratio-grid compact-ratios" role="group" aria-label="画面比例">
+                <button v-for="item in ratios" :key="item" :aria-pressed="ratio === item" :class="{ active: ratio === item }" @click="ratio = item">
+                  <i aria-hidden="true" :style="{ aspectRatio: item.replace(':', '/') }" />{{ item }}
+                </button>
+              </div>
+            </div>
+            <div class="field-row">
+              <label class="field compact">
+                <span>风格</span>
+                <select v-model="style" :disabled="!styles.length">
+                  <option v-if="!styles.length" :value="style">暂无可选风格</option>
+                  <option v-for="item in styles" :key="item.id">{{ item.name }}</option>
+                </select>
+              </label>
+              <label v-if="!isVideo" class="field compact">
+                <span>生成数量</span>
+                <select v-model.number="count"><option :value="1">1 张</option><option :value="2">2 张</option><option :value="4">4 张</option></select>
+              </label>
+            </div>
+            <div v-if="styles.length" class="style-thumb-row" role="group" aria-label="风格预览">
+              <button
+                v-for="item in styles.slice(0, 4)" :key="item.id" :class="{ active: style === item.name }"
+                :aria-pressed="style === item.name" :title="item.name" @click="style = item.name"
+              >
+                <img v-if="item.previewUrl" v-media-src="item.previewUrl" alt="" />
+                <span>{{ item.name }}</span>
+              </button>
+            </div>
+            <div v-if="isVideo" class="field-row">
+              <label class="field compact">
+                <span>时长</span>
+                <select v-model.number="duration"><option :value="3">3 秒</option><option :value="5">5 秒</option><option :value="10">10 秒</option></select>
+              </label>
+              <label class="field compact">
+                <span>分辨率</span>
+                <select v-model="resolution"><option>720p</option><option>1080p</option><option>4k</option></select>
+              </label>
+            </div>
+          </div>
+          <div v-if="isAudio" class="generator-section">
+            <div class="generator-section-head"><h3>声音设置</h3></div>
+            <label class="field compact">
+              <span>音色</span>
+              <select v-model="voice" :disabled="!voices.length">
+                <option v-if="!voices.length" :value="voice">暂无可选音色</option>
+                <option v-for="item in voices" :key="item.id" :value="item.id">{{ item.name }} · {{ item.style }}</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>语速 <b>{{ speed.toFixed(2) }}×</b></span>
+              <input v-model.number="speed" type="range" min="0.6" max="1.5" step="0.02" />
+            </label>
+            <button class="voice-preview-button soft" :disabled="!prompt.trim()" @click="speakText(prompt)">
+              <AppIcon name="play" :size="16" /> 使用浏览器音色试听
+            </button>
+          </div>
         </fieldset>
-
-        <div v-if="activeJob" class="tool-generation-status">
-          <div class="tool-generation-head"><span class="job-orbit"><AppIcon name="sparkles" :size="17" /></span><div><strong>{{ activeJob.stage || "任务状态" }}</strong><small>{{ activeJob.progress }}% · {{ connectionLabel }}</small></div></div>
-          <div class="job-progress-track"><i :style="{ width: `${activeJob.progress}%` }" /></div>
-        </div>
-        <button class="generator-submit" :disabled="!canGenerate" @click="generate">
+        <button class="generator-submit" :disabled="!canGenerate" aria-describedby="generation-hint" @click="generate">
           <AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="18" :class="{ spin: generating }" />
-          {{ generating ? "正在生成…" : isVideo ? "生成视频" : isAudio ? "生成旁白" : isTextOnly ? "开始生成" : "开始绘图" }}
+          {{ generating ? "正在生成…" : formCopy.submit }}
           <span>{{ estimating ? "计算中…" : cost !== undefined ? `${cost} 积分` : '暂不可用' }}</span>
         </button>
+        <p id="generation-hint" class="generation-hint">{{ inputHint }}</p>
       </div>
 
-      <div class="result-panel">
-        <div class="result-panel-head"><div><p class="eyebrow">创作结果</p><h3>{{ isVideo ? "视频与镜头结果" : isAudio ? "旁白结果" : "生成结果" }}</h3></div><span class="badge draft">{{ generating ? "生成中" : hasResult ? "已有结果" : "等待创作" }}</span></div>
-        <div v-if="generating" class="result-loading">
-          <span class="result-orb"><AppIcon name="sparkles" :size="25" /></span>
-          <strong>{{ activeJob?.stage || "正在准备画面" }}</strong>
-          <p>进度会自动更新。你可以打开任务详情查询；上次结果会保留到新结果完成。</p>
-          <div class="result-skeleton-page"><span /><span /><span /></div>
+      <aside :class="isChat ? 'chat-side' : 'result-panel'" :aria-label="isChat ? '对话任务与历史' : '创作结果'">
+        <div v-if="!isChat && (!isVoiceClone || activeJob || actionError)" class="result-panel-head">
+          <h3 ref="resultHeading" tabindex="-1">{{ formCopy.result }}</h3>
+          <span class="badge" :class="{ failed: retryableJob, success: hasResult && !locked && !actionError }" role="status">{{ resultLabel }}</span>
         </div>
-        <div v-if="videoUrl" class="tool-video-result"><video v-media-src="videoUrl" controls preload="metadata" playsinline /></div>
-        <template v-if="results.length">
-          <div class="result-image-grid" :class="{ single: results.length === 1 }">
-            <figure v-for="(image, index) in results" :key="image">
-              <button class="result-image-open" :aria-label="`放大查看方案 ${index + 1}`" @click="imagePreview = image"><img v-media-src="image" :alt="`生成结果 ${index + 1}`" /></button>
-              <figcaption><span>方案 {{ index + 1 }}</span><button @click="download(image, index)"><AppIcon name="download" :size="14" /> 下载</button></figcaption>
-            </figure>
+        <div v-if="generating && !retryableJob && activeJob?.status !== 'succeeded'" class="result-loading tool-task-bar" role="status">
+          <div class="tool-generation-head">
+            <strong>{{ activeJob?.stage || (reconnectID ? "正在查询原任务…" : "正在提交任务…") }}</strong>
+            <b v-if="activeJob">{{ activeJob.progress }}%</b>
+          </div>
+          <progress v-if="activeJob" :value="activeJob.progress" max="100" aria-label="生成进度" />
+          <div v-if="activeJob" class="tool-generation-links">
+            <span>{{ connectionLabel }}</span>
+            <RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }">查看任务详情 <AppIcon name="chevron-right" :size="15" /></RouterLink>
+          </div>
+        </div>
+        <div v-if="retryableJob" class="tool-feedback error task-recovery" role="alert">
+          <strong>{{ retryableJob.status === "canceled" ? "任务已取消" : "生成失败" }}</strong>
+          <span v-if="retryableJob.error">{{ retryableJob.error }}</span>
+          <div class="recovery-links">
+            <RouterLink class="secondary-button" :to="{ path: '/jobs', query: { job: retryableJob.id } }">
+              {{ isVoiceClone ? "查看任务详情" : "去任务中心重试" }} <AppIcon name="chevron-right" :size="15" />
+            </RouterLink>
+            <button v-if="!isVoiceClone" class="text-button" :disabled="locked" @click="retryableJob && reuseHistory(retryableJob)">载入原输入</button>
+          </div>
+        </div>
+        <div v-else-if="actionError" class="tool-feedback error task-recovery" role="alert">
+          <strong v-if="observationInterrupted">进度连接已中断</strong>
+          <strong v-else-if="submissionUnconfirmed">提交结果待核对</strong>
+          <span>{{ actionError }}</span>
+          <div v-if="observationInterrupted" class="recovery-links">
+            <button class="secondary-button" @click="resumeJob()">重新连接任务</button>
+            <RouterLink class="text-button" :to="{ path: '/jobs', query: { job: reconnectID } }">查看任务详情</RouterLink>
+          </div>
+          <div v-if="submissionUnconfirmed" class="recovery-links">
+            <button class="secondary-button" :disabled="historyLoading" @click="loadHistory">查询最新记录</button>
+            <button v-if="historyChecked && !pendingRequestKey" class="secondary-button" @click="allowAfterReview">已核对，返回编辑</button>
+          </div>
+        </div>
+
+        <template v-if="!isChat">
+          <p v-if="hasResult && previousOutput" class="previous-output">上次生成结果</p>
+          <div v-if="hasResult" :key="mediaVersion" class="result-media" @error.capture="mediaError = true">
+            <div v-if="mediaError" class="tool-feedback error" role="alert">
+              <span>部分文件预览失败。</span>
+              <button class="text-button" @click="reloadMedia">重新加载预览</button>
+            </div>
+            <div v-if="videoUrl" class="tool-video-result">
+              <video v-media-src="videoUrl" controls preload="metadata" playsinline aria-label="生成视频" />
+            </div>
+            <div v-if="results.length" class="result-image-grid" :class="{ single: results.length === 1 }">
+              <figure v-for="(image, index) in results" :key="index">
+                <button class="result-image-open" :aria-label="`放大查看方案 ${index + 1}`" @click="imagePreview = image">
+                  <img v-media-src="image" :alt="`生成结果 ${index + 1}`" />
+                </button>
+                <figcaption>
+                  <span>方案 {{ index + 1 }}</span>
+                  <button :disabled="Boolean(downloading)" @click="download(image, index)">
+                    <AppIcon name="download" :size="15" /> {{ downloading === image ? "下载中…" : "下载" }}
+                  </button>
+                </figcaption>
+              </figure>
+            </div>
+            <div v-if="textResult || audioUrl" class="text-result">
+              <audio v-if="audioUrl" class="tts-result-audio" v-media-src="audioUrl" controls preload="metadata" aria-label="合成旁白" />
+              <p v-if="textResult" tabindex="0">{{ textResult }}</p>
+              <div class="text-result-actions">
+                <button v-if="textResult" class="secondary-button" @click="copyText(textResult)"><AppIcon name="copy" :size="15" /> 复制</button>
+                <button v-if="isAudio && textResult" class="secondary-button" @click="speakText(textResult)"><AppIcon name="play" :size="15" /> 浏览器试听</button>
+                <button v-if="isAudio && audioUrl" class="primary-button" :disabled="Boolean(downloading)" @click="download(audioUrl)">
+                  <AppIcon name="download" :size="15" /> {{ downloading === audioUrl ? "下载中…" : "下载音频" }}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div v-else-if="!generating && !actionError && !retryableJob && !isVoiceClone" class="result-empty">
+            <template v-if="activeJob?.status === 'succeeded'">
+              <strong>任务已完成</strong>
+              <p>暂时没有可预览的文件，请在任务中心查看详情。</p>
+              <RouterLink v-if="!resultJobID" class="text-button" :to="{ path: '/jobs', query: { job: activeJob.id } }">
+                查看任务详情
+              </RouterLink>
+            </template>
+            <template v-else-if="!prompt.trim() && examples.length">
+              <ToolArtwork class="example-art" :tool-key="tool.key">
+                <AppIcon :name="toolIcon()" :size="26" />
+              </ToolArtwork>
+              <div class="example-copy">
+                <span>{{ isAudio ? "旁白示例" : "灵感示例" }}</span>
+                <strong>{{ examples[0] }}</strong>
+                <button type="button" class="text-button" :disabled="locked" @click="applyExample(examples[0])">
+                  填入示例 <AppIcon name="chevron-right" :size="16" />
+                </button>
+              </div>
+            </template>
+            <p v-else>{{ formCopy.hint }}</p>
           </div>
         </template>
-        <div v-if="textResult || audioUrl" class="text-result">
-          <AppIcon name="sparkles" :size="20" />
-          <p>{{ textResult }}</p>
-          <audio v-if="audioUrl" class="tts-result-audio" v-media-src="audioUrl" controls preload="metadata" />
-          <div class="text-result-actions"><button class="secondary-button" @click="copyText(textResult)"><AppIcon name="copy" :size="14" /> 复制</button><button v-if="isAudio" class="secondary-button" @click="speakText(prompt)"><AppIcon name="play" :size="14" /> 浏览器试听</button><button v-if="isAudio && audioUrl" class="primary-button" @click="downloadAudio"><AppIcon name="download" :size="14" /> 下载音频</button></div>
-        </div>
-        <div v-if="!generating && !hasResult" class="result-empty">
-          <div class="result-empty-art">
-            <span class="result-grid-line line-a" /><span class="result-grid-line line-b" /><span class="result-sun" />
-            <span class="result-hill" /><span class="result-note">✦</span>
+        <RouterLink v-if="resultJobID" class="result-job-link" :to="{ path: '/jobs', query: { job: resultJobID } }">
+          {{ previousOutput ? "查看上次任务与文件" : "查看本次任务与文件" }} <AppIcon name="chevron-right" :size="15" />
+        </RouterLink>
+
+        <section class="tool-history-panel" aria-labelledby="history-title">
+          <div class="tool-history-head">
+            <h4 id="history-title">本工具历史结果</h4>
+            <button v-if="!submissionUnconfirmed" class="ghost-button small" :disabled="historyLoading || Boolean(deletionID)" @click="loadHistory">
+              <AppIcon name="refresh" :size="15" :class="{ spin: historyLoading }" /> 刷新
+            </button>
           </div>
-          <strong>这里会出现你的创作</strong>
-          <p>填写输入、确认积分后生成。结果会保留在任务中心。</p>
-          <div class="result-tips"><span><AppIcon name="shield" :size="13" /> 内容审核</span><span><AppIcon name="clock" :size="13" /> 历史可追溯</span><span><AppIcon name="download" :size="13" /> 高清下载</span></div>
-        </div>
-        <RouterLink v-if="resultJobID" class="result-job-link" :to="{ path: '/jobs', query: { job: resultJobID } }">查看本次任务与文件 <AppIcon name="chevron-right" :size="15" /></RouterLink>
-        <section class="tool-history-panel">
-          <div class="tool-history-head"><div><p class="eyebrow">RECENT OUTPUTS</p><h4>本工具历史结果</h4></div><button class="ghost-button small" :disabled="historyLoading" @click="loadHistory"><AppIcon name="refresh" :size="13" /> 刷新</button></div>
-          <div v-if="historyLoading" class="tool-history-loading"><div v-for="index in 3" :key="index" class="skeleton" /></div>
-          <div v-else-if="historyError" class="tool-feedback error" role="alert"><span>{{ historyError }}</span><button class="text-button" @click="loadHistory">重试历史</button></div>
-          <div v-else-if="history.length" class="tool-history-list">
-            <article v-for="job in history" :key="job.id" class="tool-history-item">
+          <div v-if="historyLoading && !history.length" class="tool-history-loading" aria-busy="true" role="status" aria-label="正在加载历史结果">
+            <div v-for="index in 3" :key="index" class="skeleton" />
+          </div>
+          <div v-if="historyError" class="tool-feedback error" role="alert">
+            <span>{{ historyError }}</span><button class="text-button" @click="loadHistory">重试历史</button>
+          </div>
+          <div v-if="history.length" class="tool-history-list" :aria-busy="historyLoading" tabindex="0">
+            <article v-for="job in history" :key="job.id" class="tool-history-item" :class="{ current: job.id === resultJobID }">
               <div class="tool-history-preview">
                 <img v-if="historyImages(job)[0]" v-media-src="historyImages(job)[0]" alt="历史生成结果" />
-                <span v-else><AppIcon :name="job.status === 'failed' ? 'close' : 'type'" :size="16" /></span>
+                <span v-else><AppIcon :name="canRetry(job) ? 'refresh' : toolIcon()" :size="21" /></span>
               </div>
               <div class="tool-history-copy">
-                <strong>{{ historyPrompt(job).slice(0, 50) || tool.name }}</strong>
-                <small>{{ historyDate(job.createdAt) }} · {{ job.cost }} 积分 · {{ ({ succeeded: '已完成', failed: '失败', canceled: '已取消', running: '进行中', queued: '排队中' } as Record<string, string>)[job.status] }}</small>
+                <strong :title="historyPrompt(job)">{{ historyPrompt(job) || tool.name }}</strong>
+                <small><span :class="{ 'history-failed': canRetry(job) }">{{ statusLabels[job.status] }}</span> · {{ historyDate(job.createdAt) }} · {{ job.cost }} 积分</small>
                 <p v-if="historyText(job)">{{ historyText(job).slice(0, 90) }}</p>
-                <p v-else-if="job.status === 'failed'">{{ job.error || "生成失败" }}</p>
+                <p v-else-if="job.status === 'failed'" class="history-failed">{{ job.error || "生成失败" }}</p>
               </div>
               <div class="tool-history-actions">
-                <button v-if="job.status === 'succeeded'" class="ghost-button small" :disabled="locked" @click="reuseHistory(job)"><AppIcon name="refresh" :size="12" /> 复用</button>
-                <RouterLink class="ghost-button small" :to="{ path: '/jobs', query: { job: job.id } }">详情</RouterLink>
-                <button v-if="historyImages(job)[0]" class="ghost-button small" @click="download(historyImages(job)[0], 0)"><AppIcon name="download" :size="12" /> 下载</button>
-                <button v-if="!['queued','running'].includes(job.status)" class="ghost-button small danger" :disabled="Boolean(deletionID) || locked" aria-label="删除历史记录" @click="removeHistory(job)"><AppIcon name="trash" :size="15" /></button>
+                <button v-if="job.status === 'succeeded' && !isVoiceClone" class="ghost-button small" :disabled="locked" @click="reuseHistory(job)">
+                  <AppIcon name="refresh" :size="14" /> 复用
+                </button>
+                <RouterLink class="ghost-button small" :to="{ path: '/jobs', query: { job: job.id } }">
+                  {{ canRetry(job) && !isVoiceClone ? "详情与重试" : "详情" }}
+                </RouterLink>
+                <button v-if="historyImages(job)[0]" class="ghost-button small" :disabled="Boolean(downloading)" @click="download(historyImages(job)[0], 0)">
+                  <AppIcon name="download" :size="14" /> 下载
+                </button>
+                <button
+                  v-if="job.status === 'succeeded' || canRetry(job)" class="ghost-button small danger"
+                  :disabled="locked" aria-label="删除历史记录" title="删除历史记录" @click="removeHistory(job)"
+                >
+                  <AppIcon :name="deletionID === job.id ? 'refresh' : 'trash'" :class="{ spin: deletionID === job.id }" :size="16" />
+                </button>
               </div>
             </article>
           </div>
-          <div v-else class="tool-history-empty">生成结果会保留在这里，方便复用提示词、下载或删除。</div>
+          <div v-else-if="!historyLoading && !historyError && !submissionUnconfirmed" class="tool-history-empty">
+            {{ isVoiceClone ? "暂无语音克隆记录。" : "暂无历史记录。生成后可在这里复用输入或查看任务。" }}
+          </div>
         </section>
-        <div class="result-panel-foot"><span>生成内容会自动记录到任务中心</span><RouterLink to="/jobs">查看历史</RouterLink></div>
-      </div>
+        <div class="result-panel-foot">
+          <span v-if="!isVoiceClone">{{ isChat ? "对话会经过内容安全审核" : "生成内容会自动记录到任务中心" }}</span>
+          <RouterLink to="/jobs">查看历史 <AppIcon name="chevron-right" :size="15" /></RouterLink>
+        </div>
+      </aside>
     </section>
 
-    <AppModal :open="Boolean(imagePreview)" title="查看生成图片" width="1000px" @close="imagePreview = ''"><img class="tool-image-preview" v-media-src="imagePreview" alt="生成图片放大预览" /></AppModal>
+    <AppModal :open="Boolean(imagePreview)" title="查看生成图片" width="1000px" @close="imagePreview = ''">
+      <img class="tool-image-preview" v-media-src="imagePreview" alt="生成图片放大预览" />
+    </AppModal>
     <AppModal :open="presetOpen" title="保存提示词预设" :closable="!savingPreset" width="520px" @close="presetOpen = false">
       <p v-if="presetError" class="tool-feedback error" role="alert">{{ presetError }}</p>
       <label class="field"><span>预设名称</span><input v-model="presetName" maxlength="24" /></label>
-      <label class="setting-check preset-shared-toggle"><input v-model="presetShared" type="checkbox" /><span><strong>适用于所有工具</strong><small>开启后，这条预设会出现在所有 AI 工具的预设条中。</small></span></label>
+      <label class="setting-check preset-shared-toggle">
+        <input v-model="presetShared" type="checkbox" />
+        <span><strong>适用于所有工具</strong><small>开启后，这条预设会出现在所有 AI 工具的预设条中。</small></span>
+      </label>
       <div class="preset-preview">{{ prompt.slice(0, 160) || "请先在工具表单中填写提示词。" }}</div>
-      <template #footer><button class="secondary-button" :disabled="savingPreset" @click="presetOpen = false">取消</button><button class="primary-button" :disabled="savingPreset || !prompt.trim()" @click="savePreset">{{ savingPreset ? "保存中…" : "保存预设" }}</button></template>
+      <template #footer>
+        <button class="secondary-button" :disabled="savingPreset" @click="presetOpen = false">取消</button>
+        <button class="primary-button" :disabled="savingPreset || !prompt.trim()" @click="savePreset">{{ savingPreset ? "保存中…" : "保存预设" }}</button>
+      </template>
     </AppModal>
   </div>
 </template>

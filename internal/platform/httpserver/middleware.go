@@ -12,7 +12,22 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
+	"github.com/hhhh-wang/starpage/internal/platform/worker"
 )
+
+// 独立 Worker 通过 HTTP 等待完整渲染。普通接口沿用原请求时限。
+func requestTimeout(next http.Handler) http.Handler {
+	regular := middleware.Timeout(time.Minute)(next)
+	process := middleware.Timeout(worker.ProcessTimeout)(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/internal/jobs/") && strings.HasSuffix(r.URL.Path, "/process") {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(worker.ProcessTimeout + 5*time.Second))
+			process.ServeHTTP(w, r)
+			return
+		}
+		regular.ServeHTTP(w, r)
+	})
+}
 
 type actorContextKey struct{}
 

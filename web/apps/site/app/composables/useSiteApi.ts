@@ -78,8 +78,8 @@ function createSiteApi() {
     get<T>(path: string, query?: Record<string, string | number | boolean | null | undefined>, init?: Omit<RequestOptions, "body" | "query">) {
       return client.get<T>(path, query, init);
     },
-    post<T>(path: string, body?: unknown) {
-      return client.post<T>(path, body);
+    post<T>(path: string, body?: unknown, init?: Omit<RequestOptions, "body" | "query">) {
+      return client.post<T>(path, body, init);
     },
     patch<T>(path: string, body?: unknown) {
       return client.patch<T>(path, body);

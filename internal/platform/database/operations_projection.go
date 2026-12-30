@@ -307,6 +307,9 @@ func syncOperationsExports(ctx context.Context, tx pgx.Tx, current, previous ope
 		fields := map[string]any{"id": id, "export_table": value.Table, "status": value.Status, "file_name": value.FileName, "size_bytes": value.Size,
 			"artifact_id": nullableValue(value.ArtifactID), "archive_url": value.ArchiveURL, "error_message": value.Error, "created_by": value.CreatedBy,
 			"created_admin_id": value.CreatedAdminID, "request_key": value.RequestKey, "created_at": value.CreatedAt, "started_at": value.StartedAt, "completed_at": value.CompletedAt}
+		if value.ArchiveRequested {
+			fields["archive_requested"] = true
+		}
 		if initial {
 			if err := validateIdentityInitial(ctx, tx, "admin_export_jobs", id, fields, map[string]any{"archive_url": ""}, false); err != nil {
 				return err
@@ -314,6 +317,11 @@ func syncOperationsExports(ctx context.Context, tx pgx.Tx, current, previous ope
 		}
 		if err := upsertDomainFields(ctx, tx, "admin_export_jobs", "id", fields); err != nil {
 			return err
+		}
+		if (value.Status == "queued" || value.Status == "running") && (initial || previous.ExportJobs[id] == nil) {
+			if err := enqueueDispatch(ctx, tx, admin.ExportDispatch, "export_job", id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

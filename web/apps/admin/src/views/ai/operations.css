@@ -1,2 +1,356 @@
-.ai-console{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.ai-console>.admin-page-head,.ai-console>.console-filters{margin:0}.ai-tabs{display:flex;gap:10px;flex-wrap:wrap}.ai-tabs button{background:#fff;border:1px solid var(--a-line);border-radius:8px;padding:11px 18px;font-size:14px}.ai-tabs button[aria-pressed=true]{color:var(--a-violet);border-color:var(--a-violet);background:var(--a-violet-soft)}.ai-console-table{min-width:960px!important}.ai-console-table strong,.ai-console-table small{display:block;overflow-wrap:anywhere}.ai-console-table td:first-child{max-width:250px}.ai-console-table code{overflow-wrap:anywhere}.ai-console-actions{display:flex;gap:10px 14px;flex-wrap:wrap}.ai-console-fields{border:0;margin:0;padding:0;display:grid;gap:18px;min-width:0}.ai-console-detail{display:grid;gap:20px;font-size:14px;line-height:1.8;min-width:0}.ai-console-detail h3{margin:0;font-size:21px}.ai-console-detail dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:12px;margin:0}.ai-console-detail dt{color:var(--a-muted)}.ai-console-detail dd{margin:0;overflow-wrap:anywhere}.ai-console-note{padding:18px 20px;background:var(--a-violet-soft);border-radius:10px;font-size:14px;line-height:1.8;margin:0}.ai-console-json{font-family:var(--font-ui);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;padding:20px;background:var(--a-paper);border-radius:10px}.ai-console-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.ai-console-card{padding:24px;display:grid;gap:16px;min-width:0}.ai-console-card h3{font-size:22px;margin:0}.ai-console-card p{margin:0;font-size:14px;line-height:1.8;overflow-wrap:anywhere}.ai-console-card dl{display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:14px;margin:0}.ai-console-card dd{margin:0;overflow-wrap:anywhere}.ai-console-card dt{color:var(--a-muted)}.ai-console .console-error{margin:0}.ai-console-progress{display:grid;gap:6px;font-size:12px}.ai-console-progress progress{width:130px;accent-color:var(--a-violet)}.ai-console-prompt{white-space:pre-wrap;max-height:130px;overflow:auto;max-width:420px}.ai-console-metrics{display:flex;flex-wrap:wrap;gap:20px;font-size:14px;line-height:1.8;padding:18px 22px;background:#fff;border:1px solid var(--a-line);border-radius:10px}.ai-console-metrics strong{font-size:23px;margin-right:6px}.ai-console-media{max-width:100%;max-height:220px;object-fit:contain}.ai-console-field-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-@media(max-width:850px){.ai-console-cards{grid-template-columns:minmax(0,1fr)}}@media(max-width:650px){.ai-console-detail dl{grid-template-columns:minmax(0,1fr);gap:5px}.ai-console-field-pair{grid-template-columns:minmax(0,1fr)}.ai-tabs button{flex-grow:1}}
+.ai-console,
+.ai-console-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-console { container: ai-list / inline-size; }
+.ai-console > .admin-page-head { align-items: center; margin: 0; }
+.ai-console .admin-page-head > .ai-heading { flex: 0 1 auto; }
+.ai-console .admin-head-actions { gap: 16px; }
+.ai-heading,
+.ai-key-state,
+.ai-freshness,
+.ai-result-line,
+.ai-console-actions,
+.ai-capabilities,
+.ai-history li > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ai-heading .admin-status, .ai-key-state, .ai-freshness { gap: 6px; }
+.ai-heading .admin-status { background: var(--a-surface); }
+.ai-tools .console-filters, .ai-console .ai-job-filters {
+  margin: 0;
+  padding: 16px var(--a-panel-space);
+}
+.ai-console .console-filters > label:not(:first-child) { flex: 1 1 136px; max-width: 200px; }
+.ai-tools .admin-primary { margin-inline-start: auto; }
+
+.ai-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px var(--a-panel-space);
+  border-bottom: 1px solid var(--a-line);
+}
+
+.ai-tabs button, .ai-capabilities button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--a-control-radius);
+  background: transparent;
+  color: var(--a-body);
+  font-weight: 600;
+}
+
+.ai-tabs button:hover:enabled, .ai-capabilities button:hover:enabled { background: var(--a-paper); }
+.ai-tabs button[aria-pressed="true"]:enabled,
+.ai-capabilities button[aria-pressed="true"]:enabled {
+  color: var(--a-violet-active);
+  background: var(--a-violet-soft);
+}
+.ai-tabs button[aria-pressed="true"] svg { color: var(--a-violet); }
+.ai-result-line, .ai-freshness, .ai-console-card small, .ai-key-state, .ai-target code {
+  font-size: 13px;
+  color: var(--a-muted);
+}
+.ai-result-line { gap: 6px 14px; margin-bottom: -6px; }
+.ai-result-line strong { color: var(--a-ink); font-size: 14px; }
+.ai-freshness { margin-inline-start: auto; }
+.ai-empty { display: grid; justify-items: center; gap: 10px; }
+.ai-empty svg { color: var(--a-violet); }
+
+/* 先读路由配置，再看最近的执行观测。 */
+.ai-console-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ai-console-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  gap: 16px;
+  padding: var(--a-panel-space);
+}
+
+.ai-provider-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.ai-channel-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: var(--a-violet);
+  background: var(--a-violet-soft);
+}
+.ai-console-card h3, .ai-console-detail h3 { margin: 0; font-size: 17px; line-height: 1.5; }
+.ai-console-card dl, .ai-console-detail :is(dl, p), .ai-console-metrics dd, .ai-observations dd, .ai-facts dd { margin: 0; }
+.ai-console-card dt, .ai-console-detail dt { color: var(--a-muted); font-size: 13px; }
+.ai-console-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-block: 12px;
+  border-radius: 12px;
+  background: var(--a-paper);
+}
+.ai-console-metrics > div { padding-inline: clamp(10px, 4%, 20px); text-align: center; }
+.ai-console-metrics > div + div { border-inline-start: 1px solid var(--a-line); }
+.ai-console-metrics dd { margin-top: 3px; color: var(--a-ink); font-size: 20px; font-weight: 600; line-height: 1.5; }
+.ai-model-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  min-height: 40px;
+  margin-block: -5px;
+  border: 0;
+  border-radius: var(--a-control-radius);
+  color: var(--a-violet);
+  background: transparent;
+}
+.ai-model-link:hover { background: var(--a-violet-soft); }
+.ai-observations { display: grid; align-content: start; gap: 8px; }
+.ai-observations > div, .ai-console-card footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.ai-observations dd { color: var(--a-body); }
+.ai-observations dd span { margin-inline-start: 12px; font-size: 13px; }
+.ai-observations strong { font-weight: 600; }
+.ai-observations [data-circuit="open"], .ai-alert-text, .ai-jobs-table .ai-alert-text { color: var(--a-rose); }
+.ai-observations [data-circuit="half_open"], .ai-key-state.missing { color: var(--a-amber); }
+.ai-console-card footer { padding-top: 14px; border-top: 1px solid var(--a-line); }
+.ai-console-card .ai-console-actions { gap: 8px; margin-inline-start: auto; }
+
+/* 保留原生表格与同一组操作，按内容区宽度切换行布局。 */
+.admin-table.ai-console-table { min-width: 0; table-layout: fixed; }
+.ai-console-table :is(th, td) { padding-inline: 14px; }
+.ai-console-table th:first-child { width: 23%; }
+.ai-console-table th:nth-child(2) { width: 17%; }
+.ai-config-table th:nth-child(4) { width: 13%; }
+.ai-config-table th:last-child { width: 206px; }
+.ai-jobs-table th:nth-child(3) { width: 21%; }
+.ai-jobs-table th:last-child { width: 164px; }
+.ai-console-table .admin-text-btn { min-height: 38px; }
+.ai-console-table .ai-console-actions { gap: 0 14px; }
+.ai-console-table .ai-identity > :first-child {
+  display: block;
+  margin-top: 0;
+  color: var(--a-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.ai-console-table .ai-identity code { max-width: none; }
+.ai-console-table .ai-console-prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-line;
+}
+.ai-capabilities { gap: 6px; }
+.ai-capabilities span {
+  padding: 3px 8px;
+  border-radius: 8px;
+  color: var(--a-violet-active);
+  background: var(--a-violet-soft);
+  font-size: 13px;
+}
+.ai-capabilities button { min-height: 36px; padding: 6px 10px; border-color: var(--a-line); font-size: 13px; font-weight: 500; }
+.ai-capabilities button[aria-pressed="true"] { border-color: var(--a-violet); }
+.ai-console-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  justify-items: start;
+  gap: 8px;
+  font-size: 13px;
+}
+.ai-console-progress progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--a-line);
+  accent-color: var(--ai-progress, var(--a-violet));
+}
+.ai-console-progress progress::-webkit-progress-bar { background: var(--a-line); }
+.ai-console-progress progress::-webkit-progress-value { border-radius: 9px; background: var(--ai-progress, var(--a-violet)); }
+.ai-console-progress progress::-moz-progress-bar { border-radius: 9px; background: var(--ai-progress, var(--a-violet)); }
+:is(.ai-console, .ai-console-detail) [data-status="running"] .admin-status { background: var(--a-violet-soft); color: var(--a-violet-active); }
+:is(.ai-console, .ai-console-detail) [data-status="queued"] { --ai-progress: var(--a-amber); }
+:is(.ai-console, .ai-console-detail) [data-status="succeeded"] { --ai-progress: var(--a-green); }
+:is(.ai-console, .ai-console-detail) [data-status="failed"] { --ai-progress: var(--a-rose); }
+:is(.ai-console, .ai-console-detail) [data-status="canceled"] { --ai-progress: var(--a-muted); }
+.ai-job-state > small { margin-top: 6px; }
+.ai-job-cost small { text-wrap: balance; }
+
+/* 操作弹窗由 AdminModal 传送到 body，样式以弹窗内容类为边界。 */
+.ai-console-detail { container: ai-detail / inline-size; color: var(--a-body); line-height: 1.7; }
+.ai-console-detail :is(h3, strong) { color: var(--a-ink); }
+.ai-console-detail :is(audio, .ai-console-media) { max-width: 100%; }
+.ai-console-media { max-height: 220px; border-radius: 12px; object-fit: contain; }
+.ai-target { min-width: 0; }
+.ai-console-note {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--a-violet-soft);
+  color: var(--a-body);
+  font-size: 14px;
+  line-height: 1.75;
+}
+.ai-console-note.warning { background: var(--a-amber-soft); color: var(--a-amber); }
+.ai-field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px 18px; }
+.ai-field-grid .ai-wide { grid-column: 1 / -1; }
+.ai-field-grid label { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; }
+.ai-confirm { padding-block: 6px; }
+.ai-facts { display: grid; grid-template-columns: minmax(0, 1fr); }
+.ai-facts > div {
+  display: grid;
+  grid-template-columns: minmax(90px, 26%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 14px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--a-line);
+}
+.ai-facts dd { color: var(--a-ink); white-space: pre-wrap; }
+.ai-job-heading { display: grid; grid-template-columns: minmax(0, 1fr) 165px; align-items: center; gap: 12px; }
+.ai-job-metrics { grid-template-columns: 1fr 1.1fr 1fr 1.9fr; }
+.ai-job-metrics dd { font-size: 16px; }
+.ai-job-metrics > div:last-child dd { font-size: 14px; }
+.ai-estimate { background: var(--a-violet-soft); }
+.ai-estimate > div:first-child dd { color: var(--a-violet-active); }
+.ai-job-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; }
+.ai-job-facts > div, .ai-operation-target > div { grid-template-columns: 72px minmax(0, 1fr); padding: 0; border: 0; }
+.ai-operation-target { gap: 6px; }
+.ai-history { padding-top: 16px; border-top: 1px solid var(--a-line); }
+.ai-history ol { margin: 14px 0 0 5px; padding: 0; list-style: none; }
+.ai-history li { position: relative; padding: 0 0 20px 20px; border-inline-start: 2px solid var(--a-line); }
+.ai-history li:last-child { padding-bottom: 0; border-color: transparent; }
+.ai-history li::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  inset-inline-start: -6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ai-progress, var(--a-violet));
+}
+.ai-history li > header { margin-bottom: 10px; }
+.ai-attempt-cost { margin-inline-start: auto; }
+.ai-history .ai-alert-text, .ai-history .console-help { margin-top: 6px; }
+.ai-history header .ai-alert-text { margin-top: 0; }
+.ai-console-json { border-top: 1px solid var(--a-line); }
+.ai-console-json summary { padding: 12px 0; color: var(--a-ink); font-weight: 600; }
+.ai-console-json summary::marker { color: var(--a-violet); }
+.ai-console-json[open] { padding-bottom: 14px; }
+
+@container ai-list (min-width: 720px) {
+  .ai-console-card:only-child {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto 1fr auto;
+    column-gap: 32px;
+  }
+  .ai-console-card:only-child :is(.ai-provider-head, footer) { grid-column: 1 / -1; }
+  .ai-console-card:only-child .ai-observations { align-content: center; }
+  .ai-console-card:only-child .ai-console-metrics { align-self: center; }
+}
+
+@container ai-list (max-width: 920px) {
+  .ai-tabs button { padding-inline: 10px; font-size: 13px; }
+  .ai-console-table :is(th, td) { padding-inline: 10px; }
+  .ai-console-table th:last-child { width: 90px; }
+  .ai-console-table .ai-console-actions { flex-direction: column; align-items: flex-start; }
+  .ai-console .console-filters { gap: 10px; }
+  .ai-console .console-filters > label:not(:first-child) { flex-basis: 110px; }
+}
+
+@container ai-list (max-width: 720px) {
+  .ai-console-cards { grid-template-columns: minmax(0, 1fr); }
+  .ai-tabs { flex-wrap: wrap; padding: 10px; }
+  .ai-tabs button { flex: 1 0 auto; padding-inline: 8px; }
+  .ai-tabs svg { display: none; }
+  .ai-console .console-filters > label:first-child { flex-basis: 100%; }
+  .ai-console .console-filters > label:not(:first-child) { max-width: 100%; }
+}
+
+@container ai-list (max-width: 660px) {
+  .ai-console-table, .ai-console-table tbody { display: block; }
+  .ai-console-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ai-console-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding: 16px 16px 8px;
+  }
+  .ai-config-table tr { grid-template-areas: "identity state" "scope scope" "summary summary" "actions actions"; }
+  .ai-jobs-table tr { grid-template-areas: "identity identity" "scope progress" "cost cost" "actions actions"; }
+  .ai-console-table td { min-width: 0; padding: 0; }
+  .ai-console-table .ai-identity { grid-area: identity; }
+  .ai-console-table .ai-scope { grid-area: scope; }
+  .ai-config-table .ai-state { grid-area: state; text-align: end; }
+  .ai-config-table .ai-summary { grid-area: summary; }
+  .ai-jobs-table .ai-job-state { grid-area: progress; }
+  .ai-jobs-table .ai-job-cost { grid-area: cost; }
+  .ai-config-table .ai-scope, .ai-jobs-table .ai-job-cost { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+  .ai-console-table .ai-row-actions { grid-area: actions; padding-top: 6px; border-top: 1px solid var(--a-line); }
+  .ai-console-table .ai-console-actions { flex-direction: row; justify-content: flex-end; gap: 4px 20px; }
+  .ai-console-table .admin-text-btn { min-height: 42px; }
+}
+
+@container ai-list (max-width: 480px) {
+  .ai-console .admin-head-actions { width: 100%; justify-content: space-between; gap: 10px; }
+  .ai-console .console-filters > button { flex: 1 1 auto; }
+  .ai-console .ai-job-filters > label:not(:first-child) { flex-basis: 42%; }
+  .ai-provider-head { gap: 8px; }
+  .ai-channel-icon { width: 36px; height: 36px; }
+  .ai-freshness { margin-inline-start: 0; }
+  .ai-console-metrics > div { padding-inline: 6px; }
+}
+
+@container ai-detail (max-width: 610px) {
+  .ai-field-grid, .ai-job-heading, .ai-job-facts { grid-template-columns: minmax(0, 1fr); }
+  .ai-job-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .ai-job-metrics > div:nth-child(3) { border: 0; }
+  .ai-attempt-cost { flex-basis: 100%; }
+  .ai-capabilities button { min-height: 40px; }
+}
+
+@container ai-detail (max-width: 420px) {
+  .ai-facts:not(.ai-job-facts, .ai-operation-target) > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .ai-job-facts > div, .ai-operation-target > div { gap: 6px; }
+  .ai-estimate > div { padding-inline: 4px; }
+  .ai-estimate dt { font-size: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.ai-console, .ai-console-detail) .console-loading::before { animation: none; }
+}

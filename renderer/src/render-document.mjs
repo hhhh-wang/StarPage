@@ -99,10 +99,13 @@ export async function renderLayout(request, options = {}) {
     const pages = [];
     for (const specification of request.pages) {
       await page.setViewportSize({ width: specification.width, height: specification.height });
-      const image = await page.locator(`#${specification.id}`).screenshot({ type: 'png', animations: 'disabled', timeout: 30000 });
+      const sheet = page.locator(`#${specification.id}`);
+      const image = await sheet.screenshot({ type: 'png', animations: 'disabled', timeout: 30000 });
       size += image.length;
       if (size > maximumOutput) throw new Error('render-size-limit');
       pages.push({ ...specification, png: image.toString('base64') });
+      // 让下一页直接排在视口顶部。长文档滚动截图时，Chromium 可能截到尚未绘制的空白图块。
+      if (pages.length < request.pages.length) await sheet.evaluate(element => { element.hidden = true; });
     }
     let pdf;
     if (options.pdf !== false) {
@@ -118,6 +121,10 @@ export async function renderLayout(request, options = {}) {
         }
         await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';"><style>@page{size:${width * 2}px ${height}px;margin:0;}html,body{margin:0;}section{width:${width * 2}px;height:${height}px;display:flex;break-after:page;}section:last-child{break-after:auto;}section>*{width:${width}px;height:${height}px;object-fit:contain;}</style></head><body>${panels.join('')}</body></html>`, { waitUntil: 'load' });
         await page.evaluate(() => Promise.all([...document.images].map(image => image.decode())));
+      } else {
+        await page.evaluate(ids => {
+          for (const id of ids) document.getElementById(id).hidden = false;
+        }, request.pages.map(specification => specification.id));
       }
       const body = await page.pdf({ printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false, timeout: 45000 });
       if (body.subarray(0, 5).toString() !== '%PDF-') throw new Error('render-output-invalid');

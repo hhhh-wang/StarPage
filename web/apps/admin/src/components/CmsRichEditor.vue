@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import AdminIcon from './AdminIcon.vue';
 import AdminModal from './AdminModal.vue';
 import {api,API_BASE_URL} from '../lib/api';
 import {cleanHTML,previewHTML,safeURL} from '../views/cms/rich-text';
 const props=defineProps<{modelValue:string;disabled?:boolean}>();const emit=defineEmits<{ 'update:modelValue':[string] }>();
 const editor=ref<HTMLElement|null>(null),mode=ref<'edit'|'source'|'preview'>('edit'),inserting=ref(false),kind=ref<'link'|'image'|'video'>('link'),url=ref(''),caption=ref(''),error=ref('');
 const source=ref(props.modelValue),previewVersion=ref(0);
+const previewFailed = ref(false);
+const activeFormats = ref<string[]>([]);
+const sourceLength = computed(() => Array.from(props.modelValue).length);
+const insertionTitle = computed(() => ({ link: '插入链接', image: '插入图片', video: '插入视频' })[kind.value]);
 const mediaError=ref('');
 const mediaLoads=new Map<string,{node:Element;attribute:string;original:string;controller:AbortController;release:()=>void;ready:boolean}>();
 const mediaElements=new WeakMap<Element,number>();let nextMediaElement=0;
@@ -53,10 +58,16 @@ const preview=computed(()=>{let base=document.baseURI;try{const value=new URL(AP
 function update(value:string){lastEmitted=value;if(value!==props.modelValue)emit('update:modelValue',value);}
 function sync(){if(editor.value&&!props.disabled){update(editableHTML());refreshEditableMedia();}}
 function validRange(range:Range){return !!editor.value?.contains(range.startContainer)&&!!editor.value?.contains(range.endContainer);}
-function remember(){
-  if(document.activeElement!==editor.value||inserting.value||mode.value!=='edit')return;
-  const current=window.getSelection();
-  if(current?.rangeCount&&validRange(current.getRangeAt(0)))selection=current.getRangeAt(0).cloneRange();
+function remember() {
+  if (document.activeElement !== editor.value || inserting.value || mode.value !== 'edit') return;
+  const current = window.getSelection();
+  if (!current?.rangeCount || !validRange(current.getRangeAt(0))) return;
+  selection = current.getRangeAt(0).cloneRange();
+  const block = document.queryCommandValue('formatBlock').toLowerCase();
+  activeFormats.value = toolbar.filter(item => {
+    if (item.value) return block === item.value;
+    return item.cmd !== 'removeFormat' && document.queryCommandState(item.cmd);
+  }).map(item => item.label);
 }
 function restore(){
   const element=editor.value;if(!element)return;
@@ -71,7 +82,12 @@ async function closeInsert(){inserting.value=false;await nextTick();if(!props.di
 async function insert(){
   if(props.disabled)return;
   const address=url.value.trim();
-  if(!safeURL(address,kind.value!=='link')){error.value='地址需为安全的 HTTP(S)、站内路径，链接还支持 mailto: 与锚点。';return;}
+  if (!safeURL(address, kind.value !== 'link')) {
+    error.value = kind.value === 'link'
+      ? '请输入安全的 HTTP(S) 地址、站内路径、mailto: 链接或锚点。'
+      : '请输入安全的 HTTP(S) 地址或站内路径。';
+    return;
+  }
   const doc=document.createElement('div');
   if(kind.value==='link'){
     const a=document.createElement('a');a.href=address;a.textContent=caption.value||selection?.toString()||address;a.rel='noopener noreferrer';doc.append(a);
@@ -90,60 +106,145 @@ function editSource(event:Event){
   // 源码同步给表单以保留脏状态，应用或切换视图时再净化，避免改写未输入完整的标签。
   update(source.value);
 }
-function applySource(){
-  if(props.disabled)return;
-  source.value=cleanHTML(source.value);update(source.value);selection=null;
-  if(editor.value){editor.value.innerHTML=source.value;refreshEditableMedia();}
+function renderEditor(value: string) {
+  const html = cleanHTML(value);
+  selection = null;
+  activeFormats.value = [];
+  mediaError.value = '';
+  if (editor.value) {
+    editor.value.innerHTML = html;
+    refreshEditableMedia();
+  }
+  return html;
 }
-async function setMode(value:typeof mode.value){
-  if(props.disabled||value===mode.value)return;
-  if(mode.value==='edit'){sync();source.value=lastEmitted??props.modelValue;}
-  else if(mode.value==='source')applySource();
-  mode.value=value;await nextTick();
-  if(value==='edit'&&editor.value){editor.value.innerHTML=cleanHTML(props.modelValue);selection=null;refreshEditableMedia();}
+function applySource() {
+  if (props.disabled) return;
+  source.value = renderEditor(source.value);
+  update(source.value);
+}
+function reloadPreview() {
+  previewFailed.value = false;
+  previewVersion.value++;
+}
+function setMode(value: typeof mode.value) {
+  if (props.disabled || value === mode.value) return;
+  if (mode.value === 'edit') {
+    sync();
+    source.value = lastEmitted ?? props.modelValue;
+  } else if (mode.value === 'source') {
+    applySource();
+  } else if (value === 'edit') {
+    renderEditor(props.modelValue);
+  }
+  if (value === 'preview') previewFailed.value = false;
+  mode.value = value;
 }
 watch(()=>props.modelValue,value=>{
   // 自身输入的 v-model 回传保留 DOM 和选区；外部重置即使编辑区有焦点也立即同步。
   if(value===lastEmitted){lastEmitted=undefined;return;}
-  lastEmitted=undefined;source.value=value;selection=null;
-  if(editor.value){editor.value.innerHTML=cleanHTML(value);refreshEditableMedia();}
+  lastEmitted=undefined;source.value=value;
+  previewFailed.value = false;
+  renderEditor(value);
 });
 watch(()=>props.disabled,value=>{if(value)inserting.value=false;});
-onMounted(()=>{if(editor.value){editor.value.innerHTML=cleanHTML(props.modelValue);refreshEditableMedia();}stopMediaObservation=api?.observeMedia?.(()=>{resetEditableMedia();refreshEditableMedia();});document.addEventListener('selectionchange',remember);});onBeforeUnmount(()=>{resetEditableMedia();stopMediaObservation?.();document.removeEventListener('selectionchange',remember);});
+onMounted(() => {
+  renderEditor(props.modelValue);
+  stopMediaObservation = api?.observeMedia?.(() => {
+    resetEditableMedia();
+    refreshEditableMedia(true);
+  });
+  document.addEventListener('selectionchange', remember);
+});
+onBeforeUnmount(() => {
+  resetEditableMedia();
+  stopMediaObservation?.();
+  document.removeEventListener('selectionchange', remember);
+});
 </script>
 <template>
-  <section class="cms-rich">
-    <div class="cms-rich-tabs">
-      <button type="button" :disabled="disabled" :aria-pressed="mode==='edit'" @click="setMode('edit')">富文本编辑</button>
-      <button type="button" :disabled="disabled" :aria-pressed="mode==='source'" @click="setMode('source')">HTML 源码</button>
-      <button type="button" :disabled="disabled" :aria-pressed="mode==='preview'" @click="setMode('preview')">正文预览</button>
+  <section class="cms-rich" aria-label="文章编辑器">
+    <div class="cms-section-head">
+      <h4>文章正文</h4>
+      <div class="cms-rich-tabs" role="group" aria-label="正文视图">
+        <button type="button" :disabled="disabled" :aria-pressed="mode === 'edit'" @click="setMode('edit')">富文本编辑</button>
+        <button type="button" :disabled="disabled" :aria-pressed="mode === 'source'" @click="setMode('source')">HTML 源码</button>
+        <button type="button" :disabled="disabled" :aria-pressed="mode === 'preview'" @click="setMode('preview')">正文预览</button>
+      </div>
     </div>
-    <div v-show="mode==='edit'">
+
+    <div v-show="mode === 'edit'" class="cms-rich-canvas">
       <div class="cms-rich-toolbar" role="toolbar" aria-label="正文格式">
-        <button v-for="item in toolbar" :key="item.label" type="button" :disabled="disabled" @mousedown.prevent @click="command(item.cmd,item.value)">{{ item.label }}</button>
-        <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('link')">插入链接</button>
-        <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('image')">插入图片</button>
-        <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('video')">插入视频</button>
+        <button
+          v-for="item in toolbar" :key="item.label" type="button" :disabled="disabled" :data-command="item.cmd"
+          :aria-pressed="item.cmd === 'removeFormat' ? undefined : activeFormats.includes(item.label)"
+          @mousedown.prevent @click="command(item.cmd, item.value)"
+        >{{ item.label }}</button>
+        <div class="cms-rich-insert">
+          <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('link')">
+            <AdminIcon name="external" :size="15" />插入链接
+          </button>
+          <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('image')">
+            <AdminIcon name="image" :size="15" />插入图片
+          </button>
+          <button type="button" :disabled="disabled" @mousedown.prevent @click="openInsert('video')">
+            <AdminIcon name="video" :size="15" />插入视频
+          </button>
+        </div>
       </div>
-      <div ref="editor" class="cms-rich-content" :contenteditable="!disabled" :aria-disabled="!!disabled" role="textbox" aria-label="文章正文" aria-multiline="true" @input="sync" @keyup="remember" @mouseup="remember" @keydown.tab="remember" @paste="paste" @drop.prevent />
-      <p v-if="mediaError" class="console-error" role="alert">{{ mediaError }} <button type="button" class="admin-secondary" @click="refreshEditableMedia(true)">重试正文媒体</button></p>
+      <div
+        ref="editor" class="cms-rich-content" :contenteditable="!disabled" :aria-disabled="!!disabled"
+        role="textbox" aria-label="文章正文" aria-multiline="true" aria-placeholder="输入正文，或粘贴已有内容"
+        @input="sync" @keyup="remember" @mouseup="remember" @keydown.tab="remember" @paste="paste" @drop.prevent
+      />
+      <p v-if="mediaError" class="console-error" role="alert">
+        {{ mediaError }}<button type="button" :disabled="disabled" @click="refreshEditableMedia(true)">重试正文媒体</button>
+      </p>
     </div>
-    <template v-if="mode==='source'">
-      <textarea class="cms-rich-source" aria-label="文章 HTML 源码" :disabled="disabled" :value="source" @input="editSource" />
-      <button type="button" class="admin-secondary" :disabled="disabled" @click="applySource">应用 HTML 源码</button>
+    <template v-if="mode === 'source'">
+      <textarea
+        class="cms-rich-source" aria-label="文章 HTML 源码" spellcheck="false" :disabled="disabled"
+        :value="source" @input="editSource"
+      />
+      <button type="button" class="admin-secondary small" :disabled="disabled" @click="applySource">应用 HTML 源码</button>
     </template>
-    <template v-if="mode==='preview'">
-      <iframe :key="previewVersion" v-media-srcdoc="preview" sandbox="" referrerpolicy="no-referrer" title="文章正文预览" class="cms-preview-frame" />
-      <button type="button" class="admin-secondary" @click="previewVersion++">重新加载预览</button>
+    <template v-if="mode === 'preview'">
+      <p v-if="previewFailed" class="console-error" role="alert">部分正文媒体读取失败，请核对资源权限后重新加载预览。</p>
+      <iframe
+        :key="previewVersion" v-media-srcdoc="preview" sandbox="" referrerpolicy="no-referrer"
+        title="文章正文预览" class="cms-preview-frame" @error="previewFailed = true"
+      />
+      <button type="button" class="admin-secondary small" :disabled="disabled" @click="reloadPreview">
+        <AdminIcon name="refresh" :size="15" />重新加载预览
+      </button>
     </template>
-    <p class="console-help">应用源码、切换视图和保存时会清理脚本与不受支持的属性，服务端再次净化正文。</p>
-    <AdminModal :open="inserting" :title="kind==='link'?'插入链接':kind==='image'?'插入图片':'插入视频'" width="560px" @close="closeInsert">
-      <div class="cms-fields">
-        <label class="admin-field"><span>资源地址</span><input v-model="url" maxlength="2048" :disabled="disabled" /></label>
-        <label v-if="kind!=='video'" class="admin-field"><span>{{ kind==='image'?'图片说明':'链接文字' }}</span><input v-model="caption" maxlength="200" :disabled="disabled" /></label>
+    <div class="cms-rich-meta">
+      <p class="console-help">应用源码、切换视图和保存时会清理脚本与不受支持的属性，服务端再次净化正文。</p>
+      <span :class="{ 'cms-over-limit': sourceLength > 100000 }">含标签 {{ sourceLength }} / 100000</span>
+    </div>
+
+    <AdminModal :open="inserting" :title="insertionTitle" width="520px" @close="closeInsert">
+      <form id="cms-insert" class="cms-fields" @submit.prevent="insert">
+        <label class="admin-field">
+          <span>资源地址</span>
+          <input
+            v-model="url" maxlength="2048" :disabled="disabled" :aria-invalid="!!error" autocomplete="off"
+            aria-label="资源地址" placeholder="以 / 开头的站内路径或 HTTP(S) 地址" @input="error = ''"
+          />
+          <small v-if="kind === 'link'">也支持 mailto: 链接和页面锚点。</small>
+        </label>
+        <label v-if="kind !== 'video'" class="admin-field">
+          <span>{{ kind === 'image' ? '图片说明' : '链接文字' }}</span>
+          <input
+            v-model="caption" maxlength="200" :disabled="disabled"
+            :placeholder="kind === 'image' ? '描述图片内容，用于替代文字与图注' : '留空使用选中文字或链接地址'"
+          />
+        </label>
         <p v-if="error" class="console-error" role="alert">{{ error }}</p>
-      </div>
-      <template #footer><button type="button" class="admin-secondary" @click="closeInsert">取消</button><button type="button" class="admin-primary" :disabled="disabled" @click="insert">插入正文</button></template>
+      </form>
+      <template #footer>
+        <button type="button" class="admin-secondary" @click="closeInsert">取消</button>
+        <button type="submit" form="cms-insert" class="admin-primary" :disabled="disabled">插入正文</button>
+      </template>
     </AdminModal>
   </section>
 </template>

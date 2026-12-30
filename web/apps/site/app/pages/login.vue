@@ -1,87 +1,662 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ApiError, formatApiError } from '@starpage/api-client';
 import SiteIcon from '~/components/SiteIcon.vue';
 import { useSiteApi, useSiteAuth } from '~/composables/useSiteApi';
 import { loginRedirect } from '~/utils/public-navigation';
 import { queryText } from '~/utils/editorial';
+
 type Mode = 'login' | 'register' | 'reset';
-const route = useRoute(), router = useRouter(), api = useSiteApi(), auth = useSiteAuth();
-const mode = ref<Mode>(['register','reset'].includes(queryText(route.query, 'mode')) ? queryText(route.query, 'mode') as Mode : 'login');
-const loginType = ref<'password' | 'sms'>('password');
-const account = ref(''), password = ref(''), nickname = ref('');
-const inviteCode = ref(queryText(route.query, 'invite', 40)), channelCode = ref(queryText(route.query, 'channel', 40));
-const smsCode = ref(''), agree = ref(false), showPassword = ref(false), loading = ref(false), sending = ref(false);
-const errorMessage = ref(''), message = ref('');
+type LoginType = 'password' | 'sms';
+
+const route = useRoute();
+const router = useRouter();
+const api = useSiteApi();
+const auth = useSiteAuth();
+const routeMode = computed<Mode>(() => {
+  const value = queryText(route.query, 'mode');
+  return value === 'register' || value === 'reset' ? value : 'login';
+});
+const mode = ref<Mode>(routeMode.value);
+const loginType = ref<LoginType>('password');
+const account = ref('');
+const password = ref('');
+const nickname = ref('');
+const inviteCode = ref(queryText(route.query, 'invite', 40));
+const channelCode = ref(queryText(route.query, 'channel', 40));
+const smsCode = ref('');
+const agree = ref(false);
+const showPassword = ref(false);
+const loading = ref(false);
+const sending = ref(false);
+const errorMessage = ref('');
+const message = ref('');
+const invalidField = ref('');
+const form = ref<HTMLFormElement | null>(null);
+const heading = ref<HTMLHeadingElement | null>(null);
+const codeInput = ref<HTMLInputElement | null>(null);
 const uncertain = reactive({ register: false, reset: false });
 const countdowns = reactive({ login: 0, reset: 0 });
 const countdown = computed(() => mode.value === 'reset' ? countdowns.reset : countdowns.login);
 const busy = computed(() => loading.value || sending.value);
 const validPhone = computed(() => /^1[0-9]{10}$/.test(account.value.trim()));
 const blocked = computed(() => mode.value !== 'login' && uncertain[mode.value]);
-let timer: number | undefined, disposed = false;
+const needsCode = computed(() => mode.value === 'reset' || (mode.value === 'login' && loginType.value === 'sms'));
+const needsPassword = computed(() => mode.value !== 'login' || loginType.value === 'password');
+let timer: number | undefined;
+let disposed = false;
+
+function clearError() {
+  invalidField.value = '';
+  errorMessage.value = '';
+}
+
+function fieldFeedback(field: string) {
+  return invalidField.value === field ? { 'aria-invalid': true, 'aria-describedby': 'account-error' } : {};
+}
+
+function changeMode(next: Mode) {
+  mode.value = next;
+  smsCode.value = '';
+  password.value = '';
+  showPassword.value = false;
+  clearError();
+  message.value = '';
+}
+
 function switchMode(next: Mode) {
-  if (busy.value) return;
-  mode.value = next; smsCode.value = ''; password.value = ''; showPassword.value = false;
-  errorMessage.value = ''; message.value = '';
+  if (busy.value || mode.value === next) return;
+  changeMode(next);
   void router.replace({ query: { ...route.query, mode: next === 'login' ? undefined : next } });
 }
-function validation(kind: Mode) {
-  if (!validPhone.value) return '请输入有效的 11 位手机号。';
-  if ((kind === 'reset' || kind === 'login' && loginType.value === 'sms') && !/^[0-9]{6}$/.test(smsCode.value.trim())) return '请输入 6 位数字验证码。';
-  if ((kind !== 'login' || loginType.value === 'password') && [...password.value].length < 8) return '密码至少需要 8 个字符。';
-  if (kind === 'register' && [...nickname.value.trim()].length > 24) return '昵称最多 24 个字符。';
-  if (kind !== 'reset' && !agree.value) return '请先阅读并同意用户协议和隐私政策。';
-  return '';
+
+function switchLoginType(next: LoginType) {
+  if (busy.value || loginType.value === next) return;
+  loginType.value = next;
+  showPassword.value = false;
+  clearError();
+  message.value = '';
 }
+
+function validation(kind: Mode) {
+  if (!validPhone.value) return { field: 'phone', message: '请输入有效的 11 位手机号。' };
+  if (needsCode.value && !/^[0-9]{6}$/.test(smsCode.value.trim())) return { field: 'code', message: '请输入 6 位数字验证码。' };
+  if (needsPassword.value && [...password.value].length < 8) return { field: 'password', message: '密码至少需要 8 个字符。' };
+  if (kind === 'register' && [...nickname.value.trim()].length > 24) return { field: 'nickname', message: '昵称最多 24 个字符。' };
+  if (kind !== 'reset' && !agree.value) return { field: 'agree', message: '请先阅读并同意用户协议和隐私政策。' };
+}
+
 async function submit(kind: Mode) {
-  if (busy.value || kind !== mode.value || kind !== 'login' && uncertain[kind]) return;
-  errorMessage.value = validation(kind); if (errorMessage.value) return;
-  loading.value = true; message.value = '';
+  if (busy.value || kind !== mode.value || blocked.value) return;
+  clearError();
+  message.value = '';
+  const issue = validation(kind);
+  if (issue) {
+    invalidField.value = issue.field;
+    errorMessage.value = issue.message;
+    await nextTick();
+    form.value?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus();
+    return;
+  }
+  loading.value = true;
   const phone = account.value.trim(), secret = password.value, code = smsCode.value.trim();
   try {
     if (kind === 'reset') {
       await api.post('/api/v1/auth/password/reset', { phone, code, newPassword: secret });
       if (disposed) return;
-      password.value = ''; smsCode.value = ''; mode.value = 'login'; loginType.value = 'password';
+      changeMode('login');
+      loginType.value = 'password';
       message.value = '密码已重置，旧设备已退出，请使用新密码登录。';
     } else {
-      if (kind === 'register') await auth.register({ phone, password: secret, nickname: nickname.value.trim(), inviteCode: inviteCode.value.trim() || undefined, channelCode: channelCode.value.trim() || undefined, agreeTerms: true, agreePrivacy: true });
-      else if (loginType.value === 'password') await auth.login(phone, secret);
-      else await auth.loginWithSMS(phone, code);
-      if (!disposed) { password.value = ''; await router.replace(loginRedirect(route.query.redirect)); }
+      if (kind === 'register') {
+        await auth.register({
+          phone, password: secret, nickname: nickname.value.trim(),
+          inviteCode: inviteCode.value.trim() || undefined,
+          channelCode: channelCode.value.trim() || undefined,
+          agreeTerms: true, agreePrivacy: true,
+        });
+      } else if (loginType.value === 'password') {
+        await auth.login(phone, secret);
+      } else {
+        await auth.loginWithSMS(phone, code);
+      }
+      if (!disposed) {
+        password.value = '';
+        await router.replace(loginRedirect(route.query.redirect));
+      }
     }
   } catch (failure) {
     if (disposed) return;
     const unknown = !(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500;
     if (kind !== 'login' && unknown) {
       uncertain[kind] = true;
-      errorMessage.value = kind === 'register' ? '账号创建结果暂未确认，请先返回登录尝试登录，避免重复注册。' : '密码更新结果暂未确认，请先返回登录尝试新密码，避免重复重置。';
-    } else errorMessage.value = formatApiError(failure);
-  } finally { loading.value = false; }
+      showPassword.value = false;
+      errorMessage.value = kind === 'register'
+        ? '账号创建结果暂未确认，请先尝试登录，避免重复注册。'
+        : '密码更新结果暂未确认，请先用新密码登录，避免重复重置。';
+    } else {
+      errorMessage.value = formatApiError(failure);
+    }
+  } finally {
+    loading.value = false;
+  }
 }
+
 function submitLogin() { return submit('login'); }
 function submitRegister() { return submit('register'); }
 function submitReset() { return submit('reset'); }
+
 async function sendCode() {
   const purpose = mode.value === 'reset' ? 'reset' : 'login';
   if (busy.value || blocked.value || countdowns[purpose] > 0) return;
   if (!validPhone.value) { errorMessage.value = '请先填写有效的 11 位手机号。'; return; }
-  sending.value = true; errorMessage.value = ''; message.value = '';
+  sending.value = true;
+  clearError();
+  message.value = '';
   const phone = account.value.trim();
   try {
     const result = await api.post<{ devCode?: string }>('/api/v1/auth/sms/send', { phone, purpose });
     if (disposed) return;
-    if (result.devCode && account.value.trim() === phone) { smsCode.value = result.devCode; message.value = '当前是开发环境，测试验证码已填入。'; }
-    else message.value = '验证码已发送，5 分钟内有效。';
+    if (result.devCode && account.value.trim() === phone) {
+      smsCode.value = result.devCode;
+      message.value = '当前是开发环境，测试验证码已填入。';
+    } else {
+      message.value = '验证码已发送，5 分钟内有效。';
+    }
     countdowns[purpose] = 60;
-    if (timer === undefined) timer = window.setInterval(() => { countdowns.login = Math.max(0, countdowns.login - 1); countdowns.reset = Math.max(0, countdowns.reset - 1); if (!countdowns.login && !countdowns.reset) { window.clearInterval(timer); timer = undefined; } }, 1000);
-  } catch (failure) { if (!disposed) errorMessage.value = formatApiError(failure); }
-  finally { sending.value = false; }
+    if (timer === undefined) {
+      timer = window.setInterval(() => {
+        countdowns.login = Math.max(0, countdowns.login - 1);
+        countdowns.reset = Math.max(0, countdowns.reset - 1);
+        if (!countdowns.login && !countdowns.reset) {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+      }, 1000);
+    }
+  } catch (failure) {
+    if (!disposed) errorMessage.value = formatApiError(failure);
+  } finally {
+    sending.value = false;
+  }
+  await nextTick();
+  if (message.value) codeInput.value?.focus();
 }
-watch(() => route.query.mode, value => { if (!busy.value) { const next: Mode = value === 'register' || value === 'reset' ? value : 'login'; if (mode.value !== next) { mode.value = next; password.value = ''; smsCode.value = ''; errorMessage.value = ''; } } });
-onMounted(async () => { const user = await auth.load(); if (!disposed && user && mode.value !== 'reset' && !busy.value) await router.replace(loginRedirect(route.query.redirect)); });
-onBeforeUnmount(() => { disposed = true; if (timer !== undefined) window.clearInterval(timer); });
+
+watch(routeMode, next => {
+  if (!busy.value && mode.value !== next) changeMode(next);
+});
+watch(mode, () => heading.value?.focus(), { flush: 'post' });
+onMounted(async () => {
+  const user = await auth.load();
+  if (!disposed && user && mode.value !== 'reset' && !busy.value) await router.replace(loginRedirect(route.query.redirect));
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  if (timer !== undefined) window.clearInterval(timer);
+});
 useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账号，继续阅读、收藏与创作。支持密码登录、验证码登录和密码恢复。' });
 </script>
-<template><div class="account-public"><section class="account-intro"><p class="public-eyebrow">YOUR STARPAGE ACCOUNT</p><h1>故事与灵感，<br /><em>从这里继续</em></h1><p>登录后保存阅读位置、收藏作品，也可以进入创作台，写下自己的星页。</p><NuxtLink to="/square">先去广场读一读 <SiteIcon name="arrow-right" :size="18" /></NuxtLink><div class="account-intro-note"><SiteIcon name="book" :size="32" /><strong>创作、阅读、学习</strong><p>你的故事，由你决定下一页。</p></div></section><section class="account-panel"><nav class="account-modes" aria-label="账号操作"><button :aria-pressed="mode === 'login'" :disabled="busy" @click="switchMode('login')">登录</button><button :aria-pressed="mode === 'register'" :disabled="busy" @click="switchMode('register')">创建账号</button></nav><h2>{{ mode === 'login' ? '欢迎回来' : mode === 'register' ? '创建星页账号' : '找回密码' }}</h2><p class="account-lead">{{ mode === 'reset' ? '验证注册手机号后设置新密码。重置成功将退出旧登录设备。' : mode === 'register' ? '填写基本信息，开始保存自己的阅读与创作。' : '使用手机号登录，继续上一次的阅读和创作。' }}</p><div v-if="mode === 'login'" class="account-login-tabs"><button :aria-pressed="loginType === 'password'" :disabled="busy" @click="loginType = 'password'; errorMessage = ''">密码登录</button><button :aria-pressed="loginType === 'sms'" :disabled="busy" @click="loginType = 'sms'; errorMessage = ''">验证码登录</button></div><div v-if="auth.loadError.value" class="site-error" role="alert">{{ auth.loadError.value }}<button :disabled="auth.loading.value" @click="auth.load()">重新读取登录状态</button></div><p v-if="blocked" class="site-error" role="alert">{{ mode === 'register' ? '上次注册结果尚未确认，请先尝试登录。' : '上次重置结果尚未确认，请先尝试用新密码登录。' }}</p><form :aria-busy="busy" @submit.prevent="submit(mode)"><fieldset :disabled="busy || blocked"><label v-if="mode === 'register'">你的称呼（选填）<input v-model="nickname" maxlength="24" autocomplete="nickname" placeholder="最多 24 个字符" /></label><label>手机号<input v-model="account" type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" placeholder="请输入 11 位手机号" /></label><label v-if="mode === 'reset' || mode === 'login' && loginType === 'sms'">短信验证码<div class="account-code-row"><input v-model="smsCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字" /><button type="button" :disabled="sending || countdown > 0 || !validPhone" @click="sendCode">{{ sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}</button></div></label><label v-if="mode !== 'login' || loginType === 'password'">{{ mode === 'reset' ? '新密码' : mode === 'register' ? '设置密码' : '密码' }}<div class="account-password-row"><input v-model="password" :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" placeholder="至少 8 个字符" /><button type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><SiteIcon name="eye" :size="20" /></button></div></label><template v-if="mode === 'register'"><label>邀请码（选填）<input v-model="inviteCode" maxlength="40" placeholder="朋友提供的邀请码" /></label><label>渠道码（选填）<input v-model="channelCode" maxlength="40" /></label></template><label v-if="mode !== 'reset'" class="account-agreement"><input v-model="agree" type="checkbox" /><span>我已阅读并同意<NuxtLink to="/terms" target="_blank">用户协议与创作规范</NuxtLink>及<NuxtLink to="/privacy" target="_blank">隐私政策</NuxtLink>。</span></label></fieldset><p v-if="errorMessage" class="site-error" role="alert">{{ errorMessage }}</p><p v-if="message" class="account-message" role="status">{{ message }}</p><button class="account-submit" :disabled="busy || blocked" type="submit">{{ loading ? '提交中…' : mode === 'login' ? '登录星页' : mode === 'register' ? '创建账号' : '确认重置密码' }}</button></form><button v-if="mode === 'login'" class="account-switch" :disabled="busy" @click="switchMode('reset')">忘记密码？</button><button v-else-if="mode === 'reset' || blocked" class="account-switch" :disabled="busy" @click="switchMode('login')">返回登录</button></section></div></template>
+
+<template>
+  <div class="account-public">
+    <div class="account-art" aria-hidden="true"></div>
+    <h1 class="account-caption">故事与灵感，<em>从这里继续</em></h1>
+
+    <section class="account-panel" aria-labelledby="account-heading">
+      <header>
+        <div class="account-heading-row">
+          <h2 id="account-heading" ref="heading" tabindex="-1">
+            {{ mode === 'login' ? '欢迎回来' : mode === 'register' ? '创建星页账号' : '找回密码' }}
+          </h2>
+          <nav class="account-modes" aria-label="账号操作">
+            <button v-if="mode === 'register'" type="button" :disabled="busy" @click="switchMode('login')">
+              <SiteIcon name="arrow-left" :size="17" />登录
+            </button>
+            <button v-else type="button" :disabled="busy" @click="switchMode('register')">
+              创建账号<SiteIcon name="arrow-right" :size="17" />
+            </button>
+          </nav>
+        </div>
+        <p v-if="mode === 'reset'" class="account-lead">验证注册手机号后设置新密码。重置成功后，旧设备将退出登录。</p>
+        <p v-else-if="mode === 'register'" class="account-lead">用手机号注册，保存你的收藏和创作。</p>
+        <p v-else class="account-lead">使用手机号登录，继续上一次的阅读和创作。</p>
+      </header>
+
+      <div v-if="mode === 'login'" class="account-login-tabs" role="group" aria-label="登录方式">
+        <button type="button" :aria-pressed="loginType === 'password'" :disabled="busy" @click="switchLoginType('password')">
+          密码登录
+        </button>
+        <button type="button" :aria-pressed="loginType === 'sms'" :disabled="busy" @click="switchLoginType('sms')">
+          验证码登录
+        </button>
+      </div>
+
+      <div v-if="auth.loadError.value" class="site-error" role="alert">
+        {{ auth.loadError.value }}
+        <button type="button" :disabled="auth.loading.value || busy" @click="auth.load()">重新读取登录状态</button>
+      </div>
+      <p v-if="blocked" class="site-error" role="alert">
+        {{ errorMessage || (mode === 'register' ? '上次注册结果尚未确认，请先尝试登录。' : '上次重置结果尚未确认，请先尝试用新密码登录。') }}
+      </p>
+
+      <form ref="form" :aria-busy="busy" @submit.prevent="submit(mode)" @input="clearError">
+        <fieldset :disabled="busy || blocked">
+          <div class="account-field">
+            <label for="account-phone">手机号</label>
+            <input
+              id="account-phone" v-model="account" v-bind="fieldFeedback('phone')"
+              type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" aria-required="true"
+              placeholder="请输入 11 位手机号" @input="message = ''; smsCode = ''"
+            />
+          </div>
+
+          <div v-if="needsCode" class="account-field">
+            <div class="account-label-row">
+              <label for="account-code">短信验证码</label>
+              <button v-if="mode === 'login'" type="button" class="account-switch" @click="switchMode('reset')">忘记密码？</button>
+            </div>
+            <div class="account-code-row">
+              <input
+                id="account-code" ref="codeInput" v-model="smsCode" v-bind="fieldFeedback('code')"
+                inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-required="true" placeholder="6 位数字"
+              />
+              <button type="button" :disabled="sending || countdown > 0 || !validPhone" @click="sendCode">
+                {{ sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="needsPassword" class="account-field">
+            <div class="account-label-row">
+              <label for="account-password">{{ mode === 'reset' ? '新密码' : mode === 'register' ? '设置密码' : '密码' }}</label>
+              <button v-if="mode === 'login'" type="button" class="account-switch" @click="switchMode('reset')">忘记密码？</button>
+            </div>
+            <div class="account-password-row">
+              <input
+                id="account-password" v-model="password" v-bind="fieldFeedback('password')"
+                :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+                aria-required="true" placeholder="至少 8 个字符"
+              />
+              <button
+                type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                :aria-pressed="showPassword" aria-controls="account-password" @click="showPassword = !showPassword"
+              >
+                <SiteIcon name="eye" :size="20" />
+              </button>
+            </div>
+          </div>
+
+          <template v-if="mode === 'register'">
+            <div class="account-field">
+              <label for="account-nickname">你的称呼<span>（选填）</span></label>
+              <input
+                id="account-nickname" v-model="nickname" v-bind="fieldFeedback('nickname')"
+                maxlength="24" autocomplete="nickname" placeholder="最多 24 个字符"
+              />
+            </div>
+            <div class="account-codes">
+              <div class="account-field">
+                <label for="account-invite">邀请码<span>（选填）</span></label>
+                <input id="account-invite" v-model="inviteCode" maxlength="40" placeholder="朋友提供的邀请码" />
+              </div>
+              <div class="account-field">
+                <label for="account-channel">渠道码<span>（选填）</span></label>
+                <input id="account-channel" v-model="channelCode" maxlength="40" placeholder="输入渠道码" />
+              </div>
+            </div>
+          </template>
+
+          <label v-if="mode !== 'reset'" class="account-agreement">
+            <input v-model="agree" v-bind="fieldFeedback('agree')" type="checkbox" aria-required="true" />
+            <span>我已阅读并同意<NuxtLink to="/terms" target="_blank">用户协议与创作规范</NuxtLink>及<NuxtLink to="/privacy" target="_blank">隐私政策</NuxtLink>。</span>
+          </label>
+        </fieldset>
+
+        <p v-if="errorMessage && !blocked" id="account-error" class="site-error" role="alert">{{ errorMessage }}</p>
+        <p v-if="message" class="account-message" role="status">
+          <SiteIcon name="check" :size="18" />{{ message }}
+        </p>
+        <button class="account-submit" :disabled="busy || blocked" type="submit">
+          {{ loading ? '提交中…' : mode === 'login' ? '登录星页' : mode === 'register' ? '创建账号' : '确认重置密码' }}
+          <SiteIcon v-if="!loading" name="arrow-right" :size="20" />
+        </button>
+      </form>
+
+      <button v-if="mode === 'reset' || blocked" type="button" class="account-switch" :disabled="busy" @click="switchMode('login')">
+        <SiteIcon name="arrow-left" :size="17" />返回登录
+      </button>
+    </section>
+
+    <NuxtLink class="account-browse" to="/square">
+      <SiteIcon name="book" :size="18" />先去广场读一读<SiteIcon name="arrow-right" :size="17" />
+    </NuxtLink>
+  </div>
+</template>
+
+<style scoped>
+.account-modes, .account-login-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.account-public button {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--public-line-strong);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+.account-public button[aria-pressed="true"] { color: var(--public-violet); background: var(--public-violet-soft); border-color: #cbb9ed; }
+.account-public fieldset { padding: 0; border: 0; }
+.account-public label { display: grid; gap: 9px; font-size: 14px; }
+.account-public input:not([type=checkbox]) {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  border: 1px solid var(--public-line-strong);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fff;
+  font-size: 16px;
+}
+.account-code-row, .account-password-row { display: flex; gap: 8px; }
+.account-code-row input, .account-password-row input { flex: 1; }
+.account-code-row button { flex-shrink: 0; }
+.account-password-row button { padding: 8px; }
+.account-panel .account-agreement { display: flex; align-items: flex-start; font-size: 13px; line-height: 1.9; color: var(--public-muted); }
+.account-agreement input { width: 18px; height: 18px; margin: 4px 0 0; flex-shrink: 0; accent-color: var(--public-violet); }
+.account-agreement a { color: var(--public-violet); text-decoration: underline; }
+.account-panel .account-submit { width: 100%; border-color: var(--public-violet); margin-top: 24px; }
+.account-switch { margin-top: 20px; }
+.account-public button:disabled { opacity: .5; cursor: not-allowed; }
+
+@media (max-width: 760px) {
+  .account-public { margin-top: 24px; }
+}
+
+@media (max-width: 440px) {
+  .account-code-row { flex-wrap: wrap; }
+  .account-code-row input { flex-basis: 100%; }
+}
+
+.account-public {
+  --caption-inset: clamp(20px, 3vw, 36px);
+  display: grid;
+  grid-template-columns: 42% minmax(0, 1fr);
+  grid-template-rows: 1fr auto auto;
+  grid-template-areas: "art panel" "caption panel" "browse panel";
+  gap: 0;
+  width: min(956px, calc(100% - 2 * var(--public-gutter)));
+  margin: clamp(32px, 5vw, 64px) auto;
+  overflow: clip;
+  border: 1px solid var(--public-line);
+  border-radius: 20px;
+  background: var(--public-ink);
+  box-shadow: var(--sp-shadow);
+  overflow-wrap: anywhere;
+}
+
+.account-art {
+  grid-area: art;
+  background: var(--public-ink-soft) url("@starpage/ui/art/moonlight.webp") 61% 30% / cover no-repeat;
+}
+
+.account-caption {
+  grid-area: caption;
+  align-self: end;
+  margin: 20px var(--caption-inset) 0;
+  color: var(--public-cream);
+  font-size: clamp(20px, 2vw, 25px);
+  line-height: 1.45;
+}
+
+.account-caption em {
+  display: inline-block;
+  color: var(--sp-sun);
+  font-style: normal;
+}
+
+.account-browse {
+  grid-area: browse;
+  place-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 0 var(--caption-inset) 12px;
+  color: var(--public-cream);
+  font-size: 14px;
+}
+
+.account-browse:hover { color: var(--sp-sun); }
+.account-browse:focus-visible { outline-color: var(--sp-sun); }
+
+.account-panel {
+  grid-area: panel;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 22px;
+  min-width: 0;
+  min-height: clamp(560px, 65vw, 656px);
+  padding: 40px clamp(28px, 5vw, 68px);
+  border: 0;
+  border-radius: 0;
+  background: var(--public-surface);
+}
+
+.account-heading-row,
+.account-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+}
+
+.account-panel h2 {
+  margin: 0;
+  font-size: clamp(24px, 2.4vw, 32px);
+  line-height: 1.4;
+}
+
+.account-lead {
+  margin: 6px 0 0;
+  color: var(--public-muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.account-modes button,
+.account-public .account-switch,
+.account-panel .account-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--sp-field-radius);
+  color: var(--public-violet);
+  background: transparent;
+  font-weight: 600;
+}
+
+.account-modes button:hover,
+.account-switch:hover,
+.account-agreement a:hover {
+  color: var(--sp-accent-active);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.account-label-row .account-switch {
+  min-height: 40px;
+  margin: -10px 0 -7px;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.account-panel > .account-switch { align-self: center; margin-top: -12px; }
+.account-login-tabs,
+.account-codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.account-login-tabs {
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--sp-canvas);
+}
+
+.account-login-tabs button {
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--public-muted);
+  background: transparent;
+  font-size: 15px;
+}
+
+.account-login-tabs button:hover { color: var(--public-violet); }
+.account-login-tabs button[aria-pressed="true"] {
+  border-color: var(--sp-line);
+  background: var(--public-surface);
+  color: var(--public-violet);
+  box-shadow: 0 2px 4px rgb(23 38 69 / 6%);
+  font-weight: 600;
+}
+
+.account-panel form,
+.account-public fieldset,
+.account-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+}
+
+.account-field { gap: 7px; }
+.account-field label { display: block; font-weight: 600; }
+.account-field label span { color: var(--public-muted); font-size: 13px; font-weight: 400; }
+
+.account-field input:not([type="checkbox"]) {
+  border-radius: var(--sp-field-radius);
+  color: var(--public-ink);
+  line-height: 1.5;
+}
+
+.account-field input::placeholder { color: var(--public-muted); font-size: 14px; }
+.account-field input:focus-visible {
+  outline: 2px solid var(--public-violet);
+  outline-offset: 2px;
+}
+
+.account-public input[aria-invalid="true"] {
+  border-color: var(--public-coral);
+  outline-color: var(--public-coral);
+  box-shadow: 0 0 0 3px var(--public-coral-soft);
+}
+
+.account-password-row { position: relative; }
+.account-field .account-password-row input { padding-right: 50px; }
+.account-password-row button {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--public-muted);
+  background: transparent;
+}
+
+.account-password-row button:hover,
+.account-password-row button[aria-pressed="true"] {
+  color: var(--public-violet);
+  background: var(--public-violet-soft);
+}
+
+.account-code-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+
+.account-code-row button {
+  min-width: 110px;
+  padding: 8px 12px;
+  border-color: transparent;
+  border-radius: var(--sp-field-radius);
+  color: var(--sp-accent-active);
+  background: var(--public-violet-soft);
+}
+
+.account-code-row button:not(:disabled):hover { border-color: var(--public-violet); }
+.account-code-row button:disabled { color: var(--public-muted); background: var(--sp-canvas); opacity: 1; }
+.account-panel .account-agreement { gap: 8px; cursor: pointer; }
+.account-agreement a { text-underline-offset: 3px; }
+.account-panel .account-submit {
+  gap: 10px;
+  min-height: 50px;
+  background: var(--public-violet);
+  color: var(--public-surface);
+  font-size: 16px;
+}
+
+.account-panel .account-submit:not(:disabled):hover { background: var(--sp-accent-active); }
+.account-panel .site-error,
+.account-message {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--sp-field-radius);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.account-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--public-forest-soft);
+  color: var(--public-forest);
+}
+
+.account-message svg { flex: none; margin-top: 2px; }
+
+@media (max-width: 940px) {
+  .account-public { width: calc(100% - 48px); grid-template-columns: 39% minmax(0, 1fr); }
+  .account-panel { padding: 32px 28px; }
+}
+
+@media (max-width: 760px) {
+  .account-public {
+    --caption-inset: clamp(14px, 4vw, 20px);
+    grid-template-columns: clamp(94px, 29vw, 128px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(72px, auto) minmax(72px, auto);
+    grid-template-areas: "panel panel" "art caption" "art browse";
+    width: min(504px, calc(100% - 32px));
+    margin: 20px auto 36px;
+    border-radius: var(--sp-panel-radius);
+  }
+
+  .account-art { background-image: url("@starpage/ui/art/moonlight.small.webp"); }
+  .account-panel { min-height: 0; padding: 24px clamp(16px, 5vw, 28px); gap: 18px; }
+  .account-caption { font-size: 18px; margin-top: 12px; }
+  .account-browse { gap: 6px; font-size: 13px; }
+  .account-codes { gap: 10px; }
+}
+
+@media (max-width: 370px) {
+  .account-codes { grid-template-columns: minmax(0, 1fr); }
+  .account-panel h2 { font-size: 22px; }
+  .account-code-row button { min-width: 96px; padding-inline: 6px; }
+}
+</style>

@@ -20,18 +20,20 @@ import (
 )
 
 type seededStory struct {
-	Title       string
-	OwnerID     string
-	Summary     string
-	Style       string
-	Tags        []string
-	AgeRange    string
-	SeriesID    string
-	Narrations  []string
-	Likes       int64
-	Favorites   int64
-	Views       int64
-	PublishedAt time.Time
+	Title        string
+	Illustration string
+	Characters   []content.Character
+	OwnerID      string
+	Summary      string
+	Style        string
+	Tags         []string
+	AgeRange     string
+	SeriesID     string
+	Narrations   []string
+	Likes        int64
+	Favorites    int64
+	Views        int64
+	PublishedAt  time.Time
 }
 
 func (s *Service) seed() {
@@ -160,12 +162,18 @@ func (s *Service) seed() {
 		CreatedAt:   now.AddDate(0, -7, 0),
 		UpdatedAt:   now.AddDate(0, -1, 0),
 	}
-	series.CoverURL = s.createArtwork("星星邮局 云朵与月光", "柔光手绘", "16:9")
+	series.CoverURL = s.seedIllustration("series", demoID)
 	s.series[series.ID] = series
 
 	stories := []seededStory{
 		{
-			Title:       "月亮邮递员",
+			Title:        "月亮邮递员",
+			Illustration: "postman",
+			Characters: []content.Character{
+				{Name: "小满", Category: "主角", Role: "帮人传递思念的小邮递员", Age: "7岁", Appearance: "齐耳短发、红色发夹、明黄色外套、红雨靴和斜挎邮包"},
+				{Name: "纸鹤阿白", Category: "伙伴", Role: "陪小满寻找没有写明的地址", Age: "未知", Appearance: "白纸折成的纸鹤，翼尖映着暖金色的星光"},
+				{Name: "守灯人", Category: "配角", Role: "照看入夜后开门的云朵邮局", Age: "年长", Appearance: "深蓝斗篷，手提金色的旧灯，笑容安静"},
+			},
 			OwnerID:     demoID,
 			Summary:     "一封没有地址的信，带着小满穿过云朵邮局，寻找那个最需要被听见的人。",
 			Style:       "柔光手绘",
@@ -188,7 +196,12 @@ func (s *Service) seed() {
 			},
 		},
 		{
-			Title:       "会飞的种子",
+			Title:        "会飞的种子",
+			Illustration: "sprout",
+			Characters: []content.Character{
+				{Name: "阿澈", Category: "主角", Role: "给种子寻找新家的孩子", Age: "7岁", Appearance: "蓬松的黑色短发、橘色条纹上衣、蓝绿色背带裤、黄色小挎包"},
+				{Name: "种子", Category: "伙伴", Role: "随风来到城市的蒲公英种子", Age: "未知", Appearance: "细白的绒伞下吊着一颗小小的金色种子"},
+			},
 			OwnerID:     demoID,
 			Summary:     "当风把最后一颗种子吹向城市，阿澈决定为它寻找一块能生长的地方。",
 			Style:       "东方手绘",
@@ -209,7 +222,12 @@ func (s *Service) seed() {
 			},
 		},
 		{
-			Title:       "云朵修理铺",
+			Title:        "云朵修理铺",
+			Illustration: "clouds",
+			Characters: []content.Character{
+				{Name: "小修", Category: "主角", Role: "学习缝补云朵的学徒", Age: "7岁", Appearance: "高高的发髻、圆框眼镜、黄色上衣和青色背带裙，怀抱红线轴"},
+				{Name: "小乌云", Category: "伙伴", Role: "学习第一次下雨的云", Age: "未知", Appearance: "蓬松的炭灰色小云，害羞的表情，身下挂着一滴雨水"},
+			},
 			OwnerID:     secondID,
 			Summary:     "坏掉的云会被送到哪里？在天空尽头，有一家只在雨天营业的修理铺。",
 			Style:       "水彩幻想",
@@ -230,7 +248,13 @@ func (s *Service) seed() {
 			},
 		},
 		{
-			Title:       "风从哪里来",
+			Title:        "风从哪里来",
+			Illustration: "wind",
+			Characters: []content.Character{
+				{Name: "小叶", Category: "主角", Role: "跟着风的方向出发的孩子", Age: "6岁", Appearance: "短发扎成两个小辫，红格子连衣裙和靛蓝色小背包"},
+				{Name: "风铃", Category: "伙伴", Role: "每天清晨叫醒小叶", Age: "未知", Appearance: "浅蓝色的圆玻璃风铃，下垂一条饰有金色太阳的蓝飘带"},
+				{Name: "外婆", Category: "配角", Role: "在小院里等小叶回家", Age: "年长", Appearance: "银灰色头发，抱着一床蓝色床单，笑容亲切"},
+			},
 			OwnerID:     demoID,
 			Summary:     "风铃响起的每个清晨，小叶都会沿着风的脚印，寻找它出发的地方。",
 			Style:       "剪影拼贴",
@@ -251,7 +275,12 @@ func (s *Service) seed() {
 			},
 		},
 		{
-			Title:       "操场上的最后一颗星星",
+			Title:        "操场上的最后一颗星星",
+			Illustration: "return-star",
+			Characters: []content.Character{
+				{Name: "陈星野", Category: "主角", Role: "和科学小组一起送星星回家", Age: "8岁", Appearance: "短黑发、姜黄色连帽外套、深蓝色短裤和红色双肩书包"},
+				{Name: "小星星", Category: "伙伴", Role: "迷路后落在操场的星星", Age: "未知", Appearance: "一颗发出柠檬黄色微光的五角星，只有小猫那么大"},
+			},
 			OwnerID:     studentID,
 			Summary:     "流星落进学校操场的那晚，陈星野和同学们决定把它送回天空。",
 			Style:       "暖色手绘",
@@ -272,13 +301,15 @@ func (s *Service) seed() {
 		},
 	}
 	for _, story := range stories {
-		s.seedStory(story, now)
+		s.seedStory(story)
+		if story.SeriesID == series.ID {
+			series.WorkCount++
+		}
 	}
-	series.WorkCount = 2
 
-	s.seedDraft(demoID, "星星收集计划", "收集每一条放学路上的光，做成一盏能照亮夜晚的灯。", "纸上拼贴", 3, now.AddDate(0, 0, -1))
-	s.seedDraft(demoID, "小狐狸的雨天商店", "雨天才会出现的商店，售卖晴朗、勇气和一点点好运气。", "暖色手绘", 2, now.AddDate(0, 0, -5))
-	s.seedDraft(secondID, "玻璃海来信", "住在海边灯塔里的少年，收到了来自十年后的信。", "清透水彩", 2, now.AddDate(0, 0, -2))
+	s.seedDraft(demoID, "star-lights", "星星收集计划", "收集每一条放学路上的光，做成一盏能照亮夜晚的灯。", "纸上拼贴", 3, now.AddDate(0, 0, -1))
+	s.seedDraft(demoID, "fox-shop", "小狐狸的雨天商店", "雨天才会出现的商店，售卖晴朗、勇气和一点点好运气。", "暖色手绘", 2, now.AddDate(0, 0, -5))
+	s.seedDraft(secondID, "glass-sea", "玻璃海来信", "住在海边灯塔里的少年，收到了来自十年后的信。", "清透水彩", 2, now.AddDate(0, 0, -2))
 	s.seedVideo(demoID, now)
 	if _, err := s.createCardSetMemory(demoID, cards.CreateSetInput{
 		ThemeID:     "cth-shanhai",
@@ -286,8 +317,8 @@ func (s *Service) seed() {
 		Description: "十二张以山海异兽与守夜人为核心的原创探索卡组。",
 		CardCount:   12,
 		Mode:        "preset",
-	}); err != nil {
-		// The demo card set is optional; the main seed data must still be available.
+	}, s.seedIllustration("starfire", demoID)); err != nil {
+		s.logger.Warn("示例卡组创建失败", "error", err)
 	}
 
 	s.seedPendingReview(secondID, now)
@@ -323,7 +354,7 @@ func (s *Service) seedVideo(ownerID string, now time.Time) {
 	workID := idgen.New("wrk")
 	title := "屋顶上的星星种子"
 	theme := "一颗会发光的种子乘着风穿过城市，最后落在屋顶花园"
-	cover := s.createArtwork(title+" 电影感封面", "柔光手绘", "16:9")
+	cover := s.seedIllustration("rooftop-1", ownerID)
 	work := &content.Work{
 		ID:        workID,
 		OwnerID:   ownerID,
@@ -353,6 +384,10 @@ func (s *Service) seedVideo(ownerID string, now time.Time) {
 	shots := make([]video.Shot, 0, len(narrations))
 	for index, narration := range narrations {
 		visual := fmt.Sprintf("%s，%s，第 %d 个镜头，城市屋顶花园，电影感光线，柔光手绘，16:9", theme, narration, index+1)
+		imageURL := cover
+		if index > 0 {
+			imageURL = s.seedIllustration(fmt.Sprintf("rooftop-%d", index+1), ownerID)
+		}
 		shots = append(shots, video.Shot{
 			ID:                 idgen.New("vsh"),
 			Index:              index + 1,
@@ -360,7 +395,7 @@ func (s *Service) seedVideo(ownerID string, now time.Time) {
 			Narration:          narration,
 			Visual:             visual,
 			Prompt:             visual,
-			ImageURL:           s.createArtwork(visual, work.Style, work.Ratio),
+			ImageURL:           imageURL,
 			Duration:           4,
 			Transition:         video.TransitionFade,
 			TransitionDuration: video.DefaultTransitionDuration,
@@ -561,10 +596,10 @@ func (s *Service) seedCardThemes() {
 		theme.Enabled = true
 		theme.CreatedAt = now.AddDate(0, -4, 0)
 		theme.UpdatedAt = theme.CreatedAt
-		if existing := s.cardThemes[theme.ID]; existing != nil {
-			theme = *existing
+		if s.cardThemes[theme.ID] != nil {
+			continue
 		}
-		theme.CoverURL = s.createArtwork(theme.Name+" "+theme.Description, "卡牌主视觉", "16:9")
+		theme.CoverURL = s.seedIllustration(theme.ID)
 		s.cardThemes[theme.ID] = &theme
 		s.recordCardThemeVersionLocked(&theme)
 	}
@@ -646,7 +681,7 @@ func (s *Service) seedFeatureFlags(now time.Time) {
 		{Key: "story.deep_think", Name: "故事深度思考", Description: "故事生成时启用更长推理链。", Enabled: true, Scope: "members", Rollout: 100, UpdatedAt: now.AddDate(0, -1, 0), UpdatedBy: "林深"},
 		{Key: "tools.image_beta", Name: "图像工具 BETA", Description: "开放多模型与历史结果面板。", Enabled: true, Scope: "members", Rollout: 60, UpdatedAt: now.AddDate(0, -1, 0), UpdatedBy: "林深"},
 		{Key: "kids.mode", Name: "儿童创意乐园", Description: "启用严格审核与家长授权策略。", Enabled: true, Scope: "global", Rollout: 100, UpdatedAt: now.AddDate(0, -2, 0), UpdatedBy: "林深"},
-		{Key: "export.video", Name: "视频导出", Description: "开放 MP4 动画合成队列。", Enabled: false, Scope: "global", Rollout: 0, UpdatedAt: now.AddDate(0, -3, 0), UpdatedBy: "林深"},
+		{Key: "export.video", Name: "视频导出", Description: "开放 MP4 动画合成队列。", Enabled: s.cfg.FFmpegPath != "", Scope: "global", Rollout: 100, UpdatedAt: now.AddDate(0, -3, 0), UpdatedBy: "林深"},
 		{Key: "billing.wechat_pay", Name: "微信支付", Description: "生产支付渠道，需要商户证书。", Enabled: false, Scope: "global", Rollout: 0, UpdatedAt: now.AddDate(0, -4, 0), UpdatedBy: "林深"},
 	}
 	for _, flag := range flags {
@@ -675,13 +710,13 @@ func (s *Service) seedAccounts(demoID, secondID, teacherID, studentID, kidID str
 	s.users[demoID].Role = identity.RoleMember
 }
 
-func (s *Service) seedStory(story seededStory, now time.Time) {
+func (s *Service) seedStory(story seededStory) {
 	owner := s.users[story.OwnerID]
 	if owner == nil {
 		return
 	}
 	workID := idgen.New("wrk")
-	cover := s.createArtwork(story.Title+" "+story.Summary, story.Style, "4:3")
+	cover := s.seedIllustration(story.Illustration+"-cover", owner.ID)
 	work := &content.Work{
 		ID:            workID,
 		OwnerID:       owner.ID,
@@ -720,19 +755,24 @@ func (s *Service) seedStory(story seededStory, now time.Time) {
 		StoryVersion: 2,
 		UpdatedAt:    work.UpdatedAt,
 	}
-	generated := generateStory(story.Summary, book, story.Style)
-	book.Characters = generated.Characters
-	book.Shots = generated.Shots
-	for i := range book.Characters {
-		book.Characters[i].ImageURL = s.createArtwork(book.Characters[i].Name+" "+book.Characters[i].Appearance, book.Characters[i].Style, "1:1")
-		s.characters[book.Characters[i].ID] = &content.LibraryCharacter{
-			ID:         book.Characters[i].ID,
+	book.Shots = generateStoryboard(book.Story, story.Title, story.AgeRange)
+	for i, character := range story.Characters {
+		character.ID = idgen.New("chr")
+		character.Style = story.Style
+		character.Gender = "不限定"
+		character.Prompt = character.Appearance + "，" + character.Style
+		character.Status = "ready"
+		character.CreatedAt = work.CreatedAt
+		character.ImageURL = s.seedIllustration(fmt.Sprintf("%s-cast-%d", story.Illustration, i+1), owner.ID)
+		book.Characters = append(book.Characters, character)
+		s.characters[character.ID] = &content.LibraryCharacter{
+			ID:         character.ID,
 			OwnerID:    owner.ID,
-			Name:       book.Characters[i].Name,
-			Category:   book.Characters[i].Category,
-			Appearance: book.Characters[i].Appearance,
-			Style:      book.Characters[i].Style,
-			ImageURL:   book.Characters[i].ImageURL,
+			Name:       character.Name,
+			Category:   character.Category,
+			Appearance: character.Appearance,
+			Style:      character.Style,
+			ImageURL:   character.ImageURL,
 			UseCount:   1,
 			CreatedAt:  work.CreatedAt,
 		}
@@ -758,7 +798,7 @@ func (s *Service) seedStory(story seededStory, now time.Time) {
 		if index == 0 {
 			kind = "cover"
 		}
-		pageArt := s.createArtwork(story.Title+" "+narration, story.Style, "4:3")
+		pageArt := s.seedIllustration(fmt.Sprintf("%s-%d", story.Illustration, index+1), owner.ID)
 		page := editor.Page{
 			ID:              idgen.New("pg"),
 			Index:           index,
@@ -767,16 +807,21 @@ func (s *Service) seedStory(story seededStory, now time.Time) {
 			Background:      pageArt,
 			BackgroundColor: "#FFF6E8",
 			Narration:       narration,
-			AudioStatus:     "ready",
 			AudioVoiceID:    "star-gentle",
 			Objects:         []editor.CanvasObject{},
 		}
 		if index == 0 {
 			page.Objects = append(page.Objects, editor.CanvasObject{
-				ID: idgen.New("obj"), Type: "text", X: 90, Y: 560, Width: 900, Height: 130,
+				ID: idgen.New("obj"), Type: "text", X: 80, Y: 568, Width: 1040, Height: 136,
 				Rotation: 0, ZIndex: 4, Visible: true, Locked: false, Name: "书名",
-				Props: map[string]any{"text": story.Title, "fontSize": 76, "color": "#2B1E3E", "align": "center", "fontFamily": "Songti SC"},
+				Props: map[string]any{
+					"text": story.Title, "fontSize": 82, "fontWeight": 700, "letterSpacing": 3,
+					"color": "#172B4B", "align": "center", "fontFamily": "Microsoft YaHei",
+				},
 			})
+		}
+		if index < len(book.Shots) {
+			book.Shots[index].PageID = page.ID
 		}
 		pages = append(pages, page)
 	}
@@ -810,8 +855,9 @@ func (s *Service) seedStory(story seededStory, now time.Time) {
 		PublishedAt:   timePtr(story.PublishedAt),
 	}
 	s.publications[publication.ID] = publication
-	s.reviews[idgen.New("revw")] = &admin.ReviewItem{
-		ID:            idgen.New("revw"),
+	reviewID := idgen.New("revw")
+	s.reviews[reviewID] = &admin.ReviewItem{
+		ID:            reviewID,
 		PublicationID: publication.ID,
 		WorkID:        workID,
 		Title:         story.Title,
@@ -823,16 +869,15 @@ func (s *Service) seedStory(story seededStory, now time.Time) {
 		ReviewedAt:    timePtr(story.PublishedAt.Add(-2 * time.Hour)),
 		ReviewerName:  "顾审核",
 	}
-	_ = now
 }
 
-func (s *Service) seedDraft(ownerID, title, synopsis, style string, step int, updatedAt time.Time) {
+func (s *Service) seedDraft(ownerID, illustration, title, synopsis, style string, step int, updatedAt time.Time) {
 	owner := s.users[ownerID]
 	if owner == nil {
 		return
 	}
 	workID := idgen.New("wrk")
-	cover := s.createArtwork(title+" "+synopsis, style, "4:3")
+	cover := s.seedIllustration(illustration+"-1", ownerID)
 	work := &content.Work{
 		ID:        workID,
 		OwnerID:   ownerID,
@@ -876,7 +921,7 @@ func (s *Service) seedDraft(ownerID, title, synopsis, style string, step int, up
 		Index:           1,
 		Kind:            "page",
 		Ratio:           "4:3",
-		Background:      s.createArtwork(title+" 内页", style, "4:3"),
+		Background:      s.seedIllustration(illustration+"-2", ownerID),
 		BackgroundColor: "#FFF8EE",
 		Narration:       synopsis,
 		Objects:         []editor.CanvasObject{},
@@ -891,7 +936,7 @@ func (s *Service) seedPendingReview(ownerID string, now time.Time) {
 		return
 	}
 	workID := idgen.New("wrk")
-	cover := s.createArtwork("蓝色的约定 海边灯塔", "清透水彩", "4:3")
+	cover := s.seedIllustration("promise-1", ownerID)
 	work := &content.Work{
 		ID:        workID,
 		OwnerID:   ownerID,
@@ -923,11 +968,15 @@ func (s *Service) seedPendingReview(ownerID string, now time.Time) {
 		Meta:      editor.Meta{Title: work.Title, Author: owner.Nickname, Style: work.Style, Ratio: "4:3", Language: "zh-CN"},
 		UpdatedAt: now.Add(-40 * time.Minute),
 	}
-	for i := 0; i < 5; i++ {
+	for i, narration := range splitStoryParagraphs(book.Story) {
+		kind, background := "cover", cover
+		if i > 0 {
+			kind = "page"
+			background = s.seedIllustration(fmt.Sprintf("promise-%d", i+1), ownerID)
+		}
 		document.Pages = append(document.Pages, editor.Page{
-			ID: idgen.New("pg"), Index: i, Kind: map[bool]string{true: "cover", false: "page"}[i == 0],
-			Ratio: "4:3", Background: s.createArtwork("蓝色约定 灯塔 第"+fmt.Sprint(i+1)+"页", work.Style, "4:3"),
-			BackgroundColor: "#ECF5F7", Narration: fmt.Sprintf("第 %d 页的旁白正在等待最终润色。", i+1),
+			ID: idgen.New("pg"), Index: i, Kind: kind, Ratio: work.Ratio,
+			Background: background, BackgroundColor: "#ECF5F7", Narration: narration,
 			Objects: []editor.CanvasObject{},
 		})
 	}
@@ -982,7 +1031,7 @@ func (s *Service) seedCMS(now time.Time) {
 		{
 			ID: idgen.New("art"), Type: cms.ArticleBlog, Title: "一本星页从灵感到成书，要经过哪些步骤？",
 			Slug: "from-idea-to-picture-book", Summary: "我们拆解了星页创作流程里最重要的四个决定：故事、角色、分镜和场景。",
-			CoverURL: s.createArtwork("星页创作四步流程", "编辑插画", "16:9"),
+			CoverURL: s.seedIllustration("steps"),
 			Tags:     []string{"创作方法", "星页", "教程"}, Status: "published",
 			SEOKeywords: "AI故事,星页创作,星页",
 			PublishedAt: now.AddDate(0, 0, -5), UpdatedAt: now.AddDate(0, 0, -5),
@@ -991,7 +1040,7 @@ func (s *Service) seedCMS(now time.Time) {
 		{
 			ID: idgen.New("art"), Type: cms.ArticleBlog, Title: "如何写好一段适合儿童阅读的旁白",
 			Slug: "narration-for-children", Summary: "短句、具体动作和可听见的声音，是让旁白自然流动的三个关键。",
-			CoverURL: s.createArtwork("儿童星页旁白写作 月光", "暖色编辑插画", "16:9"),
+			CoverURL: s.seedIllustration("narrator"),
 			Tags:     []string{"写作", "旁白", "儿童"}, Status: "published",
 			PublishedAt: now.AddDate(0, 0, -14), UpdatedAt: now.AddDate(0, 0, -14),
 			Content: `<p>好的旁白不是把画面“讲一遍”，而是帮助读者听见画面里正在发生的声音。</p><p>试着把抽象的情绪换成具体动作：不说“她很难过”，而说“她把那封信折得很小，放进最里面的口袋”。</p><p>短句会让朗读更有呼吸，也能给插画留下空间。</p>`,
@@ -999,7 +1048,7 @@ func (s *Service) seedCMS(now time.Time) {
 		{
 			ID: idgen.New("art"), Type: cms.ArticleChangelog, Title: "星页 1.0：四步创作、编辑器与作品广场",
 			Slug: "starpage-1-0", Summary: "首个完整创作闭环上线：从故事生成到发布阅读，全部串通。",
-			CoverURL: s.createArtwork("星页 1.0 产品更新 星光", "产品视觉", "16:9"),
+			CoverURL: s.seedIllustration("news"),
 			Tags:     []string{"更新日志", "产品"}, Status: "published",
 			PublishedAt: now.AddDate(0, 0, -2), UpdatedAt: now.AddDate(0, 0, -2),
 			Content: `<h2>新增</h2><ul><li>星页四步创作向导与 AI 故事生成</li><li>可撤销、可保存版本的画布编辑器</li><li>作品审核、发布与公开阅读快照</li><li>平台管理后台的独立登录与审核队列</li></ul><h2>优化</h2><p>统一了创作积分预扣与失败退回规则，生成任务支持 SSE 与轮询恢复。</p>`,
@@ -1007,7 +1056,7 @@ func (s *Service) seedCMS(now time.Time) {
 		{
 			ID: idgen.New("art"), Type: cms.ArticleTutorial, Title: "第一次使用星页：从空白页到一本完整的书",
 			Slug: "first-picture-book", Summary: "面向新用户的 8 分钟上手教程，包含故事、角色、分镜和导出的注意事项。",
-			CoverURL: s.createArtwork("星页新手教程 打开一本书", "教程插画", "16:9"),
+			CoverURL: s.seedIllustration("first-page"),
 			Tags:     []string{"教程", "入门"}, Status: "published",
 			PublishedAt: now.AddDate(0, -1, 0), UpdatedAt: now.AddDate(0, -1, 0),
 			Content: `<p>打开创作台，选择“星页创作”。输入主题后，你可以先生成故事，也可以导入已经写好的文档。</p><p>故事确认后再抽取角色。角色的外观描述会作为后续场景生成的统一参考。</p><p>完成分镜与画布后，点击右上角的发布。作品会先进入审核队列，通过后才出现在广场。</p>`,
@@ -1018,17 +1067,17 @@ func (s *Service) seedCMS(now time.Time) {
 		s.articles[item.ID] = &item
 	}
 	banners := []cms.Banner{
-		{ID: idgen.New("ban"), Title: "把想象，做成一本书", Subtitle: "AI 故事、角色、分镜、画布与配音，一站完成。", ImageURL: s.createArtwork("把想象做成一本书 星空 信封", "主视觉", "16:9"), Link: "/studio", Placement: "home-hero", Sort: 1, Enabled: true},
-		{ID: idgen.New("ban"), Title: "星河实验小学 · AIGC 创作周", Subtitle: "让每个孩子都能讲述自己的故事。", ImageURL: s.createArtwork("小学 AIGC 创作周 课堂", "教育主视觉", "16:9"), Link: "/edu", Placement: "home-secondary", Sort: 2, Enabled: true},
+		{ID: idgen.New("ban"), Title: "把想象，做成一本书", Subtitle: "AI 故事、角色、分镜、画布与配音，一站完成。", ImageURL: s.seedIllustration("invitation"), Link: "/studio", Placement: "home-hero", Sort: 1, Enabled: true},
+		{ID: idgen.New("ban"), Title: "星河实验小学 · AIGC 创作周", Subtitle: "让每个孩子都能讲述自己的故事。", ImageURL: s.seedIllustration("workshop"), Link: "/edu", Placement: "home-secondary", Sort: 2, Enabled: true},
 	}
 	for _, banner := range banners {
 		item := banner
 		s.banners[item.ID] = &item
 	}
 	activities := []cms.Activity{
-		{ID: idgen.New("act"), Title: "2026 年全国青少年原创星页征集", CoverURL: s.createArtwork("青少年原创星页征集 星光奖杯", "活动主视觉", "16:9"), Level: "国家级", Kind: "竞赛", Summary: "用一页画，讲出你心里最想被听见的故事。", Content: "面向 6-15 岁青少年征集原创星页作品，分幼儿组、小学组和中学组。作品需提交完整故事、插画和作者说明。", Location: "线上征集", StartAt: now.AddDate(-1, 0, 0), EndAt: now.AddDate(2, 2, 0), SignupCount: 1286, Capacity: 5000, Status: "published", Featured: true, AllowSubmissions: true, JudgingCriteria: "创意与原创性 30%；叙事完整度 30%；视觉一致性 25%；儿童适龄与安全 15%。"},
-		{ID: idgen.New("act"), Title: "城市里的自然观察员", CoverURL: s.createArtwork("城市自然观察员 植物 蓝天", "活动插画", "16:9"), Level: "市级", Kind: "展演", Summary: "在放学路上发现一朵花、一只鸟和一个新的故事。", Content: "提交一份自然观察记录，可以是星页、摄影或短动画。优秀作品将在城市自然馆展出。", Location: "上海 · 城市自然馆", StartAt: now.AddDate(0, 1, 0), EndAt: now.AddDate(0, 4, 0), SignupCount: 846, Capacity: 2000, Status: "published", Featured: true},
-		{ID: idgen.New("act"), Title: "和爸爸妈妈一起做一本书", CoverURL: s.createArtwork("亲子星页工作坊 桌上的书", "温馨活动主视觉", "16:9"), Level: "校级", Kind: "活动", Summary: "一个周末，一张桌子，两个人，一本属于你们的书。", Content: "亲子共同完成一本 6-12 页的星页，鼓励使用家庭照片、手绘和声音。", Location: "星河实验小学", StartAt: now.AddDate(0, 0, 18), EndAt: now.AddDate(0, 0, 19), SignupCount: 62, Capacity: 80, Status: "published", Featured: true},
+		{ID: idgen.New("act"), Title: "2026 年全国青少年原创星页征集", CoverURL: s.seedIllustration("award"), Level: "国家级", Kind: "竞赛", Summary: "用一页画，讲出你心里最想被听见的故事。", Content: "面向 6-15 岁青少年征集原创星页作品，分幼儿组、小学组和中学组。作品需提交完整故事、插画和作者说明。", Location: "线上征集", StartAt: now.AddDate(-1, 0, 0), EndAt: now.AddDate(2, 2, 0), SignupCount: 1286, Capacity: 5000, Status: "published", Featured: true, AllowSubmissions: true, JudgingCriteria: "创意与原创性 30%；叙事完整度 30%；视觉一致性 25%；儿童适龄与安全 15%。"},
+		{ID: idgen.New("act"), Title: "城市里的自然观察员", CoverURL: s.seedIllustration("field-trip"), Level: "市级", Kind: "展演", Summary: "在放学路上发现一朵花、一只鸟和一个新的故事。", Content: "提交一份自然观察记录，可以是星页、摄影或短动画。优秀作品将在城市自然馆展出。", Location: "上海 · 城市自然馆", StartAt: now.AddDate(0, 1, 0), EndAt: now.AddDate(0, 4, 0), SignupCount: 846, Capacity: 2000, Status: "published", Featured: true},
+		{ID: idgen.New("act"), Title: "和爸爸妈妈一起做一本书", CoverURL: s.seedIllustration("family"), Level: "校级", Kind: "活动", Summary: "一个周末，一张桌子，两个人，一本属于你们的书。", Content: "亲子共同完成一本 6-12 页的星页，鼓励使用家庭照片、手绘和声音。", Location: "星河实验小学", StartAt: now.AddDate(0, 0, 18), EndAt: now.AddDate(0, 0, 19), SignupCount: 62, Capacity: 80, Status: "published", Featured: true},
 	}
 	for _, activity := range activities {
 		item := activity
@@ -1099,7 +1148,7 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 	courses := []education.Course{
 		{
 			ID: idgen.New("crs"), Title: "用 AI 讲一个家乡故事", Summary: "从地方文化调研到星页成书，完成一次跨学科的创作项目。",
-			CoverURL: s.createArtwork("家乡故事 AI故事课程 田野", "课程主视觉", "16:9"), Grade: "小学 3-6 年级",
+			CoverURL: s.seedIllustration("hometown"), Grade: "小学 3-6 年级",
 			Category: "AIGC 创作", Level: "精品课", LessonCount: 4, Duration: 180, TeacherName: "苏老师", TeacherTitle: "信息科技教师",
 			StudentCount: 1286, Rating: 4.9, Status: "published", Featured: true, CreatedAt: now.AddDate(0, -4, 0),
 			Lessons: []education.Lesson{
@@ -1111,7 +1160,7 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 		},
 		{
 			ID: idgen.New("crs"), Title: "文字、画面与声音的叙事表达", Summary: "面向语文与美术教师的跨学科教学案例课。",
-			CoverURL: s.createArtwork("文字画面与声音叙事 书本 声波", "教师课程封面", "16:9"), Grade: "教师培训",
+			CoverURL: s.seedIllustration("listening"), Grade: "教师培训",
 			Category: "教师赋能", Level: "专题课", LessonCount: 3, Duration: 120, TeacherName: "周予安", TeacherTitle: "课程设计师",
 			StudentCount: 742, Rating: 4.8, Status: "published", Featured: true, CreatedAt: now.AddDate(0, -3, 0),
 			Lessons: []education.Lesson{
@@ -1122,7 +1171,7 @@ func (s *Service) seedEducation(orgID, teacherID, classID string, now time.Time)
 		},
 		{
 			ID: idgen.New("crs"), SchoolID: orgID, Title: "三年级 · 家乡故事创作课", Summary: "星河实验小学三年级校本课程，从观察练习到班级作品集。",
-			CoverURL: s.createArtwork("星河实验小学 家乡故事 校本课程", "温暖校园插画", "16:9"), Grade: "三年级",
+			CoverURL: s.seedIllustration("schoolyard"), Grade: "三年级",
 			Category: "校本课程", Level: "必修", LessonCount: 5, Duration: 240, TeacherName: "苏老师", TeacherTitle: "信息科技教师",
 			StudentCount: 28, Rating: 4.9, Status: "published", Featured: false, CreatedAt: now.AddDate(0, -2, 0),
 			Lessons: []education.Lesson{

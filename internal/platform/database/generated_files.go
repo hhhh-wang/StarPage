@@ -59,19 +59,10 @@ func (s *StateStore) PrepareGeneratedFiles(ctx context.Context, files []media.Ge
 		err := tx.QueryRow(ctx, `SELECT sha256,status,kind,resource_id,owner_id,resource_url,size_bytes FROM generated_file_intents WHERE storage_key=$1 FOR UPDATE`, file.StorageKey).Scan(&hash, &status, &kind, &resource, &owner, &url, &size)
 		if err == nil {
 			if owner == "" && file.Kind == "artwork" && file.OwnerID != "" && hash == file.Hash && kind == file.Kind && resource == file.ResourceID && url == file.URL && size == file.Size && status == "committed" {
-				var verified bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM media_access_resources WHERE kind='artwork' AND id=$1 AND owner_id=$2 AND metadata->>'hash'=$3 AND (metadata->>'size')::bigint=$4)`, file.ResourceID, file.OwnerID, file.Hash, file.Size).Scan(&verified); err != nil {
+				if err := backfillArtworkOwner(ctx, tx, file.StorageKey, file.OwnerID); err != nil {
 					return nil, err
 				}
-				if verified {
-					if _, err := tx.Exec(ctx, `SELECT set_config('app.generated_file_owner_backfill','1',true)`); err != nil {
-						return nil, err
-					}
-					if _, err := tx.Exec(ctx, `UPDATE generated_file_intents SET owner_id=$2 WHERE storage_key=$1 AND owner_id=''`, file.StorageKey, file.OwnerID); err != nil {
-						return nil, err
-					}
-					owner = file.OwnerID
-				}
+				owner = file.OwnerID
 			}
 			if hash != file.Hash || kind != file.Kind || resource != file.ResourceID || owner != file.OwnerID || url != file.URL || size != file.Size {
 				return nil, errors.New("generated file content cannot be overwritten")
@@ -133,7 +124,30 @@ func (s *StateStore) WriteGeneratedFile(ctx context.Context, file media.Generate
 	return tx.Commit(ctx)
 }
 
-func syncGeneratedFileProjection(ctx context.Context, tx pgx.Tx, payload []byte) error {
+// 文件登记早于画稿归属字段。仅从已提交的媒体记录补录，不能用本次请求传入的新归属替换旧记录。
+func backfillArtworkOwner(ctx context.Context, tx pgx.Tx, storageKey, ownerID string) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.repository_projection','1',true),set_config('app.generated_file_owner_backfill','1',true)`); err != nil {
+		return err
+	}
+	result, err := tx.Exec(ctx, `UPDATE generated_file_intents f SET owner_id=r.owner_id
+		FROM media_access_resources r
+		WHERE f.kind='artwork' AND f.status='committed' AND f.owner_id=''
+			AND r.kind=f.kind AND r.id=f.resource_id AND r.storage_key=f.storage_key
+			AND r.status='ready' AND r.owner_id<>'' AND r.metadata->>'id'=f.resource_id
+			AND r.metadata->>'ownerId'=r.owner_id AND r.metadata->>'url'=f.resource_url
+			AND r.metadata->>'hash'=f.sha256 AND (r.metadata->>'size')::bigint=f.size_bytes
+			AND ($1='' OR (f.storage_key=$1 AND r.owner_id=$2))`, storageKey, ownerID)
+	if err != nil {
+		return err
+	}
+	if storageKey != "" && result.RowsAffected() != 1 {
+		return errors.New("generated file content cannot be overwritten")
+	}
+	_, err = tx.Exec(ctx, `SELECT set_config('app.generated_file_owner_backfill','0',true)`)
+	return err
+}
+
+func syncGeneratedFileProjection(ctx context.Context, tx pgx.Tx, payload []byte, canBackfillOwner bool) error {
 	var state struct {
 		Artifacts      map[string]media.Artifact  `json:"artifacts"`
 		Artworks       map[string]json.RawMessage `json:"artworks"`
@@ -145,6 +159,11 @@ func syncGeneratedFileProjection(ctx context.Context, tx pgx.Tx, payload []byte)
 	}
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.file_worker','1',true)`); err != nil {
 		return err
+	}
+	if canBackfillOwner && len(state.Artworks) > 0 {
+		if err := backfillArtworkOwner(ctx, tx, "", ""); err != nil {
+			return err
+		}
 	}
 	for _, kind := range []string{"artifact", "artwork", "asset", "thumbnail"} {
 		ids := []string{}

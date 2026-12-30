@@ -198,19 +198,3 @@ func (s *Service) configuredNotificationSender() *cms.ConfiguredNotificationSend
 	return &cms.ConfiguredNotificationSender{SMSURL: s.cfg.SMSWebhookURL, SMSToken: s.cfg.SMSWebhookToken, WeChatURL: s.cfg.WeChatWebhookURL, WeChatToken: s.cfg.WeChatWebhookToken,
 		SMTPAddress: s.cfg.SMTPAddr, SMTPUsername: s.cfg.SMTPUsername, SMTPPassword: s.cfg.SMTPPassword, SMTPFrom: s.cfg.SMTPFrom, PrivateHosts: s.cfg.NotificationPrivateHosts}
 }
-
-func (s *Service) postNotificationWebhook(endpoint, token string, payload map[string]any) error {
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	defer cancel()
-	return s.configuredNotificationSender().PostEvent(ctx, endpoint, token, "", "", payload)
-}
-
-func (s *Service) sendNotificationEmail(notification externalNotification) error {
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	defer cancel()
-	id := notification.ID
-	if id == "" {
-		id = idgen.New("mail")
-	}
-	return s.configuredNotificationSender().SendEmail(ctx, cms.NotificationDelivery{OutboundNotification: cms.OutboundNotification{ID: id, Title: notification.Title, Body: notification.Body}, Email: notification.Email})
-}

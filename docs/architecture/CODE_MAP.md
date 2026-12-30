@@ -126,7 +126,7 @@ Studio恢复扩展到`RolesView.vue`、`VideoCreateView.vue`、`CardWorkshopView
 
 生成租约替换诊断窗现为10秒，最近完整app观测约5.606秒完成，仍保留租约、输出和单次结算断言。完整本地Worker重启恢复测试使用20秒宽裕诊断窗，实际约5.66秒完成，并保留单次尝试、原 request ID、积分释放和单次结算断言。未取得此前超时的具体故障阶段；已确认旧图片Body在dirty持久化时仍逐文件核对并经过两个文件事务，但没有证据将超时归因为该开销或本组生产实现，也不据此声称修复生产租约故障。
 
-本组完成后，完整后端重构目标仍在进行。兼容快照桥、其他领域直接命令、正式视频音轨/产物、发票与归档持久副作用仍需推进；真实供应商账户联调需另有明确接入条件，不能用历史隔离验收代替实际外部结果。
+第四十六组结束时，兼容快照桥、部分直接写命令、视频成片与发票和归档外部提交仍在计划中。后两项的实现和限制详见第四十八组。
 
 ## 机构课程、模板、展映与积分直接命令（第四十七组已验收）
 
@@ -136,6 +136,32 @@ Studio恢复扩展到`RolesView.vue`、`VideoCreateView.vue`、`CardWorkshopView
 
 HTTP 写入口要求有效`requestKey`，课程/模板、展映、积分恢复分别使用`GET /api/org/v1/curriculum-commands/{requestKey}`、`GET /api/org/v1/exhibition-commands/{requestKey}`、`GET /api/org/v1/quota/commands/{requestKey}`；全部`/api/org/v1/*`响应在路由最外层设置`private, no-store`和`no-cache`，包括健康检查、登录、刷新及鉴权/业务失败。Org Admin 课程、作品/展映、配额页面只持久化机构与操作者隔离的请求元数据，刷新不保存正文、封面或作品 ID；明确 409 直接读取最新列表或保留编辑，未知结果只查询原回执，普通表单或当前实例内存支持用户显式恢复。
 
+## 第四十八组业务写入、投递与合成
+
+| 功能 | 调用链与数据 | 失败和重试 |
+|---|---|---|
+| ADMIN-019 发票通知 | `internal/billing/invoice_delivery.go` 校验交付登记，`internal/app/invoice_delivery.go` 执行渠道通知。迁移 `000080` 维护 `invoices.delivery_notice` 和 `invoice.delivery` 事件 | 事务提交后发送，重复登记复用结果。渠道未配置时显示跳过，通知待处理期间禁止作废 |
+| ADMIN-039 平台导出 | `internal/app/admin_export_jobs.go` 复核 `data.export` 并保存原 CSV，`export_archive.go` 可选归档。与发票共用 `app/dispatch.go` 和 `database/business_dispatch.go` | `admin.export` 按任务 ID 去重。保存渠道回执后中断可恢复业务确认，外部接收至本地记录之间依赖渠道去重 |
+| VIDEO-009/012/013 与 EXPORT-007 | Studio `views/video/exports.ts` 调用 `GET /api/v1/works/{workID}/video/export-options` 和 `POST /api/v1/exports`。`internal/app/video_export.go`、`internal/video/render.go` 和 `internal/platform/renderer/video.go` 处理冻结项目、字幕、Chromium 画面和 FFmpeg 合成。迁移 `000082` 保存 `video_exports.project_snapshot` | `GET /api/v1/jobs` 按 `requestKey` 核对，失败或取消释放免费占位，成功后经 `/api/v1/artifacts/{artifactID}/download` 下载。浏览器 `recording.ts` 使用 `video/export-ticket` 和 `video/export-ticket/{ticketID}/complete`。首个编码结果为空时可复用原票据更换编码，文件生成后确认一次 |
+| ORG-005/006 机构课程 | `web/apps/org-admin/src/views/CoursesView.vue` 通过 `GET /api/org/v1/operations/{requestKey}` 核对创建班级、发布作业和点评，点评使用 `assignment.review` | 仅原回执明确缺失时允许二次确认解除本地锁定，后续列表加载失败仍保留恢复信息 |
+| COMM-008/009/020 互动 | `internal/community/interaction.go` 规范输入，`internal/app/community_interactions.go` 调用 `internal/platform/database/community_interactions.go`。关系、计数、活动、回执及兼容补丁同事务提交 | 广场、阅读页和 Studio 收藏携带 `Idempotency-Key`。点赞、收藏分别记录重试标识，切换账号清空待确认状态。同用户同键保留 7 天，改参数返回 409，已下架作品拒绝重放 |
+| SYS-021 与 ADMIN-027 | `internal/ai/cost.go`、`internal/app/generation_plan.go` 和 `internal/platform/database/generation_attempts.go`。迁移 `000081` 保存尝试、上游用量及费用来源，Admin `/jobs` 获取详情 | 每次重试独立入账。租约接管结束上次执行，过期结果拒绝结算。自动发布审核另走原审核流程 |
+
+任务进度保存按文件 ID、归属、URL 和摘要核对已有画稿与产物，事务确认后才记为已登记。旧画稿通过 `database/generated_files.go` 和 `media_access_resources` 补录缺失归属。横屏、竖屏、方形尺寸和字幕回退由 `video.Project` 统一处理。配置及渠道协议见[外部集成](EXTERNAL_INTEGRATIONS.md)，实际验收见[逐页验收记录](../verification/UI_OPTIMIZATION.md)。
+
+## 第四十九组　全站界面、作品画布与示例插画
+
+| 范围 | 实现入口 | 约束与核验 |
+|---|---|---|
+| 共享品牌 | `web/packages/ui/src/tokens.css`、`typography.css`、`app-head.ts`、`starpage.png`、`art/` | 三个 SPA 在 `main.ts` 注册路由标题，公共站由 Nuxt 的 `app.vue` 和 `error.vue` 设置页签。插图按页面导入，常用小图提供窄屏版本 |
+| 媒体读取 | `web/packages/ui/src/media.ts` 调用 `web/packages/api-client/src/index.ts` 的 `mediaSource` | 授权的延迟图片和按需播放器接近视口后读取。背景、图片和视频封面需解码，封面与片源分开标记。释放失败的对象地址，切换会话重新解析。富文本正文逐张补齐授权资源 |
+| 作品呈现 | `web/packages/ui/src/canvas.ts`、`document-fonts.ts`、`web/packages/document-schema`、`internal/editor/render.go` | 公共阅读 `BookCanvas.vue`、创作 `EditorView.vue`、平台 `ContentPreview.vue`、机构 `works/BookPreview.vue` 共用图层坐标、文字、图片适配、形状与贴纸样式。`observeCanvasWidth` 跟踪画布内容宽度。机构校验及预览共用 `RATIO_SIZES`。编辑器以容器实际宽高适配画布，横屏时将工具移到侧栏 |
+| Studio | `src/App.vue` 为全屏编辑器独立挂载主区域。`src/styles/views.css` 提供共用布局，`views/home/dashboard.css`、`works/library.css`、`book/wizard.css`、`jobs/history.css` 及各页面私有样式随路由加载 | `views/tools/ToolArtwork.vue` 映射工具与插图。示例填入创作参数，生成和计费由原业务流程确认。`views/editor/editor.css` 在横屏低窗口下将页列改为纵向。`EditorView.vue` 处理方向键及页首页尾切换。卡牌空图、损坏重读和重新生成分开处理 |
+| 两套后台 | 平台 `admin/src/views/dashboard/overview.css`、`lib/selection-table.ts` 和机构 `org-admin/src/layouts/OrgLayout.vue`、`views/works/WorkPreview.vue` | 平台作品与审核列表按批量操作栏高度定位，窄屏保留字段名、勾选与翻页。机构预览沿用当前租户的媒体权限，登录、恢复、会话与退出独立处理 |
+| 示例原画 | `internal/app/seed_artwork.go` 嵌入 `seedart/*.webp`，`seed.go`、`catalog.go` 调用 `seedIllustration` | 解析 WebP 原始尺寸后嵌入 SVG 画稿，`artwork.go` 分配独立媒体记录。公开快照、草稿和课程复用现有媒体引用及鉴权，四个范围共用 `artworks/{filename}` 契约，文件名为画稿 ID 加 `.svg` |
+| 旧存档兼容 | `internal/app/persistence.go`、`media.go`、`media_access.go`、`creative_commands_memory.go` | 启动时先恢复历史画稿，再初始化缺失的创作目录。历史作品与发布快照继续按原媒体 ID 读取。覆盖初始化、重启、归属、导出及失败路径的入口见 `seed_artwork_test.go` 和[第四十九组验收记录](../verification/UI_OPTIMIZATION.md) |
+| 多页导出 | `internal/editor/render.go`、`renderer/src/render-document.mjs` 和 `internal/platform/renderer/document_test.go` | 每页截图完成后隐藏已完成页，让下一页直接排到视口顶部，减少长文档滚动时的未绘制白带。普通 PDF 导出前恢复各页，骑马钉按印刷页序拼接已生成的 PNG |
+
 ## 1. 顶层结构
 
 ```text
@@ -143,19 +169,22 @@ starpage/
 ├─ cmd/
 │  ├─ api/                       Go API 进程入口
 │  ├─ worker/                    Go 持久任务 Worker 进程入口
-│  ├─ renderer/                  独立 Chromium PDF 渲染进程入口
+│  ├─ renderer/                  独立 Chromium 页面与 PDF 渲染进程入口
 │  ├─ backup/                    数据库/上传目录备份恢复 CLI
 │  └─ migrate/                   PostgreSQL 迁移执行器
 ├─ internal/
 │  ├─ identity/                  账号、认证、角色、租户成员
+│  ├─ app/                       应用用例、跨域协调和兼容状态
 │  ├─ content/                   书本、作品、系列、页面元数据
 │  ├─ editor/                    编辑器文档、保存、版本、发布快照
-│  ├─ video/                     视频创作流程与镜头
+│  ├─ video/                     视频创作流程与镜头、合成时间轴与字幕
 │  ├─ cards/                     卡牌主题、套组、卡牌
 │  ├─ ai/                        模型能力、供应商、任务、提示词
-│  ├─ media/                     上传、COS、图像处理、素材
+│  ├─ media/                     本地文件、对象存储代理、图像处理、素材
 │  ├─ community/                 广场、点赞、收藏、举报
 │  ├─ billing/                   积分、会员、订单、支付、发票
+│  ├─ notary/                    作品数字存证
+│  ├─ print/                     实体书、地址、生产和物流
 │  ├─ cms/                       博客、活动、公告、Banner、FAQ
 │  ├─ education/                 课程、班级、机构、师生
 │  ├─ admin/                     平台后台用例和权限
@@ -166,20 +195,21 @@ starpage/
 │  │  ├─ site/                   公共门户、广场、阅读、博客
 │  │  ├─ studio/                 工作台、创作向导、编辑器
 │  │  ├─ admin/                  平台运营后台
-│  │  └─ org-admin/              学校/机构后台（预留）
+│  │  └─ org-admin/              学校/机构后台
 │  └─ packages/
 │     ├─ ui/                     共享设计令牌和组件
-│     ├─ api-client/             OpenAPI 生成客户端
-│     └─ document-schema/        书本和画布 JSON Schema
-├─ renderer/                     渲染 Worker 说明与预留资源；执行入口为 cmd/renderer
+│     ├─ api-client/             统一请求、认证、错误与请求标识
+│     └─ document-schema/        书本和画布的版本化 TypeScript 类型
+├─ renderer/                     Node.js 与 Playwright 页面渲染脚本
 ├─ api/openapi/                  OpenAPI 契约
 ├─ db/migrations/                PostgreSQL 迁移
-├─ cmd/migrate/                 PostgreSQL 迁移执行器
 ├─ docs/
-│  ├─ product/FEATURE_CATALOG.md
-│  └─ architecture/CODE_MAP.md
-├─ deploy/                       Nginx、部署模板、环境说明
-├─ scripts/                      开发与发布脚本
+│  ├─ README.md                  开发文档入口
+│  ├─ product/                   产品功能清单
+│  ├─ architecture/              代码地图、结构、实现状态与集成说明
+│  └─ verification/              页面验收与字体规范
+├─ deploy/                       部署说明
+├─ Dockerfile
 ├─ go.mod
 ├─ package.json
 ├─ pnpm-workspace.yaml
@@ -195,7 +225,7 @@ starpage/
 | `web/apps/site` | 访客、用户 | 首页、广场、阅读、系列、博客、活动、会员、教育公开页 | Nuxt SSR，独立部署或 CDN + Node |
 | `web/apps/studio` | 用户、会员、机构成员 | 工作台、作品、四步向导、绘本编辑器、视频、卡牌、AI 工具 | Vite SPA，静态资源部署 |
 | `web/apps/admin` | 平台运营、审核、财务、系统管理员 | 平台后台；不得混入普通用户路由 | 独立域名/子域、独立构建、严格鉴权 |
-| `web/apps/org-admin` | 学校/机构管理员、教师 | 机构配置、班级、课程、配额、学情 | 后续独立构建，预留 |
+| `web/apps/org-admin` | 学校/机构管理员、教师 | 机构配置、班级、课程、配额、学情 | 独立 Vite SPA、机构认证和租户上下文 |
 
 `web/apps/admin` 与 `web/apps/studio` 必须独立打包。它们可以共享 `web/packages/ui` 和 `web/packages/api-client`，但不能共享登录态存储策略或权限路由表。
 
@@ -245,7 +275,7 @@ CMS 入口 `admin/src/views/CmsView.vue` 使用私有 `views/cms/schema.ts`、`c
 
 `internal/admin/settings.go` 定义配置输入与完整验证，`app/settings.go` 核对当前 `system.write` 和可选更新时间后提交；`admin.go`、`feature_flags.go` 维护零灰度及有效租户/环境策略。`identity/organization.go` 规范机构与账号输入，`app/admin_organizations.go` 在独立副本检查额度、状态、套餐及原版本，同套餐不续期，空套餐解绑；`Organization.UpdatedAt` 对应已有关系表字段。
 
-`cms/notifications.go` 规范发送对象、路径、长度与时间；`app/notifications_admin.go` 校验当前 `cms.write`，按当前管理员和请求标识去重通知与模板，取消/模板编辑可携带原更新时间，调度重新核对有效目标。`app/admin_export_jobs.go` 与 `admin.go` 校验 `data.export`，维护导出请求去重、错误、过期及文件完整性。`000036_admin_export_request.sql` 增加导出请求字段和唯一索引；`000037_notification_operations.sql` 预留完整通知与模板关系表及请求索引，当前运行仍使用 `application_state`。领域与 HTTP 验证位于两处 `system_console_test.go`，真实供应商、跨进程事务和关系表回填仍待完成。
+`cms/notifications.go` 规范发送对象、路径、长度与时间；`app/notifications_admin.go` 校验当前 `cms.write`，按当前管理员和请求标识去重通知与模板，取消/模板编辑可携带原更新时间，调度重新核对有效目标。`app/admin_export_jobs.go` 与 `admin.go` 校验 `data.export`，维护导出请求去重、错误、过期及文件完整性。通知和导出在 `operations_projection.go` 同步关系记录，`outbox.go` 处理运营通知，`business_dispatch.go` 处理发票与后台导出。验证入口包括 `system_console_test.go` 与 `dispatch_postgres_test.go`，外部通道的实际接收和去重另行验收。
 
 `views/cms/ActivityRoster.vue` 负责活动报名与赛事名单、准确发布快照、审核、本人评分及 CSV。组件向父页发送 busy，写入和未知结果核对期间禁止更换活动或离开。sessionStorage 的 CMS/名单恢复记录只包含管理员隔离的分区、活动、记录及操作标识，不包含正文、说明或个人资料；刷新只恢复查询。浏览器回归为 `tests/cms-console.browser.test.cjs`、`cms-rich.browser.test.cjs`、`cms-roster.browser.test.cjs`，Vue 状态回归为 `cms-console.test.cjs`、`cms-roster.test.cjs`，统一纳入后台测试脚本。
 
@@ -313,25 +343,25 @@ Studio 账户入口 `LoginView.vue`、`RegisterView.vue` 共用私有 `views/acc
 
 学生课程入口为 `GET /api/v1/me/courses`、`GET /api/v1/me/courses/{courseID}`，由 `app/student_learning.go` 根据有效用户、机构、学生成员与实际班级关系授权；公共课程接口排除 `Course.SchoolID` 非空的校本内容。课时进度归纳与提交更新规则位于 `internal/education/learning.go`。`StudentSubmissionInput.expectedSubmittedAt` 为可选原提交时间校验，不增加数据库字段；相同内容重放保留点评，零分进入响应。对应测试在 `education/learning_test.go`、`app/student_learning_test.go` 和 Studio `tests/education-tests.cjs`。
 
-公共站 `layouts/default.vue` 与 `pages/index.vue`、`pages/square.vue` 使用 `assets/css/public-refresh.css` 提升字号和控件尺寸；主页与广场复用 `components/PublicationCard.vue`。`components/SiteDialog.vue` 用原生 dialog 管理移动导航/客服入口、焦点归还与滚动锁；通知面板保留独立错误及重试。`utils/public-navigation.ts` 统一可用链接和跨应用通知地址，运行入口读取 `runtimeConfig.public.studioBase`，联系信息读取公开配置。
+公共站 `layouts/default.vue` 与 `pages/index.vue`、`pages/square.vue` 共享 `assets/css/main.css` 与 `public-refresh.css`。首页场景、创作入口和书架位于 `assets/css/home.css`，广场筛选和书目使用页面局部样式。首页与广场复用 `components/PublicationCard.vue`。`components/SiteDialog.vue` 用原生 dialog 管理移动导航/客服入口、焦点归还与滚动锁；通知面板保留独立错误及重试。`utils/public-navigation.ts` 统一可用链接和跨应用通知地址，运行入口读取 `runtimeConfig.public.studioBase`，联系信息读取公开配置。
 
 广场查询由 `utils/square-query.ts` 规范化 URL 参数，Nuxt 动态数据 key 随查询和用户变化；`usePublicationActions.ts` 提供单作品互动互斥、未确认状态查询。`useSquareState.ts` 使用 Nuxt useState，避免 SSR 共享可变浏览状态；`useSiteApi.ts` 按 Nuxt app 缓存请求客户端与认证查询，网络失败保留登录凭据并允许重试。公共站回归由 `pnpm --filter @starpage/site test:pages` 执行。
 
 `internal/app/public_catalog.go` 提供公开快照/系列可见视图；广场、阅读、收藏、系列、首页统计和专题入口复用公开作品约束。`internal/community/pagination.go` 在乘法前限制页码，列表排序以发布时间和 ID 打破同分，避免地图遍历顺序导致翻页不稳定。首页在单次锁内取得作品和计数；系列仅返回公开作品计数/排序，保留私有内部数据。
 
-阅读器 `pages/read/[id].vue` 使用私有 `assets/css/reading-refresh.css`，按宽高适配画布、缩放、键盘、全屏与弹窗。`useReaderAudio.ts` 统一作品配音/设备朗读、暂停继续和连续翻页清理；`useReadingPosition.ts` 按账号与作品分隔本机记录，串行提交/读取超时及未确认恢复。`BookCanvas.vue` 共用 document-schema 的 RATIO_SIZES，保留作品字体、字重、字距和竖排。
+阅读器 `pages/read/[id].vue` 使用私有 `assets/css/reader.css`，由 `components/BookCanvas.vue` 按宽高适配画布。页面管理缩放、键盘、全屏与弹窗。`useReaderAudio.ts` 统一作品配音/设备朗读、暂停继续和连续翻页清理；`useReadingPosition.ts` 按账号与作品分隔本机记录，串行提交/读取超时及未确认恢复。`BookCanvas.vue` 共用 document-schema 的 RATIO_SIZES，保留作品字体、字重、字距和竖排。
 
 系列/专题页动态读取路由数据，共用 `components/CollectionContent.vue` 的介绍、顺序列表、筛选分页与返回路径。服务端 `latestPublicationsLocked` 为目录/系列/专题选取每作品最新可读快照，专题一次锁内保持元信息与内容一致。`community/reading.go` 处理阅读页码与举报证据规范化；新增 `GET /api/v1/community/reports?publicationId=…` 仅查询本人举报，带登录态的阅读详情附本人待审核留言以核对未确认提交。前端新增 `tests/reader-tests.cjs`，后端 `community/reading_test.go`、`app/reading_test.go`。
 
-博客与活动使用 `assets/css/editorial-refresh.css`，列表页分别以 URL 驱动文章分类/关键词/页码和活动级别/时间筛选；`utils/editorial.ts` 规范化查询和日期，`ContentShare.vue` 管理读取分享开关、设备分享及复制反馈。文章目录从已净化正文标题产生，不添加固定结论。活动详情由 `useActivityParticipation.ts` 分别管理报名、赛事、作品分页、草稿和不确定结果查询，页面不把查询故障当成未报名。
+博客与活动共用 `assets/css/editorial-refresh.css` 的标题、筛选、分页和详情布局，各自使用局部样式组织卡片和正文。列表页分别以 URL 驱动文章分类/关键词/页码和活动级别/时间筛选；`utils/editorial.ts` 规范化查询和日期，`ContentShare.vue` 管理读取分享开关、设备分享及复制反馈。文章目录从已净化正文标题产生，不添加固定结论。活动详情由 `useActivityParticipation.ts` 分别管理报名、赛事、作品分页、草稿和不确定结果查询，页面不把查询故障当成未报名。
 
 后端 `cms/participation.go` 提供报名规范化、活动完整校验和参赛更新准备；`app/activities.go` 保留名额与账号检查，`app/activity_competition.go` 负责作品快照归属、相同内容重放、原更新时间冲突和排行榜公开范围。审核备注 `ActivitySubmission.reviewNote` 由 `000031_activity_submission_review_note.sql` 添加，Site/Admin 类型同步；校验和并发回归位于 `cms/participation_test.go`、`app/editorial_test.go`、Site `tests/editorial-tests.cjs`。
 
 公共会员页 `pages/membership.vue` 分别读取套餐、FAQ、当前会员、订单和支付配置；`useMembershipPurchase.ts` 负责登录后选择套餐、原请求标识恢复、金额核对、支付/二维码观察和账号切换隔离，沿用已有订单接口与服务端幂等。Site 保留自己的 Cookie 会话与 sessionStorage 购买记录，不复用 Studio 登录存储。
 
-教育公开页 `pages/edu/index.vue`、`edu/courses/index.vue`、`edu/courses/[id].vue` 与 `components/CourseCard.vue` 使用 `academy-refresh.css`。课程列表 URL 参数位于 `utils/course-query.ts`，详情通过 `useCourseStudy.ts` 管理进度读取、课时变更与未知结果查询；咨询表单通过 requestKey 重放同一次提交。`education.PublishedCourse` 统一公共与学生课程摘要/详情课时数、时长与排序；`education.NormalizeConsultation` 校验输入，应用服务在锁内处理重放。迁移 `000032_consultation_request_key.sql` 为咨询记录添加可选请求标识唯一索引。
+教育公开页 `pages/edu/index.vue`、`edu/courses/index.vue`、`edu/courses/[id].vue`、`components/CourseCard.vue` 以及会员、儿童入口共享 `assets/css/academy-refresh.css` 的基础规则，课程封面、购买弹窗与学习状态按所在页面或组件维护。课程列表 URL 参数位于 `utils/course-query.ts`，详情通过 `useCourseStudy.ts` 管理进度读取、课时变更与未知结果查询；咨询表单通过 requestKey 重放同一次提交。`education.PublishedCourse` 统一公共与学生课程摘要/详情课时数、时长与排序；`education.NormalizeConsultation` 校验输入，应用服务在锁内处理重放。迁移 `000032_consultation_request_key.sql` 为咨询记录添加可选请求标识唯一索引。
 
-公共登录、儿童首页、关于、条款/隐私和存证验真页面使用 `assets/css/information-refresh.css`。公共登录在 `pages/login.vue` 中管理三种表单、用途独立验证码计时与未确认结果，返回路径由 `utils/public-navigation.ts` 校验；儿童首页通过 KidsHome 返回的真实基础工具摘要和公开课程展示，不使用普通用户私有工具接口，也不自动修改 kidMode。
+公共登录、儿童首页、关于、条款/隐私和存证验真页面分别维护页面样式。关于、条款和隐私复用 `assets/css/pages.css`。`app/error.vue` 根据 HTTP 状态提供首页、广场和重新加载入口。公共登录在 `pages/login.vue` 中管理三种表单、用途独立验证码计时与未确认结果，返回路径由 `utils/public-navigation.ts` 校验；儿童首页通过 KidsHome 返回的真实基础工具摘要和公开课程展示，不使用普通用户私有工具接口，也不自动修改 kidMode。
 
 `internal/notary/verification.go` 保留既有签名格式，统一验证有效状态、算法、签名、快照哈希与元数据，应用层负责读取快照和作品公开状态。`Verification` 新增 statusValid/snapshotAvailable/metadataMatches/publicationReadable，不改变数据库存储。存证查询和下载使用最新有效签发记录；测试位于 `notary/verification_test.go`、`app/public_remaining_test.go`。公开短信入口只允许 login/reset，监护验证码保留独立授权入口；真实短信未配置环境返回 503/1505，不伪报送达。
 
@@ -351,27 +381,27 @@ Studio 账户入口 `LoginView.vue`、`RegisterView.vue` 共用私有 `views/acc
 
 ## 4. 功能域映射
 
-| 功能范围 | 前端入口与路由 | API | Go 包 | 主要数据表 | 异步任务 |
+| 功能范围 | 前端入口与路由 | API | Go 包 | 主要数据表 | 处理流程与任务 |
 |---|---|---|---|---|---|
-| PUB-001~014 公共门户 | `site: /, /square, /blog, /activities, /membership`, `server/routes/sitemap.xml.ts` | `/api/public/v1/content/*`, `/sitemap.xml` | `internal/cms` + `internal/content` | `cms_pages`, `banners`, `articles`, `activities` | sitemap 动态生成 |
-| AUTH-001~018 账号身份 | `site/studio/admin/org-admin: /login, /profile` | `/api/v1/auth/*`, `/api/v1/me/*`, `/api/v1/me/sessions*` | `internal/identity` | `users`, `identities`, `sessions`, `roles`, `user_roles`, `organizations`, `org_members`, `account_deletion_requests` | `sms.send`, `session.cleanup`, 注销到期处理 |
-| WORK-001~020 工作台 | `studio: /, /works, /works/:type, /favorites, /assets, /audio`；封面裁剪 `views/works/CoverCropModal.vue` | `/api/v1/works/*`, `/api/v1/media/*`, `/api/v1/media/favorites`, `/api/v1/media/assets/{assetID}/favorite`, `/api/v1/community/favorites` | `internal/content` + `internal/media` + `internal/community` | `works`, `work_versions`, `assets`, `asset_favorites`, `series`, `series_items`, `favorites` | `asset.scan`, `work.thumbnail`, 浏览器封面裁剪 |
-| BOOK-001~020 绘本主线 | `studio: /create/book/*`, `/works/:id/book` | `/api/v1/books/*`, `/api/v1/generation/*` | `internal/content` + `internal/editor` + `internal/ai` | `books`, `book_pages`, `book_characters`, `generation_jobs` | `ai.story`, `ai.storyboard`, `ai.scene` |
-| EDIT-001~030 编辑器 | `studio: /editor/:workId` | `/api/v1/editor/*`, `/api/v1/works/{workID}/versions*`, `/api/v1/assets/*` | `internal/editor` + `internal/media` | `editor_documents`, `editor_revisions`, `book_pages`, `page_audio` | `editor.snapshot`, 版本差异对比, `tts.synthesize`, `render.preview` |
-| VIDEO-001~014 视频创作 | `studio: /create/video/:id` | `/api/v1/videos`, `/api/v1/works/{workID}/video/*` | `internal/video` + `internal/ai` | `video_projects`, `video_shots`, `video_exports` | `ai.video`（脚本/分镜/镜头），浏览器 WebM/MP4 合成 |
-| ROLE-001~008 角色创作 | `studio: /roles`, `/roles/new` | `/api/v1/characters*`, `/api/v1/catalog/character-motion` | `internal/content` + `internal/ai` | `characters`, `character_assets`, `character_versions` | `ai.character`, 角色版本与动作/表情一致性 |
-| CARD-001~011 卡牌工坊 | `studio: /cards/:id`; `admin: /ai` | `/api/v1/cards/*`, `/api/v1/catalog/card-themes`, `/api/admin/v1/card-themes*` | `internal/cards` | `card_themes`, `card_sets`, `cards` | `ai.card` 卡面主图, 主题模板版本管理 |
-| TOOL-001~018 AI 工具 | `studio: /tools/*, /audio, /editor/:workId` | `/api/v1/tools/*`, `/api/v1/jobs/estimate`, `/api/v1/works/{workID}/pages/{pageID}/tts` | `internal/ai` + `internal/media` | `tool_runs`, `generation_jobs`, `assets`, `tool_presets` | `ai.text`, `ai.image`, `ai.video`, `ai.audio`, `ai.voice`, `ai.moderation`；TTS 供应商/本地降级音轨写入媒体资产 |
-| EXPORT-001~012 导出交付 | `studio: /editor/:id/export`, `/works` → 数字存证/实体书; `site: /notary/:certificateNo` | `/api/v1/exports/*`, `/api/v1/works/{workID}/notary*`, `/api/v1/print/*`, `/api/public/v1/notary/*`, `cmd/renderer /render/document`, `/render/pdf` | `internal/editor` + `internal/media` + `internal/notary` + `internal/print` + `cmd/renderer` | `document_export_requests`, `export_artifacts`, `generated_file_intents`, `print_products`, `print_addresses`, `print_orders`, `notary_records` | 结构化文档 Chromium PDF、PNG ZIP/PPTX/骑马钉/剪映草稿、浏览器视频合成、实体书生产/物流 |
-| COMM-001~020 社区阅读 | `site: /square, /read/:id, /series/:id` | `/api/public/v1/community/*` | `internal/community` | `publications`, `publication_pages`, `likes`, `favorites`, `reports`, `view_events` | `community.counter`, `moderation.publish`; 阅读器本地进度与广场返回状态 |
-| BILL-001~020 商业化 | `site: /membership`, `studio: /billing`, admin `/billing` | `/api/v1/billing/*`, `/api/v1/billing/orders/{orderID}/wechat-native`, `/api/admin/v1/points/reconciliation`, `/api/admin/v1/invites*`, `/api/admin/v1/coupons*`, `/api/admin/v1/channels*`, `/webhooks/payment`, `/webhooks/wechat-pay` | `internal/billing` + `internal/app` + `internal/platform/wechatpay` | `point_accounts`, `point_ledger`, `plans`, `subscriptions`, `entitlements`, `orders`, `payments`, `invoices`, `invites`, `coupons`, `coupon_redemptions`, `channels` | 微信 Native 下单/二维码/证书验签/AES-GCM 回调、`billing.grant`, `billing.expire`, `billing.reconcile`, 优惠券核销、渠道归因/佣金、邀请风控与人工补发 |
-| CMS-001~013 内容运营 | `site: /blog, /activities, /activities/:id, /topics/:id`; `admin: /cms` | `/api/public/v1/cms/*`, `/api/v1/me/activity-signups`, `/api/admin/v1/activities/*`, `/api/admin/v1/activity-signups*`, `/api/admin/v1/activity-submissions*`, `/api/admin/v1/topics*`, `/api/admin/v1/banners*`, `/api/admin/v1/notices*`, `/api/admin/v1/faqs*`, `/api/admin/v1/feedback*` | `internal/cms` + `internal/app` + `internal/admin` | `articles`, `activities`, `activity_signups`, `activity_submissions`, `activity_judge_scores`, `topics`, `banners`, `notices`, `faqs`, `feedbacks` | `cms.publish`, 报名审核, 赛事征稿/评审/排行榜, 人工专题编排, Banner/公告/FAQ 编辑, 反馈附件 ZIP 归档 |
-| KID-001~009 儿童模式 | `site: /kids/*`; `studio: /profile?tab=guardian` | `/api/public/v1/kids/*`, `/api/v1/me/guardian-consent*` | `internal/identity` + `internal/content` + `internal/ai` | `guardian_consents`, `content_policies` | `moderation.kids` |
-| EDU-001~020 教育平台 | `site: /edu/*, /read/:id`; `studio: /assignments`; `org-admin: /courses` | `/api/public/v1/edu/*`, `/api/v1/me/assignments*`, `/api/v1/me/course-progress/*`, `/api/v1/me/reading-progress/*`, `/api/org/v1/*`, `/api/org/v1/templates*` | `internal/education` + `internal/orgadmin` | `courses`, `lessons`, `org_templates`, `classes`, `enrollments`, `assignments`, `submissions`, `schools` | `education.progress`, `education.report`, 课时完成记录, 跨设备阅读进度 |
-| ADMIN-001~040 平台后台 | `admin: /dashboard, /admins, /users, /works, /reviews, /billing, /ai, /jobs, /cms, /courses, /system` | `/api/admin/v1/*`, `/api/admin/v1/works/batch/*`, `/api/admin/v1/users/batch/status`, `/api/admin/v1/admins*`, `/api/admin/v1/moderation*`, `/api/admin/v1/organizations*`, `/api/admin/v1/courses*`, `/api/admin/v1/tags*`, `/api/admin/v1/export-jobs*`, `/api/admin/v1/system/flags*` | `internal/app` + `internal/admin` 模型 | `admin_users`, `asset_moderation_items`, `courses`, `lessons`, `admin_tags`, `audit_logs`, `feature_flags`, `organizations`, `admin_export_jobs`, `user_activity_events` | 管理员账号、发布/素材审核、作品及用户批量操作、课程与课时管理、标签体系与专题推荐、机构套餐绑定/批量开通、模型上游成本/毛利、事件级留存分析、异步导出、任务重试、多渠道通知、站点支付/分享配置、审计、功能开关 |
-| ORG-001~012 机构后台 | `org-admin: /dashboard, /members, /courses, /works, /quota, /settings` | `/api/org/v1/*`, `/api/org/v1/assets`, `/api/org/v1/exhibitions*`, `/api/org/v1/templates*`, `/api/org/v1/assignments/{assignmentID}/submissions`, `/api/org/v1/submissions/{submissionID}/review` | `internal/app` + `internal/education` | `organizations`, `org_admins`, `org_members`, `classes`, `assignments`, `submissions`, `org_templates`, `org_exhibitions` | 成员导入、作业提交/点评、跨班展映、租户素材库、教学内容模板、审计 |
-| SYS-001~022 平台基础 | 全站 | `/internal/jobs/{jobID}/process`, `/render/pdf`, 对象存储代理 `/v1/direct-uploads` 与 `/v1/objects` | `internal/platform` + 各域 | `outbox_events`, `idempotency_keys`, `audit_logs`, `application_state`, `async_worker_tasks`，机构相关表强制 RLS | 持久任务租约/认领/重试/死信、独立 Worker、Chromium renderer、预签名直传、图片转码/CDN、备份恢复、限流（Redis 回退）与告警 |
-| EXT-001~014 外部集成 | 全站 | `/webhooks/*` | `internal/platform/integrations` | `integration_configs`, `webhook_events` | 各外部任务 |
+| PUB-001~014 公共门户 | `site: /, /square, /blog, /activities, /membership, /about, /terms, /privacy`, `server/routes/sitemap.xml.ts` | `/api/public/v1/home`、`/api/public/v1/cms/*`、`/sitemap.xml` | `internal/cms` + `internal/content` | `site_settings`, `banners`, `articles`, `activities` | sitemap 动态生成 |
+| AUTH-001~018 账号身份 | Site 和 Studio 账号，Admin 与 Org Admin 各自 `/login` | `/api/v1/auth/*`、`/api/v1/me/*`、`/api/admin/v1/auth/*`、`/api/org/v1/auth/*` | `internal/identity` | `users`, `identities`, `sessions`, `admin_users`, `organizations`, `org_members`, `account_deletion_requests` | 验证、会话管理和注销到期处理 |
+| WORK-001~020 工作台 | `studio: /, /works, /favorites, /assets, /audio`，封面裁剪 `views/works/CoverCropModal.vue` | `/api/v1/works/*`, `/api/v1/media/*`, `/api/v1/media/favorites`, `/api/v1/media/assets/{assetID}/favorite`, `/api/v1/community/favorites` | `internal/content` + `internal/media` + `internal/community` | `works`, `editor_revisions`, `assets`, `asset_favorites`, `series`, `favorites` | 素材审核、缩略图、浏览器封面裁剪 |
+| BOOK-001~020 绘本主线 | `studio: /create/book/:id?` | `/api/v1/works/{workID}/book`、`/api/v1/works/{workID}/story/generate`、`/api/v1/works/{workID}/storyboard/generate`、`/api/v1/works/{workID}/pages/*` | `internal/content` + `internal/editor` + `internal/ai` | `books`, `book_shots`, `book_characters`, `generation_jobs` | `story`、`storyboard`、`page_image` |
+| EDIT-001~030 编辑器 | `studio: /editor/:id` | `/api/v1/works/{workID}/editor`、`/api/v1/works/{workID}/versions*`、`/api/v1/media/assets*` | `internal/editor` + `internal/media` | `editor_documents`, `editor_revisions`, `editor_save_receipts`, `page_audio` | 保存、版本差异对比、`tts`、预览与导出 |
+| VIDEO-001~014 视频创作 | `studio: /create/video/:id?`、`/jobs` | `/api/v1/videos`、`/api/v1/works/{workID}/video*`、`/api/v1/exports` | `internal/video`、`internal/app`、`internal/ai`、`internal/platform/renderer` | `video_projects`, `video_shots`, `video_exports`, `generation_jobs`, `export_artifacts` | `video` 生成脚本、分镜与画面，`export` 合成 MP4，浏览器兼容录制 |
+| ROLE-001~008 角色创作 | `studio: /roles` | `/api/v1/characters*`, `/api/v1/catalog/character-motion` | `internal/content` + `internal/ai` | `library_characters`, `library_character_versions`, `book_characters` | `character`、角色历史与复用 |
+| CARD-001~011 卡牌工坊 | `studio: /cards/:id?`; `admin: /ai` | `/api/v1/cards/*`, `/api/v1/catalog/card-themes`, `/api/admin/v1/card-themes*` | `internal/cards` | `card_themes`, `card_theme_versions`, `card_sets`, `cards` | `card` 卡面生成、主题模板版本管理 |
+| TOOL-001~018 AI 工具 | `studio: /tools, /tools/:key, /audio, /editor/:id` | `/api/v1/tools/*`, `/api/v1/jobs/estimate`, `/api/v1/works/{workID}/pages/{pageID}/tts` | `internal/ai` + `internal/media` | `generation_jobs`, `job_attempts`, `usage_records`, `assets`, `tool_presets` | `text`、`image`、`image_edit`、`video`、`tts`。供应商或降级音轨写入媒体资产 |
+| EXPORT-001~012 导出交付 | `studio: /editor/:id, /create/video/:id, /jobs, /works`，`site: /notary/:certificateNo` | `/api/v1/exports`、`/api/v1/artifacts/{artifactID}/download`、`/api/v1/works/{workID}/notary*`、`/api/v1/print/*`、`/api/public/v1/notary/*`、`/render/document`、`/render/pdf` | `internal/editor`、`internal/video`、`internal/media`、`internal/notary`、`internal/print`、`internal/platform/renderer` | `document_export_requests`, `video_exports`, `export_artifacts`, `generated_file_intents`, `print_products`, `print_addresses`, `print_orders`, `notary_records` | Chromium 画面与 PDF、PNG ZIP、PPTX、骑马钉、剪映草稿、MP4、存证和实体书 |
+| COMM-001~020 社区阅读 | `site: /square, /read/:id, /series/:id` | `/api/public/v1/community/*`、`/api/v1/community/*`、`/api/v1/me/reading-progress/*` | `internal/community`、`internal/app`、`internal/platform/database` | `publications`, `publication_pages`, `likes`, `favorites`, `comments`, `reports`, `publication_reading_progress`, `idempotency_keys` | 发布审核、互动事务、跨设备阅读进度与广场返回状态 |
+| BILL-001~020 商业化 | `site: /membership`, `studio: /billing`, admin `/billing` | `/api/v1/billing/*`, `/api/v1/billing/orders/{orderID}/wechat-native`, `/api/admin/v1/points/reconciliation`, `/api/admin/v1/invites*`, `/api/admin/v1/coupons*`, `/api/admin/v1/channels*`, `/webhooks/payment`, `/webhooks/wechat-pay` | `internal/billing` + `internal/app` + `internal/platform/wechatpay` | `point_accounts`, `point_ledger`, `plans`, `subscriptions`, `pricing_versions`, `orders`, `payments`, `invoices`, `invites`, `coupons`, `coupon_redemptions`, `channels` | 微信 Native 下单/二维码/证书验签/AES-GCM 回调、积分发放、到期与对账、发票交付通知, 优惠券核销、渠道归因/佣金、邀请风控与人工补发 |
+| CMS-001~013 内容运营 | `site: /blog, /blog/:slug, /activities, /activities/:id, /topics/:id`; `admin: /cms` | `/api/public/v1/cms/*`, `/api/v1/me/activity-signups`, `/api/admin/v1/activities/*`, `/api/admin/v1/activity-signups*`, `/api/admin/v1/activity-submissions*`, `/api/admin/v1/topics*`, `/api/admin/v1/banners*`, `/api/admin/v1/notices*`, `/api/admin/v1/faqs*`, `/api/admin/v1/feedback*` | `internal/cms` + `internal/app` + `internal/admin` | `articles`, `activities`, `activity_signups`, `activity_submissions`, `activity_judge_scores`, `topics`, `banners`, `notices`, `faqs`, `feedback`, `feedback_replies` | 内容发布, 报名审核, 赛事征稿/评审/排行榜, 人工专题编排, Banner/公告/FAQ 编辑, 反馈附件 ZIP 归档 |
+| KID-001~009 儿童模式 | `site: /kids/*`; `studio: /profile?tab=guardian` | `/api/public/v1/kids/*`, `/api/v1/me/guardian-consent*` | `internal/identity` + `internal/content` + `internal/ai` | `guardian_consents`, `users`, `organizations` | 监护授权与儿童内容审核 |
+| EDU-001~020 教育平台 | `site: /edu, /edu/courses, /edu/courses/:id, /read/:id`, `studio: /learning, /assignments`; `org-admin: /courses` | `/api/public/v1/edu/*`, `/api/v1/me/assignments*`, `/api/v1/me/course-progress/*`, `/api/v1/me/reading-progress/*`, `/api/org/v1/*`, `/api/org/v1/templates*` | `internal/education` + `internal/orgadmin` | `courses`, `lessons`, `org_templates`, `classes`, `class_members`, `course_lesson_progress`, `assignments`, `submissions`, `schools` | 学情统计、课时完成记录, 跨设备阅读进度 |
+| ADMIN-001~040 平台后台 | `admin: /login, /access, /security, /dashboard, /admins, /users, /works, /reviews, /billing, /ai, /jobs, /cms, /courses, /system` | `/api/admin/v1/*`, `/api/admin/v1/works/batch/*`, `/api/admin/v1/users/batch/status`, `/api/admin/v1/admins*`, `/api/admin/v1/moderation*`, `/api/admin/v1/organizations*`, `/api/admin/v1/courses*`, `/api/admin/v1/tags*`, `/api/admin/v1/export-jobs*`, `/api/admin/v1/system/flags*` | `internal/app` + `internal/admin` 模型 | `admin_users`, `asset_moderation_items`, `courses`, `lessons`, `admin_tags`, `audit_logs`, `feature_flags`, `organizations`, `admin_export_jobs`, `outbox_events`, `job_attempts`, `user_activity_events` | 管理员账号、发布/素材审核、作品及用户批量操作、课程与课时管理、标签体系与专题推荐、机构套餐绑定/批量开通、模型上游成本/毛利、事件级留存分析、异步导出、任务重试、多渠道通知、站点支付/分享配置、审计、功能开关 |
+| ORG-001~012 机构后台 | `org-admin: /login, /session, /access, /dashboard, /members, /courses, /works, /quota, /settings` | `/api/org/v1/*`, `/api/org/v1/assets`, `/api/org/v1/exhibitions*`, `/api/org/v1/templates*`, `/api/org/v1/assignments/{assignmentID}/submissions`, `/api/org/v1/submissions/{submissionID}/review` | `internal/app` + `internal/education` | `organizations`, `org_admins`, `org_members`, `classes`, `assignments`, `submissions`, `org_templates`, `org_exhibitions`, `org_operation_requests`, `org_quotas` | 成员导入、作业提交/点评、跨班展映、租户素材库、教学内容模板、审计 |
+| SYS-001~022 平台基础 | 全站 | `/internal/jobs/{jobID}/process`, `/render/document`, `/render/pdf`, 对象存储代理 `/v1/direct-uploads` 与 `/v1/objects` | `internal/platform` + 各域 | `outbox_events`, `idempotency_keys`, `audit_logs`, `application_state`, `async_worker_tasks`，机构相关表强制 RLS | 持久任务租约/认领/重试/死信、独立 Worker、Chromium 与 FFmpeg、预签名直传、图片转码/CDN、备份恢复、限流（Redis 回退）与告警 |
+| EXT-001~014 外部集成 | 全站 | `/webhooks/*` | `internal/platform/upstream`、`internal/platform/wechatpay`、`internal/ai`、`internal/cms` | `webhook_events`, `payment_event_receipts`, `outbox_events` | 支付回调、上游请求与通知投递 |
 
 ## 5. 后端模块依赖规则
 
@@ -391,57 +421,55 @@ orgadmin  <- education / billing / content
 - 不允许 `content` 直接写 `billing` 表。
 - 不允许 `admin` 直接修改业务表，必须调用对应领域用例。
 - 所有跨域异步事件通过 outbox 和队列传递，禁止在 HTTP 请求里串联长任务。
-- 任何生成任务都必须先经过 `billing` 预扣，再由 `ai` 执行，最后由回调或 worker 结算。
+- 按积分计费的任务由 `billing` 预扣，成功结算，失败或取消释放。服务端 MP4 任务按会员与免费额度判断，使用成功计次。
 - 所有公开作品从 `publications` 读取，不能直接读编辑器草稿。
 
 ## 6. 核心数据表分组
 
 | 分组 | 表 |
 |---|---|
-| 身份 | `users`, `identities`, `sessions`, `roles`, `user_roles`, `organizations`, `org_members` |
+| 身份 | `users`, `identities`, `sessions`, `identity_login_aliases`, `identity_revoked_tokens`, `organizations`, `org_members` |
 | 管理员认证 | `admin_users`, `sessions`, `admin_mfa_factors`, `admin_mfa_enrollments`, `admin_authentication_receipts`, `admin_mfa_command_receipts` |
-| 原领域命令 | `org_operation_requests`, `content_command_receipts` |
-| 内容 | `works`, `books`, `book_pages`, `book_characters`, `library_characters`, `library_character_versions`, `series`, `series_items` |
-| 编辑器 | `editor_documents`, `editor_revisions`, `page_audio`, `canvas_snapshots` |
+| 领域命令 | `org_operation_requests`, `content_command_receipts`, `editor_command_receipts`, `publication_command_receipts`, `content_moderation_command_receipts` |
+| 内容 | `works`, `books`, `book_shots`, `book_characters`, `library_characters`, `library_character_versions`, `series` |
+| 编辑器 | `editor_documents`, `editor_revisions`, `editor_save_receipts`, `page_audio`, `canvas_snapshots` |
+| 导出 | `document_export_requests`, `export_artifacts`, `generated_file_intents`, `admin_export_jobs` |
 | 视频 | `video_projects`, `video_shots`, `video_exports` |
 | 卡牌 | `card_themes`, `card_theme_versions`, `card_sets`, `cards` |
-| 媒体 | `assets`, `asset_variants`, `uploads`, `media_quota` |
+| 媒体 | `assets`, `asset_favorites`, `asset_references`, `media_access_resources`, `media_access_references`, `asset_cleanup_jobs` |
 | AI | `ai_providers`, `ai_models`, `prompt_templates`, `generation_jobs`, `job_attempts`, `usage_records` |
-| 商业化 | `point_accounts`, `point_ledger`, `point_ledger_order_state`, `plans`, `plan_entitlements`, `subscriptions`, `orders`, `payments`, `invoices`, `invites` |
-| 社区 | `publications`, `publication_pages`, `likes`, `favorites`, `reports`, `view_events` |
-| 教育 | `schools`, `courses`, `lessons`, `classes`, `class_members`, `assignments`, `submissions` |
-| 运营 | `articles`, `activities`, `banners`, `notices`, `faqs`, `feature_flags` |
-| 管理 | `admins`, `admin_roles`, `admin_role_bindings`, `audit_logs`, `webhook_events` |
-| 审核 | `asset_moderation_items`, `reviews`, `reports`, `audit_logs` |
-| 系统 | `application_state`, `idempotency_keys`, `outbox_events` |
+| 商业化 | `point_accounts`, `point_ledger`, `point_ledger_order_state`, `plans`, `pricing_versions`, `subscriptions`, `orders`, `payments`, `invoices`, `invites` |
+| 社区 | `publications`, `publication_pages`, `likes`, `favorites`, `comments`, `reports`, `publication_reading_progress`, `view_events` |
+| 教育 | `schools`, `courses`, `lessons`, `classes`, `class_members`, `class_courses`, `course_lesson_progress`, `org_templates`, `org_exhibitions`, `org_quotas`, `assignments`, `submissions` |
+| 运营 | `articles`, `activities`, `banners`, `notices`, `faqs`, `feature_flags`, `notification_templates`, `notification_broadcasts`, `user_notifications` |
+| 管理 | `admin_users`, `admin_tags`, `audit_logs`, `webhook_events` |
+| 审核 | `asset_moderation_items`, `publication_reviews`, `reports`, `audit_logs` |
+| 系统 | `application_state`, `application_state_commits`, `idempotency_keys`, `outbox_events`, `async_worker_tasks` |
 | 存证 | `notary_records` |
 | 实体书 | `print_products`, `print_addresses`, `print_orders` |
 
-## 7. 管理后台路由预留
+## 7. 管理后台路由
 
-| 路由 | 页面 | 所属 API |
-|---|---|---|
-| `/admin/login` | 管理员登录/2FA | `/api/admin/v1/auth/*` |
-| `/admin/security` | 本人账号安全（独立Admin应用内为`/security`） | `/api/admin/v1/auth/mfa/*` |
-| `/admin/dashboard` | 运营仪表盘 | `/api/admin/v1/dashboard` |
-| `/admin/users` | 用户与会员 | `/api/admin/v1/users/*` |
-| `/admin/works` | 作品与审核 | `/api/admin/v1/works/*` |
-| `/admin/reviews` | 内容审核队列 | `/api/admin/v1/reviews/*` |
-| `/admin/reports` | 举报处理 | `/api/admin/v1/reports/*` |
-| `/admin/billing` | 积分、订单、退款、发票 | `/api/admin/v1/billing/*` |
-| `/admin/plans` | 套餐、权益、价格目录 | `/api/admin/v1/plans/*` |
-| `/admin/ai` | 供应商、模型、渠道、提示词 | `/api/admin/v1/ai/*` |
-| `/admin/jobs` | 生成任务和失败重试 | `/api/admin/v1/jobs/*` |
-| `/admin/cms` | 博客、公告、Banner、FAQ | `/api/admin/v1/cms/*` |
-| `/admin/activities` | 活动、报名、赛事 | `/api/admin/v1/activities/*`, `/api/admin/v1/activity-signups/*` |
-| `/admin/education` | 课程、学校、师生 | `/api/admin/v1/education/*` |
-| `/admin/system` | 配置、开关、审计、导出 | `/api/admin/v1/system/*` |
-| `/org/dashboard` | 机构概览 | `/api/org/v1/dashboard` |
-| `/org/members` | 教师、学生、班级 | `/api/org/v1/members/*` |
-| `/org/courses` | 课程、模板、作业、点评 | `/api/org/v1/courses/*`, `/api/org/v1/curriculum-commands/*` |
-| `/org/works` | 校内作品、推荐与跨班展映 | `/api/org/v1/works/*`, `/api/org/v1/exhibitions/*`, `/api/org/v1/exhibition-commands/*` |
-| `/org/quota` | 积分与配额 | `/api/org/v1/quota/*`, `/api/org/v1/quota/commands/*` |
-| `/org/settings` | 机构设置与审计 | `/api/org/v1/settings/*` |
+下表列出各独立应用内部的实际路径。平台和机构的部署前缀分别为 `/admin` 和 `/org` 时，访问地址需加上对应前缀。接口列为各自 API 根路径下的资源。
+
+| 应用 | 应用内路径 | 页面 | 主要 API 资源 |
+|---|---|---|---|
+| Admin | `/login`、`/security` | 登录与动态验证 | `/api/admin/v1/auth/*` |
+| Admin | `/dashboard` | 运营仪表盘 | `dashboard`、`analytics` |
+| Admin | `/admins`、`/users` | 管理员、用户与会员 | `admins`、`users` |
+| Admin | `/works`、`/reviews` | 作品、审核、举报 | `works`、`reviews`、`moderation`、`reports` |
+| Admin | `/billing` | 积分、订单、退款、发票、套餐和定价 | `points`、`orders`、`invoices`、`plans`、`pricing` |
+| Admin | `/ai`、`/jobs` | 模型、生成尝试、费用与重试 | `ai`、`jobs` |
+| Admin | `/cms` | 内容、活动、报名与赛事 | `cms`、`activities`、`activity-signups`、`activity-submissions` |
+| Admin | `/courses` | 课程、机构和学情 | `courses`、`organizations`、`learning-analytics` |
+| Admin | `/system` | 配置、开关、审计、导出 | `system`、`audit`、`export-jobs` |
+| Org Admin | `/login`、`/session` | 机构登录与会话 | `/api/org/v1/auth/*` |
+| Org Admin | `/dashboard` | 机构概览 | `dashboard`、`learning` |
+| Org Admin | `/members` | 教师、学生 | `members`、`member-commands` |
+| Org Admin | `/courses` | 班级、课程、模板、作业、点评 | `classes`、`courses`、`templates`、`assignments`、`submissions`、`operations`、`curriculum-commands` |
+| Org Admin | `/works` | 校内作品、推荐、展映与素材 | `works`、`exhibitions`、`exhibition-commands`、`assets` |
+| Org Admin | `/quota` | 积分与配额 | `quota`、`quota/commands` |
+| Org Admin | `/settings` | 机构设置与审计 | `settings`、`audit` |
 
 ## 8. 代码地图维护规则
 
@@ -458,14 +486,14 @@ orgadmin  <- education / billing / content
 |---|---|
 | `cmd/api` | 启动 `internal/app.Service`，挂载用户、公开、平台后台和机构路由 |
 | `cmd/worker` | 从 PostgreSQL `async_worker_tasks` 认领任务，使用内部 Worker Token 调用 API 业务执行入口 |
-| `cmd/renderer` | 独立监听 Chromium PDF 渲染请求，供 API/部署侧调用 |
+| `cmd/renderer` | 独立 Chromium 渲染服务，提供结构化文档的逐页 PNG 和 PDF |
 | `cmd/backup` | 物理数据库 dump、上传目录和脱敏配置归档，支持安全恢复与对象存储签名 URL 上传下载 |
 | `cmd/migrate` | 执行 `db/migrations`，记录 `schema_migrations` |
 | `internal/app` | 当前演示闭环的领域用例、种子数据、任务执行器、导出生成 |
 | `internal/platform/httpserver` | 统一响应、鉴权、限流、路由与端到端路由测试 |
 | `internal/platform/database` | PostgreSQL 迁移执行、`-- +goose Up` 解析、版本化状态快照、`WithTenant` RLS 上下文与 Worker 任务租约 |
 | `internal/platform/worker` | 独立 Worker 的任务认领、API 调用、重试延期和终态回写 |
-| `internal/platform/renderer` | 独立 renderer HTTP 服务与 headless Chrome PDF 执行 |
+| `internal/platform/renderer` | Chromium 本地与远程调用、结果校验、音频探测及 FFmpeg MP4 合成 |
 | `internal/platform/wechatpay` | 微信支付 v3 请求签名、Native 下单、回调证书验签与资源解密 |
 | `internal/platform/backup` | `pg_dump`/`pg_restore`、tar.gz、校验、防穿越解包和对象存储传输 |
 | `web/apps/site` | Nuxt 公共站、阅读器、博客、活动、会员、教育、儿童模式 |

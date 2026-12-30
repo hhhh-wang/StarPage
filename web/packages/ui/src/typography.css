@@ -1,3 +1,5 @@
+@import "./tokens.css";
+
 :root {
   --font-ui: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
   font-family: var(--font-ui);

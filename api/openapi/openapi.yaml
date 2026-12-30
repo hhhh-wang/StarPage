@@ -294,7 +294,30 @@ paths:
   /api/v1/works/{workID}/video/storyboard/generate: { post: { tags: [Video, Jobs], operationId: generateVideoStoryboard, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/works/{workID}/video/shots/{shotID}/generate: { post: { tags: [Video, Jobs], operationId: generateVideoShot, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: shotID, in: path, required: true, schema: { type: string } }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
   /api/v1/works/{workID}/video/cover/generate: { post: { tags: [Video, Jobs], operationId: generateVideoCover, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
-  /api/v1/works/{workID}/video/export-ticket: { post: { tags: [Video, Export], operationId: createVideoExportTicket, description: 所有镜头必须具备画面才签发票据；缺画面返回 400 且不消耗免费导出额度。票据签发后浏览器负责画面与字幕录制，当前不合成音轨。, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }], responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/works/{workID}/video/export-options:
+    get:
+      tags: [Video, Export]
+      operationId: getVideoExportOptions
+      description: 返回当前作者的服务端合成可用性和已通过审核的本人音轨。
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "200": { $ref: "#/components/responses/VideoExportOptions" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/video/export-ticket:
+    post:
+      tags: [Video, Export]
+      operationId: createVideoExportTicket
+      description: 票据有效时间为封面及镜头录制时长加 15 分钟。同一版本及权益复用有效票据，剩余时间不足以重录并确认时续期。缺画面返回 400。录制完成后使用原票据确认计次。
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }]
+      responses: { "200": { $ref: "#/components/responses/VideoExportTicket" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/works/{workID}/video/export-ticket/{ticketID}/complete:
+    post:
+      tags: [Video, Export]
+      operationId: completeVideoExportTicket
+      description: 仅在浏览器录制得到非空文件后提交。校验作者、项目版本和额度。已完成的票据可在 24 小时内查询原完成时间，重复确认只计一次。
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { name: ticketID, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/VideoExportCompletion" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
   /api/v1/cards:
     post:
       tags: [Cards]
@@ -884,17 +907,52 @@ paths:
                       data: { type: array, items: { $ref: "#/components/schemas/FavoritePublication" } }
         "401": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
-  /api/v1/community/publications/{publicationID}/like: { post: { tags: [Community], operationId: toggleLike, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
-  /api/v1/community/publications/{publicationID}/favorite: { post: { tags: [Community], operationId: toggleFavorite, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/PublicationID" }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+  /api/v1/community/publications/{publicationID}/like:
+    post:
+      tags: [Community]
+      operationId: toggleLike
+      security: [{ BearerAuth: [] }]
+      description: 切换点赞状态并返回 active 和 count。重试携带原幂等键时返回首次结果，后续操作以作品详情为准。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }, { $ref: "#/components/parameters/InteractionKey" }]
+      responses:
+        "200": { $ref: "#/components/responses/CommunityToggle" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/community/publications/{publicationID}/favorite:
+    post:
+      tags: [Community]
+      operationId: toggleFavorite
+      security: [{ BearerAuth: [] }]
+      description: 切换收藏状态并返回 active 和 count。重试携带原幂等键时返回首次结果，后续操作以作品详情为准。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }, { $ref: "#/components/parameters/InteractionKey" }]
+      responses:
+        "200": { $ref: "#/components/responses/CommunityToggle" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/community/publications/{publicationID}/comments:
     post:
       tags: [Community]
       operationId: addComment
       security: [{ BearerAuth: [] }]
-      description: 返回新留言及 status（visible 或 pending）。pending 留言尚未公开，当前作者可以在带令牌的作品详情中查询；其他用户和匿名读取只显示 visible。客户端不应把成功提交一律描述为已公开。
-      parameters: [{ $ref: "#/components/parameters/PublicationID" }]
+      description: 返回新留言及 status（visible 或 pending）。待审核留言仅当前作者可见。重试携带原幂等键时返回同一条留言及其当前审核状态，作品下架或留言已隐藏时返回 404。
+      parameters: [{ $ref: "#/components/parameters/PublicationID" }, { $ref: "#/components/parameters/InteractionKey" }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [content], properties: { content: { type: string, minLength: 2, maxLength: 300 } } } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" } }
+      responses:
+        "201": { $ref: "#/components/responses/CommunityComment" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/community/reports:
     get:
       tags: [Community]
@@ -1031,14 +1089,14 @@ paths:
         嵌套参数和数组中的完整 URL 也视为引用；同地址的查询参数与片段不改变引用身份。
       responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
   /api/v1/exports:
-    get: { tags: [Export], operationId: listExports, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    get: { tags: [Export], operationId: listExports, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/GenerationJobList" } } }
     post:
       tags: [Export, Jobs]
       operationId: createExport
       security: [{ BearerAuth: [] }]
-      description: 提交时冻结当前已保存文档和导出选项，返回异步任务；渲染等待不阻塞编辑保存。可选 requestKey 按作者查询原任务，同键同参数返回原任务，同键不同参数冲突。终态 output 标明 sourceRevision/sourceCapturedAt/sourceHash，PDF/PNG/PPT 保留画布对象，骑马钉按折页顺序拼版；包含声音只适用于剪映草稿。缺少字体、图片、音轨或渲染配置时失败并释放原预扣，不使用示例页代替正式产物。
+      description: 冻结当前已保存文档或视频，异步渲染并返回任务。requestKey 按作者去重，同键不同参数返回 409。文档记录 sourceRevision，MP4 按 expectedUpdatedAt 校验视频项目并记录 sourceUpdatedAt。两者均返回 sourceCapturedAt 和 sourceHash。MP4 可选本人已审核音轨，按订阅权益合成，免费账户成功时扣一次滚动 24 小时额度。失败和取消后释放占位。通过任务中心领取有效期 7 天的文件。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ExportInput" } } } }
-      responses: { "202": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses: { "202": { $ref: "#/components/responses/GenerationJob" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/artifacts/{artifactID}/download:
     get:
       tags: [Export]
@@ -1725,10 +1783,34 @@ paths:
       tags: [Admin, Billing]
       operationId: adminDeliverInvoice
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 billing.write。仅 issued 可交付，邮件需收件邮箱，快递需运单号。已登记相同方式/运单的重复请求返回原记录，不重复发送；不同方式或进行中的并发交付返回冲突。SMTP/Webhook 未配置时仅人工登记，配置后通知发送成功也不证明最终送达。外部结果未确认时不应自动重放。
+      description: 需要 billing.write。登记时间 deliveredAt 与渠道通知 deliveryNotice 分开。相同方式和运单返回原记录，改变方式或运单返回 409。配置渠道时 PostgreSQL 随登记写入 Outbox，提交后投递；pending 期间禁止作废。未配置时仅登记，历史通知没有状态时省略。
       parameters: [{ name: invoiceID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [deliveryType], properties: { deliveryType: { type: string, enum: [email, express] }, trackingNo: { type: string, maxLength: 120 } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200":
+          description: 发票交付登记
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [id, status, deliveryType, deliveredAt]
+                        properties:
+                          id: { type: string }
+                          status: { type: string, const: issued }
+                          deliveryType: { type: string, enum: [email, express] }
+                          trackingNo: { type: string }
+                          deliveredAt: { type: string, format: date-time }
+                          deliveryNotice: { type: string, enum: [pending, sent, failed, skipped], description: 等待通知、渠道已接收、通知失败或仅登记 }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/admin/v1/plans:
     get: { tags: [Admin, Billing], operationId: adminListPlans, security: [{ AdminBearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
   /api/admin/v1/plans/{planID}:
@@ -2295,7 +2377,7 @@ paths:
       tags: [Admin]
       operationId: adminCreateExportJob
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效管理员的 data.export；创建异步 CSV 任务，立即返回 ID。可选 requestKey 按当前管理员隔离，同键同表返回原任务，不同表返回 409。生成与下载重新核对权限；完成后产物保留 24 小时。外部归档失败返回明确失败状态，不泄露内部地址。
+      description: 需要当前管理员的 data.export。按管理员及 requestKey 去重，同键不同表返回 409。PostgreSQL 模式下任务与队列同事务提交，冻结 CSV 后按 jobID 幂等归档，已保存归档回执的任务仅恢复本地提交。文件自生成起保留 24 小时，状态为 succeeded 且下载时通过权限检查才可取回。
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [table], properties: { table: { type: string, enum: [users, orders, ledger, audits, works, feedback] }, requestKey: { type: string, minLength: 16, maxLength: 128 } } } } } }
       responses: { "202": { $ref: "#/components/responses/ExportJob" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/export-jobs/{jobID}:
@@ -2761,6 +2843,12 @@ components:
     JobID: { name: jobID, in: path, required: true, schema: { type: string } }
     ToolKey: { name: toolKey, in: path, required: true, schema: { type: string } }
     PublicationID: { name: publicationID, in: path, required: true, schema: { type: string } }
+    InteractionKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: 每次主动操作使用新标识，重试沿用原标识。同一用户的标识保留 7 天，跨作品、操作或留言内容复用返回 409。旧客户端省略时每次独立处理。
+      schema: { type: string, minLength: 8, maxLength: 100, pattern: '^[A-Za-z0-9_-]+$' }
     AssetID: { name: assetID, in: path, required: true, schema: { type: string } }
     ArtifactID: { name: artifactID, in: path, required: true, schema: { type: string } }
     OrderID: { name: orderID, in: path, required: true, schema: { type: string } }
@@ -2806,6 +2894,15 @@ components:
     CreatorVideo:
       description: 原视频命令返回的完整项目和镜头
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/VideoProject" } } }] } } }
+    VideoExportOptions:
+      description: 可选的合成方式与音轨
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/VideoExportOptions" } } }] } } }
+    VideoExportTicket:
+      description: 本地录制所需的完整镜头和票据
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/VideoExportTicket" } } }] } } }
+    VideoExportCompletion:
+      description: 作者在本机录制完成的确认记录
+      content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/VideoExportCompletion" } } }] } } }
     GenerationJob:
       description: 当前作者本人的生成任务，包含服务端只读来源绑定
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/GenerationJob" } } }] } } }
@@ -2970,6 +3067,26 @@ components:
     BillingOrder:
       description: 当前订单
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/BillingOrder" } } }] } } }
+    CommunityToggle:
+      description: 当前操作后的点赞或收藏状态和数量
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/FavoriteToggle" }
+    CommunityComment:
+      description: 作者本次提交或用原请求标识找回的留言
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/CommunityComment" }
     Ok:
       description: 成功
       content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } }
@@ -3148,6 +3265,18 @@ components:
       properties:
         active: { type: boolean }
         count: { type: integer, minimum: 0 }
+    CommunityComment:
+      type: object
+      required: [id, publicationId, userId, userName, content, status, createdAt]
+      properties:
+        id: { type: string }
+        publicationId: { type: string }
+        userId: { type: string }
+        userName: { type: string }
+        userAvatar: { type: string }
+        content: { type: string }
+        status: { type: string, enum: [visible, pending] }
+        createdAt: { type: string, format: date-time }
     ProfilePatch:
       type: object
       properties:
@@ -3199,10 +3328,48 @@ components:
     VideoProjectPatch:
       type: object
       properties: { step: { type: integer, minimum: 1, maximum: 4 }, theme: { type: string }, genre: { type: string }, script: { type: string }, summary: { type: string }, moral: { type: string }, style: { type: string }, ratio: { type: string, enum: ["16:9", "9:16", "1:1"] }, duration: { type: number }, voice: { type: string }, musicId: { type: string }, musicTitle: { type: string }, subtitleStyle: { type: string, enum: [candy, minimal, storybook] }, subtitleFontSize: { type: integer, minimum: 28, maximum: 64 }, subtitlePosition: { type: string, enum: [top, middle, bottom] }, coverTitle: { type: string }, coverSubtitle: { type: string }, coverUrl: { type: string }, agreementAccepted: { type: boolean }, agreementVersion: { type: string }, shots: { type: array, items: { $ref: "#/components/schemas/VideoShot" } }, requestKey: { $ref: "#/components/schemas/ContentRequestKey" }, expectedUpdatedAt: { type: string, format: date-time } }
+    VideoExportOptions:
+      type: object
+      required: [server, audio]
+      properties:
+        server: { type: boolean }
+        audio:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties: { id: { type: string }, name: { type: string } }
+    VideoExportCompletion:
+      type: object
+      required: [ticketId, completedAt]
+      properties: { ticketId: { type: string }, completedAt: { type: string, format: date-time } }
     VideoExportTicket:
       type: object
-      required: [allowed, format, width, height, watermark, expiresAt, project, shots]
-      properties: { allowed: { type: boolean }, format: { type: string }, width: { type: integer }, height: { type: integer }, watermark: { type: boolean }, remaining: { type: integer }, expiresAt: { type: string, format: date-time }, project: { $ref: "#/components/schemas/VideoProject" }, shots: { type: array, items: { type: object, properties: { id: { type: string }, imageUrl: { type: string }, narration: { type: string }, subtitle: { type: string }, duration: { type: number }, transition: { type: string }, transitionDuration: { type: number } } } } }
+      required: [ticketId, allowed, format, width, height, watermark, remaining, expiresAt, project, shots]
+      properties:
+        ticketId: { type: string, minLength: 1 }
+        allowed: { type: boolean }
+        format: { type: string }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        watermark: { type: boolean }
+        remaining: { type: integer, enum: [-1, 1], description: "免费可录 1 次，会员不限次数为 -1" }
+        expiresAt: { type: string, format: date-time }
+        project: { $ref: "#/components/schemas/VideoProject" }
+        shots:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id, imageUrl, narration, subtitle, duration, transition, transitionDuration]
+            properties:
+              id: { type: string }
+              imageUrl: { type: string }
+              narration: { type: string }
+              subtitle: { type: string }
+              duration: { type: number }
+              transition: { type: string }
+              transitionDuration: { type: number }
     CardThemeInput:
       type: object
       required: [name, prompt]
@@ -4212,6 +4379,7 @@ components:
         size: { type: integer }
         artifactId: { type: string }
         archiveUrl: { type: string }
+        archiveRequested: { type: boolean, description: 创建时是否要求归档 }
         error: { type: string }
         createdBy: { type: string }
         createdAdminId: { type: string }
@@ -4505,6 +4673,21 @@ components:
       type: object
       required: [items, total, page, pageSize]
       properties: { items: { type: array, items: { $ref: "#/components/schemas/AdminJob" } }, total: { type: integer }, page: { type: integer }, pageSize: { type: integer } }
+    JobAttempt:
+      type: object
+      required: [attempt, provider, model, status, startedAt, costMicros]
+      properties:
+        attempt: { type: integer, minimum: 1 }
+        provider: { type: string }
+        model: { type: string }
+        status: { type: string, enum: [running, succeeded, failed, canceled] }
+        error: { type: string }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+        timeoutSeconds: { type: integer, minimum: 1 }
+        timedOut: { type: boolean }
+        costMicros: { type: integer, format: int64, minimum: 0 }
+        costSource: { type: string, enum: [reported, estimated, local, fallback] }
     AdminJob:
       type: object
       required: [id, ownerId, capability, provider, model, status, progress, stage, input, cost, originalCost, attempts, queueName, createdAt]
@@ -4527,7 +4710,13 @@ components:
         output: { type: object }
         cost: { type: integer, format: int64 }
         originalCost: { type: integer, format: int64 }
-        costMicros: { type: integer, format: int64 }
+        costMicros: { type: integer, format: int64, minimum: 0, description: 各次尝试累计上游费用，单位为人民币微元 }
+        costSource: { type: string, enum: [reported, estimated, local, fallback, mixed], description: 供应商回传、配置估算、本地处理、本地降级或多次尝试混合，历史来源未知时省略 }
+        attemptHistory:
+          type: array
+          readOnly: true
+          description: 持久化模式的后台任务详情按执行顺序返回已记录的尝试。
+          items: { $ref: "#/components/schemas/JobAttempt" }
         attempts: { type: integer }
         queueName: { type: string }
         error: { type: string }
@@ -4611,7 +4800,26 @@ components:
     ExportInput:
       type: object
       required: [workId, format]
-      properties: { workId: { type: string }, format: { type: string, enum: [pdf, png, ppt, saddle, capcut] }, resolution: { type: string, enum: [720p, 1080p, 2k, 4k] }, watermark: { type: boolean }, bleed: { type: boolean }, includeAudio: { type: boolean, description: 仅剪映草稿支持；会包含当前已有可读音轨并验证实际时长，静态格式传 true 返回 400。 }, requestKey: { type: string, minLength: 1, maxLength: 100 } }
+      properties:
+        workId: { type: string }
+        format: { type: string, enum: [pdf, png, ppt, saddle, capcut, mp4] }
+        resolution: { type: string, enum: [720p, 1080p, 2k, 4k] }
+        watermark: { type: boolean }
+        bleed: { type: boolean }
+        includeAudio: { type: boolean, description: 仅剪映草稿使用，核验全部音轨的实际时长。 }
+        requestKey: { type: string, minLength: 1, maxLength: 100 }
+        expectedUpdatedAt: { type: string, format: date-time, description: 已保存的视频项目版本。 }
+        narrationAssetId: { type: string, description: 整片旁白素材 ID，封面结束后播放。 }
+        musicAssetId: { type: string, description: 配乐素材 ID，循环至片尾。 }
+      if: { properties: { format: { const: mp4 } } }
+      then:
+        required: [expectedUpdatedAt]
+        properties:
+          resolution: { enum: [720p, 1080p] }
+          includeAudio: { const: false }
+          bleed: { const: false }
+      else:
+        properties: { expectedUpdatedAt: false, narrationAssetId: false, musicAssetId: false }
     AdminDashboard:
       type: object
       required: [users, newUsers, works, publishedWorks, jobs, succeededJobs, failedJobs, runningJobs, queuedJobs, canceledJobs, pendingReviews, openReports, trend]

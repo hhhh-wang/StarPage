@@ -458,7 +458,7 @@ func (s *Service) ensurePublicationAssetsApprovedLocked(work *content.Work, page
 		if !referenced {
 			continue
 		}
-		if work.OwnerID != "" && asset.OwnerID != work.OwnerID && !s.mediaPubliclyReferencedLocked(*asset, work.ID) {
+		if work.OwnerID != "" && asset.OwnerID != work.OwnerID && !s.mediaPubliclyReferencedLocked(media.ResourceAsset, asset.ID, work.ID) {
 			return apperr.Forbidden("作品包含无权公开的私有素材，请重新选择素材")
 		}
 		switch asset.Status {

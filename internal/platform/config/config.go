@@ -80,6 +80,7 @@ type Config struct {
 	UploadDir                  string
 	ChromePath                 string
 	FFprobePath                string
+	FFmpegPath                 string
 	GlobalAPILimit             int
 	GlobalAPIWindow            time.Duration
 }
@@ -157,6 +158,7 @@ func Load() Config {
 		UploadDir:                  valueOrDefault("UPLOAD_DIR", "data/uploads"),
 		ChromePath:                 os.Getenv("CHROME_PATH"),
 		FFprobePath:                os.Getenv("FFPROBE_PATH"),
+		FFmpegPath:                 os.Getenv("FFMPEG_PATH"),
 		GlobalAPILimit:             intValueOrDefault("GLOBAL_API_RATE_LIMIT", 3000, 1),
 		GlobalAPIWindow:            time.Duration(intValueOrDefault("GLOBAL_API_RATE_WINDOW_SECONDS", 60, 1)) * time.Second,
 	}
@@ -189,7 +191,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("NOTIFICATION_UPSTREAM_PRIVATE_HOSTS must contain exact host names or IP addresses")
 	}
 	notificationPolicy := upstream.Policy{PrivateHosts: c.NotificationPrivateHosts}
-	for name, value := range map[string]string{"SMS_WEBHOOK_URL": c.SMSWebhookURL, "WECHAT_WEBHOOK_URL": c.WeChatWebhookURL, "EXPRESS_WEBHOOK_URL": c.ExpressWebhookURL} {
+	for name, value := range map[string]string{"SMS_WEBHOOK_URL": c.SMSWebhookURL, "WECHAT_WEBHOOK_URL": c.WeChatWebhookURL, "EXPRESS_WEBHOOK_URL": c.ExpressWebhookURL, "EXPORT_ARCHIVE_URL": c.ExportArchiveURL} {
 		if value == "" {
 			continue
 		}

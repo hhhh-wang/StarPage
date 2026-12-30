@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,8 +29,9 @@ type SpeechRequest struct {
 }
 
 type SpeechResult struct {
-	Body     []byte
-	MimeType string
+	Body       []byte
+	MimeType   string
+	CostMicros *int64
 }
 
 type SpeechProvider interface {
@@ -108,7 +110,11 @@ func (g *SpeechGateway) Synthesize(ctx context.Context, input SpeechRequest) (Sp
 		if mimeType == "" {
 			return SpeechResult{}, errors.New("speech provider returned an unsupported audio type")
 		}
-		return SpeechResult{Body: data, MimeType: mimeType}, nil
+		var reported *int64
+		if value, err := strconv.ParseInt(strings.TrimSpace(response.Header.Get("X-Cost-Micros")), 10, 64); err == nil && value >= 0 {
+			reported = &value
+		}
+		return SpeechResult{Body: data, MimeType: mimeType, CostMicros: reported}, nil
 	}
 	var decoded struct {
 		AudioBase64 string `json:"audioBase64"`
@@ -128,7 +134,7 @@ func (g *SpeechGateway) Synthesize(ctx context.Context, input SpeechRequest) (Sp
 	if mimeType == "" {
 		return SpeechResult{}, errors.New("speech provider returned an unsupported audio type")
 	}
-	return SpeechResult{Body: audio, MimeType: mimeType}, nil
+	return SpeechResult{Body: audio, MimeType: mimeType, CostMicros: ReportedCost(data)}, nil
 }
 
 func NormalizeSpeechMimeType(value string) string {

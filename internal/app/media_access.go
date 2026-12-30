@@ -24,7 +24,7 @@ func (s *Service) mediaResourceContext(ctx context.Context, principal media.Acce
 		return value, repositoryReadError(err)
 	}
 	s.mu.RLock()
-	state, _, _ := s.snapshotLocked()
+	state := s.mediaStateLocked()
 	payload, err := json.Marshal(state)
 	if err != nil {
 		s.mu.RUnlock()
@@ -34,7 +34,9 @@ func (s *Service) mediaResourceContext(ctx context.Context, principal media.Acce
 	visibleMembers := map[string]bool{}
 	switch principal.Kind {
 	case media.AccessUser:
-		_, err = s.currentUserLocked(actor.UserID)
+		if _, userErr := s.currentUserLocked(actor.UserID); userErr != nil {
+			err = userErr
+		}
 	case media.AccessAdmin:
 		account := s.admins[actor.AdminID]
 		if account == nil || account.Status != identity.StatusActive || actor.OrganizationID != "" {
@@ -99,15 +101,17 @@ func (s *Service) mediaResourceContext(ctx context.Context, principal media.Acce
 	return value, nil
 }
 
-func (s *Service) mediaPubliclyReferencedLocked(asset media.Asset, exceptWorkID string) bool {
-	state, _, _ := s.snapshotLocked()
-	publications := make(map[string]*editor.Publication, len(state.Publications))
-	for id, publication := range state.Publications {
-		if publication.WorkID != exceptWorkID {
-			publications[id] = publication
+func (s *Service) mediaPubliclyReferencedLocked(kind, resourceID, exceptWorkID string) bool {
+	state := s.mediaStateLocked()
+	if exceptWorkID != "" {
+		publications := make(map[string]*editor.Publication, len(state.Publications))
+		for id, publication := range state.Publications {
+			if publication.WorkID != exceptWorkID {
+				publications[id] = publication
+			}
 		}
+		state.Publications = publications
 	}
-	state.Publications = publications
 	body, err := json.Marshal(state)
 	if err != nil {
 		return false
@@ -117,7 +121,7 @@ func (s *Service) mediaPubliclyReferencedLocked(asset media.Asset, exceptWorkID 
 		return false
 	}
 	for _, ref := range projection.References {
-		if ref.ID == asset.ID && ref.Scope == media.AccessPublic {
+		if ref.Kind == kind && ref.ID == resourceID && ref.Scope == media.AccessPublic {
 			return true
 		}
 	}

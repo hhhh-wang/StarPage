@@ -126,6 +126,9 @@ func (s *Service) saveCommittedDocument(userID, workID string, input editor.Docu
 		}
 		return nil, apperr.ServiceUnavailable("文档保存失败，本地版本未推进，请稍后重试")
 	}
+	if s.dirty {
+		s.confirmStateBodiesLocked(state, artworkBodies, artifactBodies)
+	}
 	s.documents[workID] = &document
 	s.works[workID] = &workCopy
 	s.revisions[workID] = state.Revisions[workID]

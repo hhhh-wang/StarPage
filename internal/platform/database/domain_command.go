@@ -74,7 +74,7 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 	seen := map[string]bool{}
 	parents := map[string]bool{}
 	for _, patch := range patches {
-		if len(patch.Path) == 0 || len(patch.Path) > 2 || seen[strings.Join(patch.Path, "\x00")] {
+		if len(patch.Path) == 0 || len(patch.Path) > 3 || seen[strings.Join(patch.Path, "\x00")] {
 			return errors.New("domain compatibility patch is invalid")
 		}
 		seen[strings.Join(patch.Path, "\x00")] = true
@@ -85,8 +85,8 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 			args = append(args, patch.Path)
 			pathArg := fmt.Sprintf("$%d::text[]", len(args))
 			expression = `(` + expression + ` #- ` + pathArg + `)`
-			if len(patch.Path) == 2 {
-				parents[patch.Path[0]] = true
+			if len(patch.Path) > 1 {
+				parents[strings.Join(patch.Path[:len(patch.Path)-1], "\x00")] = true
 			}
 			continue
 		}
@@ -96,19 +96,18 @@ func (s *StateStore) runDomainCommand(ctx context.Context, change func(pgx.Tx) (
 		}
 		args = append(args, patch.Path, string(body))
 		pathArg, valueArg := fmt.Sprintf("$%d::text[]", len(args)-1), fmt.Sprintf("$%d::jsonb", len(args))
-		if patch.CreateParent && len(patch.Path) != 2 {
+		if patch.CreateParent && len(patch.Path) < 2 {
 			return errors.New("domain patch parent is invalid")
 		}
-		if patch.CreateParent && !parents[patch.Path[0]] {
-			if len(patch.Path) != 2 {
-				return errors.New("domain patch parent is invalid")
+		for level := 1; level < len(patch.Path); level++ {
+			parent := patch.Path[:level]
+			key := strings.Join(parent, "\x00")
+			if patch.CreateParent && !parents[key] {
+				args = append(args, parent)
+				parentArg := fmt.Sprintf("$%d::text[]", len(args))
+				expression = `jsonb_set(` + expression + `,` + parentArg + `,COALESCE(NULLIF(payload #> ` + parentArg + `,'null'::jsonb),'{}'::jsonb),true)`
 			}
-			args = append(args, patch.Path[:1])
-			parentArg := fmt.Sprintf("$%d::text[]", len(args))
-			expression = `jsonb_set(` + expression + `,` + parentArg + `,COALESCE(NULLIF(payload #> ` + parentArg + `,'null'::jsonb),'{}'::jsonb),true)`
-		}
-		if len(patch.Path) == 2 {
-			parents[patch.Path[0]] = true
+			parents[key] = true
 		}
 		value := valueArg
 		if patch.Append && patch.Prepend {

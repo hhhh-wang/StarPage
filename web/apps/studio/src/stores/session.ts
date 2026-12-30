@@ -14,6 +14,7 @@ type SessionState = {
   plan: Plan | null;
   subscription: Subscription | null;
   stats: Record<string, number>;
+  unreadNotifications: number | null;
 };
 
 export const useSessionStore = defineStore("session", {
@@ -27,10 +28,14 @@ export const useSessionStore = defineStore("session", {
     plan: null,
     subscription: null,
     stats: {},
+    unreadNotifications: null,
   }),
   getters: {
     displayName: (state) => state.user?.nickname || "创作者",
     balance: (state) => state.account?.balance ?? 0,
+    formattedBalance(): string {
+      return this.balance.toLocaleString("zh-CN");
+    },
     initial: (state) => (state.user?.nickname || "星").slice(0, 1),
   },
   actions: {
@@ -42,6 +47,7 @@ export const useSessionStore = defineStore("session", {
       this.token = session.accessToken;
       this.signedIn = true;
       this.user = session.user;
+      this.unreadNotifications = null;
       this.account = session.account;
       this.plan = session.plan ?? null;
       this.subscription = session.subscription ?? null;
@@ -141,6 +147,7 @@ export const useSessionStore = defineStore("session", {
         plan: null,
         subscription: null,
         stats: {},
+        unreadNotifications: null,
       });
     },
   },

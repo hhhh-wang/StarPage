@@ -10,6 +10,115 @@
 - 现有功能清单要求保持可用，页面数据来自真实 API。
 - 每组页面完成类型检查和构建后，必须在实际路由验收桌面/平板及必要的移动端和失败路径；源码与构建检查不能代替浏览器证据。
 
+## 第四十九组　四端界面、原创配图和多页导出
+
+| 入口 | 界面与操作 | 仓库内的复核入口 |
+|---|---|---|
+| 公共站 · 19 个主路由 | 首页入口、广场、系列与专题、阅读、儿童、教育、博客、活动、会员、登录、协议、关于与存证。系列或专题封面失败后顺序尝试可读作品，最后使用书架插图。另测注册、找回密码、登录态导航和失效地址的 HTTP 404 与返回操作 | `web/apps/site/tests/public.browser.cjs`、`public.test.cjs`、`reader-tests.cjs` |
+| 创作台 · 34 个页面场景 | 32 个已登录入口及登录、注册。新建与继续创作分别检查，覆盖 13 种工具、编辑器、视频、卡牌、资料、学习、素材、余额与任务。灵感示例填入后焦点回到输入框，生成请求次数为零。语音克隆页提供历史核对和语音合成入口。卡牌纹样标记待创作状态 | `web/apps/studio/tests/studio.browser.cjs`、`pages.test.cjs`、`document-fonts.test.cjs` 和内容操作用例 |
+| 平台后台 · 14 个页面 | 登录、权限、账号安全、运营、用户、管理员、作品、审核、计费、模型、任务、内容、课程和系统。作品表在窄屏保留选择、封面、作者、更新时间和操作，审核媒体与音频可分别重试 | `web/apps/admin/tests/browser.test.cjs` 及同目录的 `*.browser.test.cjs` |
+| 机构后台 · 9 个页面 | 登录、会话恢复、权限、概览、成员、课程、作品、配额与设置。班级筛选、作业点评、作品预览、媒体权限和退出恢复使用机构身份 | `web/apps/org-admin/tests/*.browser.cjs` |
+| 示例内容与媒体 | 36 幅界面插图、90 幅内置内容插图，另有 9 份缩小版本。按引用和归属读取，延迟媒体靠近视口时解析。验证并发复用、取消、账号变化、解码失败、富文本单张补载及历史画稿保留 | `internal/app/seed_artwork_test.go`、`web/packages/api-client/tests/request-trace.test.cjs`、四端媒体浏览器用例 |
+| 作品与导出 | 阅读、编辑、审核和校内预览使用同一坐标与文字样式。窄屏横向预览把工具和旁白移到画布侧面。多页导出时每次将下一页排在视口顶部，普通 PDF 恢复全书，骑马钉按页图拼版 | `internal/platform/renderer/document_test.go`、`renderer/tests/render-document.test.mjs` |
+
+### 本轮实测
+
+- 使用四端生产构建、真实 Nuxt SSR、Chrome 和隔离接口，按应用计 76 个入口与场景。扩展测量覆盖公共站 170 组、创作台 272 组、平台 166 组和机构 105 组，共 713 组页面、弹窗与视口组合。主检查宽度为 320、390、600、768、880、1024 和 1440 像素，公共站与创作台另测 1180 像素等断点。
+- 上述样本的页面宽度均在视口内。额外核对了可见按钮与链接的可访问名称，以及可确定纯色底的文字和输入提示对比度。复查窄屏表头的视觉隐藏、页缩略图和预览中按作品比例缩放的文字。图片底色、透明叠层和用户作品内的文字需结合实拍检查。
+- 另用 Chrome 模拟触屏，在 360 × 800、844 × 390 和 820 × 1180 下核对 282 组页面与弹窗。公共站扩大了公告、页脚和活动榜单的链接触控区。创作台用 10 个宽度检查角色、分镜、素材与音频在 6 种数据状态下的配图和按钮。
+- 全屏编辑器的首次 Tab 聚焦“保存并返回作品”。另对 8 组低高度窗口逐键检查，页列的关闭、添加和复制按钮均可到达。宽度至少 568 像素且高度至多 540 像素时，页列竖排，支持上下与左右方向键。测试包含 568 × 320、844 × 390 和 1024 × 440 下的实际点击位置。
+- 创作台入口 CSS 从 146,922 字节降至 27,295 字节，gzip 后从 25,956 字节降至 6,525 字节。按页面加载的 CSS 计入总量后，构建目录下所有 CSS 从 473,490 字节降至 441,826 字节。
+- 使用 Go 初始化的示例内容检查公开阅读、课程与活动。对《月亮邮递员》在四端测量 52 次，含 4 个宽度下的 16 个封面。换算回设计坐标后，标题位置及尺寸的最大偏差小于 0.08 像素。另测 22 种窗口与 5 种画幅的 110 个组合，预览画布均在可用区域内。
+- 正式渲染器连续三轮导出 5 本书、每轮 35 页，逐页解码的 PNG 像素一致。按相同分辨率回读普通 PDF 的 35 页及骑马钉的 4 个对页，核对页序、画面和白带。新增 `TestDocumentRendererPaintsEveryRowAcrossPages` 用多种宽高逐行检查，另测损坏媒体、缺少字体和取消。扩展测量及整书比较为本次专项检查。
+
+### 验证命令与边界
+
+按[开发文档的复核入口](../README.md)运行。四端类型检查、构建、`go test ./...`、`go vet ./...`、Compose 配置和 OpenAPI 契约校验通过。
+
+| 命令 | 结果 |
+|---|---|
+| `pnpm -r --if-present run test:pages` | 公共站 56、创作台 175、平台 122、机构 76，共 429 项通过 |
+| `node --test --test-concurrency=1` 加四端 20 个浏览器用例文件 | 含路由子测试共 130 项通过 |
+| `node --test web/packages/api-client/tests/request-trace.test.cjs` | 12 项通过 |
+| 设置 `CHROME_PATH` 后运行 `node --test renderer/tests/render-document.test.mjs` | 2 项通过 |
+| 隔离 PostgreSQL 16、Chrome、FFmpeg 下运行 `go test -json -count=1 -p=1 -timeout 65m ./...` | 1,065 项通过。Windows 跳过的父目录符号链接用例 `TestLocalFilesRejectParentSymlinkEscape` 在 Linux 隔离环境单独通过 |
+
+演示内容适用于新初始化和缺少创作目录的存档。已有作品和发布快照沿用原媒体。浏览器用例的业务数据来自隔离接口或 Go 示例响应，数据库权限、真实 HTTP 及事务由 Go 集成测试覆盖。生产供应商、短信、支付、真实租户流量、其他浏览器与实体移动设备仍待联调。功能待办见[功能清单第 23.1 节](../product/FEATURE_CATALOG.md)。
+
+## 第四十八组　机构操作恢复、社区互动、后台投递与视频合成
+
+| 入口 | 核对内容 | 测试入口 |
+|---|---|---|
+| 机构后台课程与作业 | 创建班级、发布作业时丢失响应，先核对原操作。仅在回执明确缺失时允许人工确认结束恢复。业务列表读取失败继续保留标识。点评按当前租户和 `assignment.review` 校验 | `org-admin/tests/curriculum.test.cjs`、`curriculum.browser.cjs` |
+| 公共站、阅读与工作台收藏 | 读者可对其他作者作品点赞、收藏或留言。历史回执保留当前计数。点赞和收藏交替操作沿用各自标识，切换账号清除旧预览和等待状态。素材列表失败时仍可核对作品收藏。正文变化和作品下架均复核 | `community_interactions_test.go`、`community_interactions_postgres_test.go`、`public.browser.cjs`、`studio.browser.cjs` |
+| 平台发票 | 交付登记回滚时外发 0 次。成功登记后才发送，页面区分待处理、成功、失败及跳过 | `TestPostgresInvoiceDispatchAfterRollback`、`admin/tests/browser.test.cjs` |
+| 平台 CSV 导出 | 归档使用冻结文件和稳定请求标识。模拟外部回执已保存、业务终态回滚，重启后恢复，同一归档端点共接收 1 次 | `TestPostgresExportDispatchRestoresReceiptAfterRollback`、`system-console.browser.test.cjs` |
+| 生成任务与费用 | 对比本地、估算、明确回传零费用、上游失败降级、取消和租约接管。接管后保留两次执行，只结算有效回执。平台详情展示每次执行及费用来源 | `cost_test.go`、`generation_plan_postgres_test.go`、`admin/tests/browser.test.cjs` |
+| 视频创作与任务中心 | 提交断网后刷新找回原任务，明确查空可复用原版本重试。领票、等待画面和等待编码都可停止，编码器异常会释放轨道。确认断网、超时、限流或回执不完整时，保留当前页面的成片，用原票据重试。首选编码为空时复用票据更换编码，Chrome 下载后解码得到 640 × 360 画面 | `video-content-operations.test.cjs`、`pages.test.cjs`、`video-content-operations.browser.cjs` |
+| 工作台订单恢复 | 分别在查询中、明确查空和重新打开购买进度时核对请求次数。手动重试保持原标识和商品，显示实付 ¥19.00，付款请求为 0 次 | `studio/tests/studio.browser.cjs` |
+
+### 数据库与渲染
+
+- 迁移 `000080` 至 `000082` 验证空库回退、普通角色读取、旧任务回填及有业务凭据时拒绝有损降级。运营群发、发票和归档按各自主题核对投递记录。
+- 画稿增量保存保留旧版本登记。旧封面缺少归属时校验已有媒体记录后补录。作者、资源或内容不匹配的补录会被拒绝。旧版缺少摘要的文件重新进入登记流程。
+- 使用隔离 PostgreSQL、Chromium 和 FFmpeg 生成并解码 5.60 秒、1280 × 720、H.264 / AAC 的 MP4。排队后改字幕、合成期间另一个实例将草稿改为竖屏，下载成片保留原横屏和冻结字幕，重启后可读到新草稿。
+- 单独验证三种画幅字幕边界、200 镜头滤镜文件、静音竖屏、损坏音轨、取消、素材变化和缺少渲染器。声轨使用本地测试信号。浏览器页面使用当前构建与隔离接口，真实 API、权限和事务另由 Go 集成测试验证。
+- 真实 SMTP、快递、税务、外部归档、模型供应商账单及生产升级待联调。外部服务接收至本地保存回执之间的重试仍取决于渠道去重。
+
+### 本组验证结果
+
+- `go test ./...`、`go vet ./...`、`docker compose config --quiet`、`git diff --check` 通过。对涉及的 68 个 Go 文件运行 `gofmt -l`，全部符合格式。
+- 按[隔离测试配置](../README.md)运行 `go test -count=1 -json -p=1 -timeout=3600s ./...`。PostgreSQL 16 全量回归按顶层用例统计，711 项通过、0 项失败。Windows 缺少目录符号链接创建权限，`TestLocalFilesRejectParentSymlinkEscape` 跳过。
+- 常规环境下执行 `go test -race -count=1 -p=2 -timeout=900s ./internal/ai ./internal/video ./internal/app ./internal/platform/database ./internal/platform/httpserver ./internal/platform/renderer ./internal/platform/worker`，7 个包通过竞争检测。
+- `python api/openapi/verify_contracts.py` 通过，OpenAPI 含 357 个唯一路径和 2246 个本地引用。另核对 335 个功能编号、19 组功能域、代码地图中的接口与表名、82 个迁移文件及本地文档链接。
+- `pnpm typecheck`、`pnpm build:web` 通过。`pnpm -r --if-present run test:pages` 共 427 项通过，Site 55、Studio 174、Admin 122、Org Admin 76。
+- 对四端当前构建执行 `node --test --test-concurrency=1`，传入[浏览器脚本清单](../README.md)中的 20 个入口。Chrome 共 117 项通过、0 项失败、0 项跳过。会员购买查询和两条录制用例另连续通过 3 轮。
+- 早期回归在等待录制确认时出现过超时。增加诊断后观察到首选编码器返回空文件，现已验证备用编码成功、两种编码均为空和票据即将过期三种情况。订单用例曾在查询返回前后读到不同的按钮状态，现通过隔离接口控制响应时机，分别验证等待和查空状态。
+
+<details>
+<summary>本组改动文件共 113 份，修改 85 份，新增 28 份</summary>
+
+| 目录 | 修改 | 新增 |
+|---|---|---|
+| `.` | `.env.example`、`README.md` | — |
+| `api/openapi` | `openapi.yaml` | — |
+| `db/migrations` | — | `000080_business_dispatch.sql`、`000081_generation_attempts.sql`、`000082_video_exports.sql` |
+| `db` | `README.md` | — |
+| `deploy` | `README.md` | — |
+| `docs/architecture` | `BACKEND_REFACTOR.md`、`CODE_MAP.md`、`EXTERNAL_INTEGRATIONS.md`、`IMPLEMENTATION_STATUS.md`、`PROJECT_STRUCTURE.md` | — |
+| `docs/product` | `FEATURE_CATALOG.md` | — |
+| `docs` | `README.md` | — |
+| `docs/verification` | `UI_OPTIMIZATION.md`、`UI_TYPOGRAPHY.md` | — |
+| `internal/admin` | `model.go` | `dispatch.go` |
+| `internal/ai` | `execution.go`、`model.go`、`speech.go` | `cost_test.go`、`cost.go` |
+| `internal/app` | `admin_export_jobs.go`、`billing.go`、`community.go`、`document_export_postgres_test.go`、`document_export.go`、`editor_repository.go`、`editor.go`、`export_archive.go`、`external_notifications.go`、`generated_file_cleanup_test.go`、`generation_plan_postgres_test.go`、`generation_plan.go`、`jobs.go`、`media_access.go`、`persistence.go`、`seed.go`、`service.go`、`video.go` | `community_interactions.go`、`dispatch_postgres_test.go`、`dispatch.go`、`invoice_delivery.go`、`video_export_postgres_test.go`、`video_export_quota.go`、`video_export.go` |
+| `internal/billing` | `model.go` | `invoice_delivery.go` |
+| `internal/community` | — | `interaction.go` |
+| `internal/media` | `snapshot_references.go` | — |
+| `internal/platform/config` | `config.go` | — |
+| `internal/platform/database` | `admin_jobs.go`、`billing_projection.go`、`domain_command.go`、`export_projection.go`、`generated_files.go`、`generation_projection.go`、`generation.go`、`operations_projection.go`、`operations_test.go`、`publication_commands.go`、`publication_events.go`、`state.go` | `business_dispatch.go`、`business_migrations_test.go`、`community_interactions_test.go`、`community_interactions.go`、`generation_attempts.go` |
+| `internal/platform/httpserver` | `handlers_jobs.go`、`handlers_public.go`、`handlers_video.go`、`middleware.go`、`router.go`、`worker_postgres_test.go` | `community_interactions_postgres_test.go`、`video_export_postgres_test.go` |
+| `internal/platform/renderer` | — | `video_test.go`、`video.go` |
+| `internal/platform/worker` | `worker.go` | — |
+| `internal/video` | `model.go` | `render_test.go`、`render.go` |
+| `renderer` | `README.md` | — |
+| `web/apps/admin/src` | `types.ts` | — |
+| `web/apps/admin/src/views/billing` | `schema.ts`、`values.ts` | — |
+| `web/apps/admin/src/views` | `BillingView.vue`、`JobsView.vue` | — |
+| `web/apps/admin/tests` | `browser.test.cjs` | — |
+| `web/apps/org-admin` | `README.md` | — |
+| `web/apps/org-admin/src/views` | `CoursesView.vue` | — |
+| `web/apps/org-admin/tests` | `curriculum.browser.cjs`、`curriculum.test.cjs` | — |
+| `web/apps/site/app/composables` | `usePublicationActions.ts`、`useSiteApi.ts` | — |
+| `web/apps/site/app/pages/read` | `[id].vue` | — |
+| `web/apps/site/tests` | `public.browser.cjs`、`public.test.cjs` | — |
+| `web/apps/studio/src` | `types.ts` | — |
+| `web/apps/studio/src/views` | `FavoritesView.vue`、`JobsView.vue`、`VideoCreateView.vue` | — |
+| `web/apps/studio/src/views/video` | `workspace.css` | `exports.ts`、`recording.ts` |
+| `web/apps/studio/tests` | `pages.test.cjs`、`studio-fixtures.cjs`、`studio.browser.cjs`、`video-content-operations.browser.cjs`、`video-content-operations.test.cjs` | — |
+
+</details>
+
 ## 第四十七组：机构课程、模板、展映与积分直接事务
 
 - `education.InstitutionCurriculumCommands` 接管课程完整课时保存、模板创建/修改和使用。事务锁定当前机构课程、课时原顺序及模板当前版本，保留课时 ID、正文、视频、教学关联、已有学习记录和模板使用次数；旧创建/使用请求只按当前授权读取原目标，不重放后来内容。

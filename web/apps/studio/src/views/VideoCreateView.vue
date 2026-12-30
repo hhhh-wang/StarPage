@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
@@ -11,6 +11,8 @@ import { useContentOperations, type ContentReceipt } from "../lib/content-operat
 import { watchJob, type JobWatcher } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
+import { useVideoExport } from "./video/exports";
+import { downloadRecording, recordVideo } from "./video/recording";
 import type {
   Job,
   JobEstimate,
@@ -69,6 +71,11 @@ const styles = ref<Style[]>([]);
 const agreements = ref<AgreementItem[]>([]);
 const uploadingCover = ref(false);
 const playerIndex = ref(0);
+const shotElapsed = ref(0);
+const filmstrip = ref<HTMLElement | null>(null);
+const draggedIndex = ref<number | null>(null);
+const dropIndex = ref<number | null>(null);
+const mediaRevision = ref(0);
 const playing = ref(false);
 const narrationEnabled = ref(true);
 const playerShell = ref<HTMLElement | null>(null);
@@ -77,6 +84,7 @@ const exportProgress = ref(0);
 const exportStatus = ref("");
 let activeWatcher: JobWatcher | null = null;
 let playbackToken = 0;
+let narrationPaused = false;
 let playbackTimer: number | undefined;
 let finishPlaybackWait: (() => void) | undefined;
 let autosaveTimer: number | undefined;
@@ -90,12 +98,27 @@ let disposed = false;
 let scopeEpoch = 0;
 const currentScope = () => `${session.user?.id || ""}:${session.generation || 0}:${String(route.params.id || "")}:${scopeEpoch}`;
 const scopeActive = (scope: string) => !disposed && scope === currentScope();
-let activeRecorder: MediaRecorder | null = null;
-let exportStream: MediaStream | null = null;
-let exportMediaRead: AbortController | undefined;
-let exportMediaReleases = new Set<() => void>();
-const stopMediaObservation = api.observeMedia?.(() => { exportCanceled = true; exportMediaRead?.abort(); });
-let exportCanceled = false;
+const videoExport = useVideoExport();
+const delivery = videoExport.state;
+const recording = ref<{ ticketId: string; blob: Blob; title: string } | null>(null);
+const exportMediaRead = shallowRef<AbortController>();
+const stopMediaObservation = api.observeMedia?.(() => {
+  exportMediaRead.value?.abort();
+  recording.value = null;
+});
+const exportBlocked = computed(() => {
+  if (recording.value) return false;
+  if (delivery.loading || delivery.checking) return true;
+  if (delivery.pending) return !delivery.canRetry;
+  return !allShotsReady.value || Boolean(delivery.optionsError);
+});
+const exportLabel = computed(() => {
+  if (exporting.value) return exportStatus.value;
+  if (recording.value) return "确认并下载已录制文件";
+  if (delivery.canRetry) return "按原请求重试";
+  if (delivery.loading) return "读取导出选项…";
+  return delivery.server ? "提交 MP4 合成" : "导出视频文件";
+});
 const busy = computed(() => generating.value || exporting.value || uploadingCover.value || navigating.value);
 const locked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || contentAction.blocked);
 const editLocked = computed(() => busy.value || unconfirmed.value || observationInterrupted.value || contentAction.checking || contentAction.needsCheck && !saving.value && !videoReentry.value || videoReentry.value && contentAction.submitting);
@@ -131,8 +154,19 @@ const startForm = reactive({
 const workId = computed(() => String(route.params.id || ""));
 const work = computed(() => detail.value?.work);
 const readyShots = computed(() => shots.value.filter((shot) => shot.imageUrl));
-const totalDuration = computed(() => shots.value.reduce((total, shot) => total + (Number(shot.duration) || 0), 0));
+const firstMissingShot = computed(() => shots.value.findIndex(shot => !shot.imageUrl));
+const timeline = computed(() => {
+  let end = 0;
+  return shots.value.map(shot => {
+    const start = end;
+    end += Math.max(1, Number(shot.duration) || 4);
+    return { shot, start, end };
+  });
+});
+const totalDuration = computed(() => timeline.value[timeline.value.length - 1]?.end ?? 0);
+const previewTime = computed(() => (timeline.value[playerIndex.value]?.start ?? 0) + shotElapsed.value);
 const currentShot = computed(() => shots.value[playerIndex.value] || shots.value[0] || null);
+const frameRatio = computed(() => form.ratio === "9:16" ? 9 / 16 : form.ratio === "1:1" ? 1 : 16 / 9);
 const canGenerateScript = computed(() => Boolean(form.theme.trim()) && !generating.value);
 const canGenerateStoryboard = computed(() => Boolean(form.script.trim()) && !generating.value);
 const agreementVersion = computed(() => agreements.value[0]?.version || "2026-01");
@@ -142,12 +176,13 @@ const stepDefs = [
   { index: 3, label: "封面字幕", hint: "风格与音乐", icon: "image" },
   { index: 4, label: "预览", hint: "播放与导出", icon: "play" },
 ];
+const genres = ["成长故事", "神话", "成语故事", "历史故事", "科普故事"];
 const themes = [
-  "一颗会发光的种子，乘着风寻找属于自己的屋顶花园",
-  "小狐狸在只在雨天营业的商店里，收集人们遗落的愿望",
-  "如果影子可以放假一天，它会去哪里？",
-  "外婆的旧收音机里，藏着一段来自海边的夏天",
-  "最后一颗星星落进学校操场，孩子们决定送它回家",
+  { title: "发光的种子", text: "一颗会发光的种子，乘着风寻找属于自己的屋顶花园" },
+  { title: "雨天商店", text: "小狐狸在一家只在雨天营业的商店里，收集人们遗落的愿望" },
+  { title: "影子放假", text: "如果影子可以放假一天，它会去哪里？" },
+  { title: "旧收音机", text: "外婆的旧收音机里，藏着一段来自海边的夏天" },
+  { title: "星星回家", text: "最后一颗星星落进学校操场，孩子们决定送它回家" },
 ];
 const ratios = [
   { value: "16:9", label: "横屏", hint: "1920 × 1080" },
@@ -164,6 +199,11 @@ const subtitleStyles = [
   { value: "candy", label: "糖果描边" },
   { value: "minimal", label: "极简留白" },
   { value: "storybook", label: "手账贴纸" },
+];
+const subtitlePositions = [
+  { value: "top", label: "上方" },
+  { value: "middle", label: "居中" },
+  { value: "bottom", label: "下方" },
 ];
 
 async function loadCatalogs() {
@@ -221,7 +261,9 @@ function serverVideoSnapshot(value: VideoProject, title: string) {
 async function load() {
   const version = ++loadVersion;
   const scope = currentScope(), id = workId.value;
+  const selectedId = currentShot.value?.id;
   stopPlayback();
+  clearDrag();
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   loading.value = true;
   autoSaveReady.value = false;
@@ -239,9 +281,10 @@ async function load() {
     detail.value = response;
     workTitle.value = response.work.title;
     applyProject(response.video);
-    playerIndex.value = 0;
+    playerIndex.value = Math.max(0, shots.value.findIndex(shot => shot.id === selectedId));
     saveError.value = "";
     autosavePaused.value = contentAction.needsCheck;
+    void videoExport.open(session.user.id, id);
   } catch (error) {
     if (scopeActive(scope) && version === loadVersion) loadError.value = formatApiError(error);
   } finally {
@@ -469,8 +512,12 @@ async function autoSaveVideo() {
   }
 }
 
-async function goStep(nextStep: number) {
-  if (videoReentry.value && !editLocked.value) { step.value = Math.min(4, Math.max(1, nextStep)); stopPlayback(); return; }
+async function goStep(nextStep: number, shotIndex = nextStep === 4 ? 0 : playerIndex.value) {
+  if (videoReentry.value && !editLocked.value) {
+    step.value = Math.min(4, Math.max(1, nextStep));
+    selectShot(shotIndex);
+    return;
+  }
   if (!workId.value || locked.value || saving.value) return;
   const previous = step.value;
   const scope = currentScope();
@@ -479,8 +526,9 @@ async function goStep(nextStep: number) {
     step.value = Math.min(4, Math.max(1, nextStep));
     await saveVideo(true);
     if (!scopeActive(scope)) return;
-    stopPlayback(); playerIndex.value = 0;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    selectShot(shotIndex);
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
   } catch { if (scopeActive(scope)) step.value = previous; }
   finally { if (scopeActive(scope)) navigating.value = false; }
 }
@@ -505,8 +553,11 @@ async function confirmGeneration() {
   generationRequest.value = null;
   generating.value = true;
   actionError.value = ""; activeJob.value = null;
-  generateStage.value =
-    kind === "script" ? "正在理解故事主题…" : kind === "storyboard" ? "正在拆分镜头与旁白…" : "正在准备封面画面…";
+  generateStage.value = shot ? "正在准备镜头画面…" : {
+    script: "正在理解故事主题…",
+    storyboard: "正在拆分镜头与旁白…",
+    cover: "正在准备封面画面…",
+  }[kind];
   try {
     await saveVideo(true);
     if (!scopeActive(scope)) return;
@@ -564,6 +615,7 @@ function addShot() {
     subtitle: "",
     status: "draft",
   });
+  selectShot(index - 1);
   void autoSaveVideo();
 }
 
@@ -574,20 +626,54 @@ function removeShot(index: number) {
   shots.value.forEach((shot, itemIndex) => {
     shot.index = itemIndex + 1;
   });
+  selectShot(index);
   void autoSaveVideo();
 }
 
-function moveShot(index: number, direction: -1 | 1) {
-  if (editLocked.value) return;
-  const target = index + direction;
-  if (target < 0 || target >= shots.value.length) return;
+function moveShot(index: number, distance: number) {
+  const target = index + distance;
+  if (editLocked.value || !distance || !shots.value[index] || !shots.value[target]) return;
   const [shot] = shots.value.splice(index, 1);
   shots.value.splice(target, 0, shot);
   shots.value.forEach((item, itemIndex) => {
     item.index = itemIndex + 1;
   });
+  selectShot(target);
   void autoSaveVideo();
 }
+
+function clearDrag() {
+  draggedIndex.value = null;
+  dropIndex.value = null;
+}
+
+function dropShot(index: number) {
+  const source = draggedIndex.value;
+  clearDrag();
+  if (source !== null) moveShot(source, index - source);
+}
+
+function navigateFrames(event: KeyboardEvent, index: number) {
+  const targets: Record<string, number> = {
+    ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: shots.value.length - 1,
+  };
+  if (event.altKey || event.ctrlKey || event.metaKey || !Object.hasOwn(targets, event.key)) return;
+  event.preventDefault();
+  selectShot(targets[event.key]);
+  const button = filmstrip.value?.children.item(playerIndex.value);
+  if (button instanceof HTMLElement) button.focus({ preventScroll: true });
+}
+
+watch([filmstrip, playerIndex], ([strip, index]) => {
+  const button = strip?.children.item(index);
+  if (!strip || !(button instanceof HTMLElement)) return;
+  // 播放时只移动分镜条，避免把阅读导出设置的用户拉回播放器。
+  const left = button.offsetLeft - strip.scrollLeft;
+  const right = left + button.offsetWidth;
+  if (left < 0 || right > strip.clientWidth) {
+    strip.scrollLeft += left - (strip.clientWidth - button.offsetWidth) / 2;
+  }
+}, { flush: "post" });
 
 async function uploadCover(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -617,336 +703,208 @@ function updateMusic() {
 function previewVoice() {
   const text = (form.script || form.summary || form.theme).slice(0, 120);
   if (!text) return;
+  if (!window.speechSynthesis) {
+    toast.info("当前浏览器暂不支持旁白试听。");
+    return;
+  }
   speak(text);
 }
 
 function speak(text: string) {
-  if (!narrationEnabled.value || !text || typeof window.speechSynthesis === "undefined") return;
+  if (typeof window.speechSynthesis === "undefined") return;
   window.speechSynthesis.cancel();
+  if (!text) return;
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "zh-CN";
   utterance.rate = 0.94;
   window.speechSynthesis.speak(utterance);
 }
 
-function stopPlayback() {
+function stopNarration() {
+  window.speechSynthesis?.cancel();
+  if (narrationPaused) window.speechSynthesis?.resume();
+  narrationPaused = false;
+}
+
+watch(narrationEnabled, enabled => {
+  if (!enabled) stopNarration();
+  else if (playing.value) speak(currentShot.value?.narration || "");
+});
+
+function stopPlayback(pause = false) {
   playbackToken++;
   playing.value = false;
   if (playbackTimer) {
     window.clearTimeout(playbackTimer);
     playbackTimer = undefined;
   }
-  window.speechSynthesis?.cancel();
+  if (!pause) shotElapsed.value = 0;
+  if (pause && window.speechSynthesis?.speaking) {
+    window.speechSynthesis.pause();
+    narrationPaused = true;
+  } else {
+    stopNarration();
+  }
   finishPlaybackWait?.(); finishPlaybackWait = undefined;
 }
 
 async function togglePlayback() {
   if (playing.value) {
-    stopPlayback();
+    stopPlayback(true);
     return;
   }
   if (!shots.value.length) return;
+  if (previewTime.value >= totalDuration.value) selectShot(0);
   const token = ++playbackToken;
   playing.value = true;
   for (let index = playerIndex.value; index < shots.value.length; index++) {
-    if (token !== playbackToken) return;
     playerIndex.value = index;
-    const shot = shots.value[index];
-    speak(shot.narration);
-    const duration = Math.max(1, Number(shot.duration) || 4) * 1000;
+    const { shot, start, end } = timeline.value[index];
+    if (narrationPaused) {
+      window.speechSynthesis?.resume();
+      narrationPaused = false;
+    } else if (narrationEnabled.value) {
+      speak(shot.narration);
+    }
+    const started = Date.now() - shotElapsed.value * 1000;
+    const duration = end - start;
     await new Promise<void>((resolve) => {
       finishPlaybackWait = resolve;
-      playbackTimer = window.setTimeout(() => { finishPlaybackWait = undefined; resolve(); }, duration);
+      function tick() {
+        shotElapsed.value = Math.min(duration, (Date.now() - started) / 1000);
+        const remaining = (duration - shotElapsed.value) * 1000;
+        if (remaining > 0) {
+          playbackTimer = window.setTimeout(tick, Math.min(100, remaining));
+          return;
+        }
+        playbackTimer = undefined;
+        finishPlaybackWait = undefined;
+        resolve();
+      }
+      tick();
     });
+    if (token !== playbackToken) return;
+    shotElapsed.value = 0;
   }
-  if (token === playbackToken) {
-    playing.value = false;
-    playerIndex.value = 0;
-  }
+  selectShot(0);
 }
 
 function selectShot(index: number) {
   stopPlayback();
-  playerIndex.value = index;
+  playerIndex.value = Math.max(0, Math.min(index, shots.value.length - 1));
+}
+
+function seekPreview(event: Event) {
+  const seconds = (event.target as HTMLInputElement).valueAsNumber;
+  const index = timeline.value.findIndex(frame => seconds < frame.end);
+  selectShot(index < 0 ? shots.value.length - 1 : index);
+  shotElapsed.value = seconds - (timeline.value[playerIndex.value]?.start ?? 0);
 }
 
 async function toggleFullscreen() {
   if (!playerShell.value) return;
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else await playerShell.value.requestFullscreen?.();
+    else if (playerShell.value.requestFullscreen) await playerShell.value.requestFullscreen();
+    else actionError.value = "此浏览器暂不支持全屏，可继续在页面预览。";
   } catch { actionError.value = "浏览器未能进入全屏，可继续在页面预览。"; }
 }
 
 function formatDuration(value: number) {
-  const seconds = Math.max(0, Math.round(value));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const tenths = Math.max(0, Math.round(value * 10));
+  const seconds = Math.floor(tenths / 10);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${tenths % 10}`;
 }
 
-async function loadImage(url: string, controller = exportMediaRead, releases = exportMediaReleases, scope = currentScope()) {
-  const media = await api.mediaSource(url, controller?.signal);
-  if (!scopeActive(scope)) { media.release(); throw new Error("视频会话已变化"); }
-  releases.add(media.release);
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    const timeout = window.setTimeout(() => { image.onload = null; image.onerror = null; media.release(); releases.delete(media.release); reject(new Error("镜头图片加载超时，请检查网络后重试")); }, 20000);
-    image.crossOrigin = "anonymous";
-    image.onload = () => { window.clearTimeout(timeout); if (scopeActive(scope)) resolve(image); else { media.release(); releases.delete(media.release); reject(new Error("视频会话已变化")); } };
-    image.onerror = () => { window.clearTimeout(timeout); media.release(); releases.delete(media.release); reject(new Error("镜头图片加载失败，请检查网络后重试")); };
-    image.src = media.url;
-  });
-}
-
-function mediaRecorderMime() {
-  if (typeof MediaRecorder === "undefined") return "";
-  const candidates = [
-    "video/mp4;codecs=avc1.42E01E",
-    "video/webm;codecs=vp9",
-    "video/webm;codecs=vp8",
-    "video/webm",
-  ];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
-}
-
-function drawCoverFrame(
-  context: CanvasRenderingContext2D,
-  image: HTMLImageElement,
-  elapsed: number,
-  width: number,
-  height: number,
-  watermark: boolean,
-) {
-  const zoom = 1.02 + Math.min(0.035, elapsed / 5000);
-  drawImageCover(context, image, width, height, zoom);
-  const gradient = context.createLinearGradient(0, height * 0.38, 0, height);
-  gradient.addColorStop(0, "rgba(12,10,30,0)");
-  gradient.addColorStop(1, "rgba(12,10,30,.86)");
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, width, height);
-  context.textAlign = "center";
-  context.fillStyle = "#FFF8EA";
-  context.font = `700 ${Math.round(width / 15)}px "Microsoft YaHei", "PingFang SC", sans-serif`;
-  context.fillText(form.coverTitle || workTitle.value || "星页视频", width / 2, height * 0.73);
-  context.fillStyle = "rgba(255,248,234,.75)";
-  context.font = `400 ${Math.round(width / 48)}px "Microsoft YaHei", "PingFang SC", sans-serif`;
-  context.fillText(form.coverSubtitle || form.summary.slice(0, 34), width / 2, height * 0.8);
-  if (watermark) drawWatermark(context, width, height);
-}
-
-function drawShotFrame(
-  context: CanvasRenderingContext2D,
-  image: HTMLImageElement,
-  shot: VideoExportTicket["shots"][number],
-  elapsed: number,
-  duration: number,
-  width: number,
-  height: number,
-  watermark: boolean,
-) {
-  const durationMs = Math.max(duration * 1000, 1);
-  const transitionMs = Math.max(120, (shot.transitionDuration || 0.5) * 1000);
-  const edgeMs = Math.max(80, transitionMs / 2);
-  const progress = Math.min(1, elapsed / durationMs);
-  let zoom = 1.02 + progress * 0.055;
-  if (shot.transition === "zoom") {
-    zoom *= 0.94 + Math.min(1, elapsed / transitionMs) * 0.06;
-  }
-  const fadeIn = shot.transition === "none" ? 1 : Math.min(1, elapsed / edgeMs);
-  const fadeOut = shot.transition === "fade" ? Math.min(1, (durationMs - elapsed) / edgeMs) : 1;
-  context.save();
-  context.globalAlpha = Math.min(fadeIn, Math.max(0, fadeOut));
-  if (shot.transition === "slide") {
-    const offset = (1 - Math.min(1, elapsed / transitionMs)) * width * 0.08;
-    context.translate(offset, 0);
-  }
-  drawImageCover(context, image, width, height, zoom);
-  context.restore();
-  drawCaption(context, shot.subtitle || shot.narration, width, height);
-  if (watermark) drawWatermark(context, width, height);
-}
-
-function drawImageCover(
-  context: CanvasRenderingContext2D,
-  image: HTMLImageElement,
-  width: number,
-  height: number,
-  zoom: number,
-) {
-  const scale = Math.max(width / image.width, height / image.height) * zoom;
-  const drawWidth = image.width * scale;
-  const drawHeight = image.height * scale;
-  context.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
-}
-
-function drawCaption(context: CanvasRenderingContext2D, text: string, width: number, height: number) {
-  const content = text.trim();
-  if (!content) return;
-  const fontSize = Math.round((form.subtitleFontSize / 42) * Math.max(30, width / 34));
-  context.font = `600 ${fontSize}px "Microsoft YaHei", "PingFang SC", sans-serif`;
-  context.textAlign = "center";
-  context.textBaseline = "middle";
-  const maxWidth = width * 0.78;
-  const lines: string[] = [];
-  let current = "";
-  for (const character of content) {
-    const next = current + character;
-    if (context.measureText(next).width > maxWidth && current) {
-      lines.push(current);
-      current = character;
-      if (lines.length === 2) break;
-    } else {
-      current = next;
+async function confirmRecording(scope: string) {
+  const pending = recording.value;
+  if (!pending) return;
+  exportStatus.value = "正在确认文件…";
+  try {
+    if (pending.ticketId) {
+      const prefix = `/api/v1/works/${encodeURIComponent(workId.value)}/video/export-ticket`;
+      const result = await api.post<{ ticketId: string; completedAt: string }>(`${prefix}/${encodeURIComponent(pending.ticketId)}/complete`);
+      if (result?.ticketId !== pending.ticketId || !Number.isFinite(Date.parse(result.completedAt))) {
+        throw new Error("导出回执不完整，请再次确认。");
+      }
     }
+  } catch (error) {
+    if (scopeActive(scope) && error instanceof ApiError && !error.commitUnconfirmed &&
+        [400, 403, 404, 409, 410, 422].includes(error.status)) {
+      recording.value = null;
+    }
+    throw error;
   }
-  if (current && lines.length < 2) lines.push(current);
-  const lineHeight = fontSize * 1.42;
-  const blockHeight = lines.length * lineHeight + fontSize;
-  let y = height * 0.84;
-  if (form.subtitlePosition === "top") y = height * 0.12 + blockHeight / 2;
-  if (form.subtitlePosition === "middle") y = height * 0.5;
-  if (form.subtitlePosition === "bottom") y = height * 0.86 - blockHeight / 2;
-  const maxLineWidth = Math.max(...lines.map((line) => context.measureText(line).width), 0);
-  context.fillStyle = "rgba(18,14,34,.66)";
-  const padX = fontSize * 0.7;
-  const boxX = (width - maxLineWidth) / 2 - padX;
-  const boxY = y - blockHeight / 2 + fontSize * 0.2;
-  context.beginPath();
-  context.roundRect(boxX, boxY, maxLineWidth + padX * 2, blockHeight - fontSize * 0.2, fontSize * 0.45);
-  context.fill();
-  context.fillStyle = "#FFF9EE";
-  lines.forEach((line, index) => {
-    context.fillText(line, width / 2, y + index * lineHeight);
-  });
+  if (!scopeActive(scope) || pending !== recording.value) return;
+  const extension = downloadRecording(pending.blob, pending.title);
+  recording.value = null;
+  exportProgress.value = 100;
+  exportStatus.value = "视频已生成";
+  toast.success(`视频已导出为 ${extension}`);
 }
 
-function drawWatermark(context: CanvasRenderingContext2D, width: number, height: number) {
-  context.textAlign = "left";
-  context.textBaseline = "alphabetic";
-  context.font = `500 ${Math.max(18, Math.round(width / 78))}px "Microsoft YaHei", sans-serif`;
-  context.fillStyle = "rgba(255,255,255,.62)";
-  context.fillText("StarPage · AIGC 视频", 28, height - 28);
+async function recordLocally(scope: string, id: string) {
+  const controller = new AbortController();
+  exportMediaRead.value = controller;
+  try {
+    const url = `/api/v1/works/${encodeURIComponent(id)}/video/export-ticket`;
+    const ticket = await api.post<VideoExportTicket>(url, undefined, { signal: controller.signal }).catch(error => {
+      if (controller.signal.aborted) throw new Error("本次导出已停止。");
+      throw error;
+    });
+    if (!scopeActive(scope)) return;
+    if (controller.signal.aborted) throw new Error("本次导出已停止。");
+    const ticketId = typeof ticket?.ticketId === "string" ? ticket.ticketId.trim() : "";
+    if (!ticket?.allowed || !ticket.project || !ticket.shots?.length || (!ticketId && !delivery.legacyTicket)) {
+      throw new Error("未取得完整的导出票据，请稍后重试。");
+    }
+    if (ticket.project.workId !== id || ticket.project.ownerId !== session.user?.id ||
+        ticket.project.updatedAt !== project.value?.updatedAt) {
+      throw new Error("项目已更新，请核对最新版本后导出。");
+    }
+    exportStatus.value = "正在准备镜头与封面…";
+    const title = workTitle.value;
+    const blob = await recordVideo(ticket, title, controller, (progress, retrying) => {
+      if (!scopeActive(scope)) return;
+      exportProgress.value = progress;
+      const stage = retrying ? "首选编码未生成文件，正在切换编码重录" : "正在合成画面";
+      exportStatus.value = progress === 100 ? "正在生成本地文件…" : `${stage} · ${progress}%`;
+    });
+    if (scopeActive(scope)) recording.value = { ticketId, title, blob };
+  } finally {
+    if (exportMediaRead.value === controller) exportMediaRead.value = undefined;
+  }
+  if (scopeActive(scope)) await confirmRecording(scope);
 }
 
 async function exportVideo() {
-  if (!workId.value || locked.value || !allShotsReady.value) return;
-  if (typeof MediaRecorder === "undefined") {
-    toast.info("当前浏览器不支持浏览器端视频合成，请使用最新版 Chrome、Edge 或 Safari");
-    return;
-  }
-  exporting.value = true;
+  if (!workId.value || locked.value || exportBlocked.value) return;
   const scope = currentScope(), id = workId.value;
-  const controller = new AbortController(), releases = new Set<() => void>();
-  let recorderForExport: MediaRecorder | null = null, streamForExport: MediaStream | null = null;
-  exportMediaRead = controller; exportMediaReleases = releases;
-  exportCanceled = false; actionError.value = ""; stopPlayback();
+  exporting.value = true;
+  actionError.value = "";
+  stopPlayback();
   exportProgress.value = 0;
   exportStatus.value = "正在检查导出权益…";
   try {
-    await saveVideo(true);
-    if (!scopeActive(scope)) return;
-    const ticket = await api.post<VideoExportTicket>(`/api/v1/works/${encodeURIComponent(id)}/video/export-ticket`);
-    if (!scopeActive(scope)) return;
-    exportStatus.value = "正在准备镜头与封面…";
-    const shotImages = await Promise.all(ticket.shots.map((shot) => loadImage(shot.imageUrl, controller, releases, scope)));
-    if (!scopeActive(scope)) return;
-    const coverImage = form.coverUrl ? await loadImage(form.coverUrl, controller, releases, scope).catch(() => null) : null;
-    if (!scopeActive(scope)) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = ticket.width;
-    canvas.height = ticket.height;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("浏览器无法创建视频画布");
-    const mimeType = mediaRecorderMime();
-    if (!mimeType) throw new Error("浏览器不支持所需的视频编码，请换用最新 Chrome 或 Edge。");
-    const stream = canvas.captureStream(30);
-    exportStream = stream;
-    streamForExport = stream;
-    const recorder = new MediaRecorder(stream, {
-      ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 4_000_000,
-    });
-    activeRecorder = recorder;
-    recorderForExport = recorder;
-    const chunks: BlobPart[] = [];
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) chunks.push(event.data);
-    };
-    let recorderError = "";
-    const stopped = new Promise<void>((resolve) => {
-      recorder.onstop = () => resolve();
-      recorder.onerror = () => { recorderError = "浏览器录制失败，请检查内存与编码支持后重试。"; resolve(); };
-    });
-    recorder.start(300);
-    const scenes = [
-      ...(coverImage ? [{ kind: "cover" as const, duration: 2.4 }] : []),
-      ...ticket.shots.map((shot, index) => ({ kind: "shot" as const, shot, image: shotImages[index], duration: shot.duration })),
-    ];
-    const total = scenes.reduce((sum, scene) => sum + scene.duration, 0);
-    let elapsedTotal = 0;
-    for (const scene of scenes) {
-      const duration = Math.max(1, scene.duration);
-      const startedAt = performance.now();
-      while (performance.now() - startedAt < duration * 1000) {
-        if (!scopeActive(scope) || exportCanceled) throw new Error("本次导出已停止，编辑内容仍保留。");
-        if (recorderError) throw new Error(recorderError);
-        const elapsed = performance.now() - startedAt;
-        context.clearRect(0, 0, canvas.width, canvas.height);
-        if (scene.kind === "cover" && coverImage) {
-          drawCoverFrame(context, coverImage, elapsed, canvas.width, canvas.height, ticket.watermark);
-        } else if (scene.kind === "shot") {
-          drawShotFrame(
-            context,
-            scene.image,
-            scene.shot,
-            elapsed,
-            duration,
-            canvas.width,
-            canvas.height,
-            ticket.watermark,
-          );
-        }
-        const overall = Math.min(1, (elapsedTotal + elapsed) / (total * 1000));
-        exportProgress.value = Math.round(overall * 100);
-        exportStatus.value = `正在合成画面 · ${exportProgress.value}%`;
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      }
-      elapsedTotal += duration * 1000;
+    if (recording.value) {
+      await confirmRecording(scope);
+      return;
     }
-    recorder.stop();
-    await stopped;
+    if (!delivery.pending) await saveVideo(true);
     if (!scopeActive(scope)) return;
-    if (recorderError) throw new Error(recorderError);
-    const blob = new Blob(chunks, { type: mimeType.split(";")[0] || "video/webm" });
-    if (!blob.size) throw new Error("浏览器没有生成有效的视频文件");
-    const extension = blob.type.includes("mp4") ? "mp4" : "webm";
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${safeFilename(workTitle.value || "星页视频")}.${extension}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    exportProgress.value = 100;
-    exportStatus.value = "视频已生成";
-    toast.success(`视频已导出为 ${extension.toUpperCase()}`);
+    if (delivery.server || delivery.pending) {
+      exportStatus.value = "正在提交 MP4 合成任务…";
+      await videoExport.submit(delivery.pending?.expectedUpdatedAt || project.value?.updatedAt || "");
+    } else {
+      await recordLocally(scope, id);
+    }
   } catch (error) {
-    if (scopeActive(scope)) { exportStatus.value = "导出未完成"; actionError.value = formatApiError(error); if (error instanceof ApiError && error.commitUnconfirmed) unconfirmed.value = true; }
+    if (!scopeActive(scope)) return;
+    exportStatus.value = "导出未完成";
+    actionError.value = formatApiError(error);
   } finally {
-    controller.abort();
-    for (const release of releases) release();
-    releases.clear();
-    if (recorderForExport && recorderForExport.state !== "inactive") recorderForExport.stop();
-    streamForExport?.getTracks().forEach((track) => track.stop());
-    if (exportMediaRead === controller) exportMediaRead = undefined;
-    if (activeRecorder === recorderForExport) activeRecorder = null;
-    if (exportStream === streamForExport) exportStream = null;
     if (scopeActive(scope)) exporting.value = false;
   }
-}
-
-function safeFilename(value: string) {
-  return value.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "starpage-video";
 }
 
 async function reconnectGeneration() {
@@ -961,23 +919,24 @@ async function reconnectGeneration() {
   finally { if (scopeActive(scope) && activeWatcher === watcher) { generating.value = false; activeWatcher = null; } }
 }
 async function saveAndExit() { const scope = currentScope(); try { await saveVideo(true); if (scopeActive(scope)) await router.push('/works'); } catch { /* 留在页面处理保存错误。 */ } }
-function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value || exporting.value || contentAction.needsCheck) { event.preventDefault(); event.returnValue = ""; } }
+function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value || saving.value || exporting.value || recording.value || contentAction.needsCheck) { event.preventDefault(); event.returnValue = ""; } }
 async function beforeNavigate(to?: { params?: Record<string, unknown>; path?: string }) {
   if (contentAction.needsCheck) return Boolean(contentAction.pending?.workId && String(to?.params?.id || "") === contentAction.pending.workId);
   if (unconfirmed.value && !dirty.value && !saving.value && to?.path === "/jobs") return true;
   if (autosavePaused.value && !dirty.value && !saving.value && !unconfirmed.value && !busy.value) return true;
   if (!project.value) return true;
   if (busy.value) { actionError.value = "请等待当前操作结束后再离开。"; return false; }
+  if (recording.value && !window.confirm("录制文件还在本页，离开后需要重新录制。确认离开？")) return false;
   try { await saveVideo(true); return true; } catch { return false; }
 }
 
 watch(() => [session.user?.id, session.generation, route.params.id], () => {
   scopeEpoch++; loadVersion++; estimateVersion++;
   activeWatcher?.cancel(); activeWatcher = null;
-  exportCanceled = true; exportMediaRead?.abort(); exportMediaRead = undefined;
-  for (const release of exportMediaReleases) release(); exportMediaReleases.clear();
-  if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
-  exportStream?.getTracks().forEach(track => track.stop()); activeRecorder = null; exportStream = null;
+  exportMediaRead.value?.abort();
+  exportMediaRead.value = undefined;
+  recording.value = null;
+  videoExport.reset();
   stopPlayback();
   if (autosaveTimer) window.clearTimeout(autosaveTimer); autosaveTimer = undefined;
   applyingProject = true;
@@ -997,14 +956,12 @@ watch([form, shots, workTitle, step], scheduleVideoAutosave, { deep: true, flush
 onBeforeRouteLeave(beforeNavigate); onBeforeRouteUpdate(beforeNavigate);
 onMounted(() => { window.addEventListener("beforeunload", beforeUnload); contentAction.restore(); void load(); });
 onBeforeUnmount(() => {
-  disposed = true; scopeEpoch++; loadVersion++; estimateVersion++; exportCanceled = true; contentAction.reset();
-  exportMediaRead?.abort();
+  disposed = true; scopeEpoch++; loadVersion++; estimateVersion++; contentAction.reset();
+  exportMediaRead.value?.abort();
+  recording.value = null;
+  videoExport.reset();
   stopMediaObservation?.();
-  for (const release of exportMediaReleases) release();
-  exportMediaReleases.clear();
   window.removeEventListener("beforeunload", beforeUnload);
-  if (activeRecorder && activeRecorder.state !== "inactive") activeRecorder.stop();
-  exportStream?.getTracks().forEach((track) => track.stop());
   activeWatcher?.cancel();
   stopPlayback();
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
@@ -1012,47 +969,94 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="loading" class="video-loading" role="status" aria-busy="true" aria-label="正在加载视频项目"><div class="skeleton video-loading-head" /><div class="video-loading-grid"><div class="skeleton" /><div class="skeleton" /></div></div>
-  <div v-else-if="loadError" class="page-load-error" role="alert"><strong>视频项目暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="load">重新加载</button><RouterLink to="/works" class="ghost-button">返回作品</RouterLink></div>
+  <div v-if="recoveryNotice" class="creation-error video-recovery-note" role="status">
+    <span>{{ recoveryNotice }}</span>
+    <template v-if="videoReentry">
+      <label v-if="contentAction.pending?.operation === 'create_video'" class="field">
+        <span>原服务协议版本</span>
+        <input v-model="reentryAgreementVersion" aria-label="原服务协议版本" />
+      </label>
+      <button class="secondary-button" :disabled="contentAction.checking || contentAction.submitting" @click="videoReentry = false">
+        返回原请求核对
+      </button>
+      <button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryVideoOperation(true)">
+        {{ contentAction.submitting ? '正在提交原请求…' : '使用原请求重试' }}
+      </button>
+    </template>
+  </div>
+  <div v-if="loading" class="video-loading" role="status" aria-busy="true" aria-label="正在加载视频项目">
+    <div class="skeleton video-loading-head" />
+    <div class="video-loading-grid"><div class="skeleton" /><div class="skeleton" /></div>
+  </div>
+  <div v-else-if="loadError" class="page-load-error" role="alert">
+    <AppIcon name="video" :size="32" />
+    <strong>视频项目暂时无法加载</strong>
+    <p>{{ loadError }}</p>
+    <button class="secondary-button" @click="load">重新加载</button>
+    <RouterLink to="/works" class="ghost-button">返回作品</RouterLink>
+  </div>
   <div v-else-if="!workId" class="video-start-page">
     <section class="video-start-copy">
-      <p class="eyebrow">视频创作</p>
-      <h2>让一个念头<br /><em>动起来。</em></h2>
-      <p>从故事文案到镜头画面，再到字幕和封面。四步完成一支属于你的原创短片。</p>
-      <div class="video-start-steps">
-        <span><b>01</b> 故事与旁白</span>
-        <span><b>02</b> 镜头与画面</span>
-        <span><b>03</b> 封面与字幕</span>
-        <span><b>04</b> 预览与导出</span>
+      <div>
+        <h2>创作视频</h2>
+        <p>写下故事主题，安排每个镜头的画面、旁白和字幕。</p>
       </div>
-      <div class="video-start-note"><AppIcon name="shield" :size="16" /> 所有公开视频都需要内容审核，并使用 AIGC 标识。</div>
+      <div class="video-start-art" aria-hidden="true" />
+      <div class="video-start-steps">
+        <span v-for="item in stepDefs" :key="item.index">
+          <AppIcon :name="item.icon" :size="18" />{{ item.hint }}
+        </span>
+      </div>
+      <div class="video-start-note">
+        <AppIcon name="shield" :size="17" /> 所有公开视频都需要内容审核，并使用 AIGC 标识。
+      </div>
     </section>
 
-    <section class="video-start-form" :inert="creating || contentAction.needsCheck && !videoReentry">
+    <section class="video-start-form" :inert="creating || contentAction.needsCheck && !videoReentry" :aria-busy="creating">
+      <div class="video-start-form-head"><h3>设定你的短片</h3><AppIcon name="video" :size="22" /></div>
       <p v-if="createError" class="creation-error" role="alert">{{ createError }}</p>
       <RouterLink v-if="unconfirmed" class="secondary-button" to="/works">到作品列表核对创建结果</RouterLink>
-      <div v-if="catalogError" class="creation-error"><span>{{ catalogError }}</span><button class="text-button" @click="loadCatalogs">重新加载资料</button></div>
-      <div class="video-start-form-head"><span>设定你的短片</span><AppIcon name="video" :size="21" /></div>
+      <div v-if="catalogError" class="creation-error" role="alert">
+        <span>{{ catalogError }}</span>
+        <button class="text-button" @click="loadCatalogs">重新加载资料</button>
+      </div>
       <label class="field">
         <span>视频标题 <small class="field-hint">可以之后再改</small></span>
         <input v-model="startForm.title" maxlength="40" placeholder="给这支视频一个名字" />
       </label>
-      <label class="field">
-        <span>想讲什么？</span>
-        <textarea ref="themeInput" v-model="startForm.theme" rows="5" maxlength="1500" placeholder="例如：一颗会发光的种子乘着风穿过城市，最后落在屋顶花园……" />
-      </label>
-      <div class="example-prompt-row">
-        <button v-for="theme in themes.slice(0, 3)" :key="theme" @click="startForm.theme = theme">{{ theme }}</button>
+      <div class="video-theme-field">
+        <label class="field">
+          <span>想讲什么？<small class="field-hint" aria-hidden="true">{{ startForm.theme.length }} / 1500</small></span>
+          <textarea ref="themeInput" v-model="startForm.theme" rows="4" maxlength="1500" required
+            placeholder="例如：一颗会发光的种子乘着风穿过城市，最后落在屋顶花园……" />
+        </label>
+        <div class="example-prompt-row">
+          <span>示例主题</span>
+          <button v-for="theme in themes.slice(0, 3)" :key="theme.title" :title="theme.text"
+            @click="startForm.theme = theme.text; themeInput?.focus()">{{ theme.title }}</button>
+        </div>
       </div>
       <div class="video-start-grid">
-        <label class="field"><span>故事类型</span><select v-model="startForm.genre"><option>成长故事</option><option>神话</option><option>成语故事</option><option>历史故事</option><option>科普故事</option></select></label>
-        <label class="field"><span>画面风格</span><select v-model="startForm.style"><option v-for="style in styles.slice(0, 12)" :key="style.id" :value="style.name">{{ style.name }}</option><option v-if="!styles.length">柔光手绘</option></select></label>
+        <label class="field">
+          <span>故事类型</span>
+          <select v-model="startForm.genre"><option v-for="genre in genres" :key="genre">{{ genre }}</option></select>
+        </label>
+        <label class="field">
+          <span>画面风格</span>
+          <select v-model="startForm.style">
+            <option v-if="!styles.some(style => style.name === startForm.style)">{{ startForm.style }}</option>
+            <option v-for="style in styles" :key="style.id" :value="style.name">{{ style.name }}</option>
+          </select>
+        </label>
       </div>
-      <div class="ratio-picker video-ratio-picker">
+      <div class="ratio-picker video-ratio-picker" role="group" aria-label="视频尺寸">
         <span>视频尺寸</span>
         <div>
-          <button v-for="ratio in ratios" :key="ratio.value" :aria-pressed="startForm.ratio === ratio.value" :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
-            <i :class="`ratio-${ratio.value.replace(':', '-')}`" /><strong>{{ ratio.label }}</strong><small>{{ ratio.hint }}</small>
+          <button v-for="ratio in ratios" :key="ratio.value" :aria-pressed="startForm.ratio === ratio.value"
+            :class="{ active: startForm.ratio === ratio.value }" @click="startForm.ratio = ratio.value">
+            <i :class="'ratio-' + ratio.value.replace(':', '-')" aria-hidden="true" />
+            <strong>{{ ratio.label }} {{ ratio.value }}</strong>
+            <small>{{ ratio.hint }}</small>
           </button>
         </div>
       </div>
@@ -1060,191 +1064,561 @@ onBeforeUnmount(() => {
         <input v-model="startForm.agreementAccepted" type="checkbox" />
         <span>我已阅读并同意《视频服务协议》《AIGC 内容规范》，并确认不使用他人肖像、声音或受版权保护素材进行未授权创作。</span>
       </label>
-      <button class="start-button" :disabled="creating || !startForm.agreementAccepted || unconfirmed || contentAction.blocked" @click="startCreate">
-        <AppIcon name="sparkles" :size="18" />{{ creating ? "正在创建…" : "开始视频创作" }}
-      </button>
-      <p class="start-cost">创建免费 · 脚本、分镜与镜头画面按生成任务计费</p>
+      <div>
+        <button class="start-button" :disabled="creating || !startForm.agreementAccepted || unconfirmed || contentAction.blocked" @click="startCreate">
+          <AppIcon name="video" :size="18" />{{ creating ? "正在创建…" : "开始视频创作" }}
+        </button>
+        <p class="start-cost">创建免费 · 脚本、分镜与镜头画面按生成任务计费</p>
+      </div>
     </section>
   </div>
 
-  <div v-else-if="work && project" class="video-shell">
+  <div v-else-if="work && project" class="video-shell" :style="{ '--frame-ratio': frameRatio }">
     <header class="video-topbar">
-      <button class="wizard-back" @click="router.push('/works')"><AppIcon name="chevron-left" :size="18" /> 我的作品</button>
+      <button class="wizard-back" @click="router.push('/works')">
+        <AppIcon name="chevron-left" :size="18" /> 我的作品
+      </button>
       <input v-model="workTitle" class="video-title-input" :disabled="editLocked" maxlength="40" aria-label="视频标题" />
-      <span class="video-save-state" role="status">{{ saveError ? '保存尚未完成' : saving ? "保存中…" : autosavePaused && dirty ? "草稿待手动保存" : dirty ? "等待自动保存…" : "进度已保存" }}</span>
+      <span class="video-save-state" role="status" :class="{ pending: dirty || saving, failed: saveError }">
+        {{ saveError ? "保存尚未完成" : saving ? "保存中…" : autosavePaused && dirty ? "草稿待手动保存" : dirty ? "等待自动保存…" : "进度已保存" }}
+      </span>
       <div class="video-top-actions">
-        <span class="balance-note"><span class="points-gem">✦</span>{{ session.balance }} 积分</span>
-        <button class="secondary-button" :disabled="saving || locked" @click="saveManually"><AppIcon name="save" :size="15" /> 保存</button>
-        <button class="primary-button" :disabled="locked" @click="goStep(4)">预览 <AppIcon name="play" :size="15" /></button>
+        <span class="balance-note"><span class="points-gem">✦</span>{{ session.formattedBalance }} 积分</span>
+        <button class="secondary-button" :disabled="saving || locked" @click="saveManually">
+          <AppIcon name="save" :size="16" /> 保存
+        </button>
+        <button class="primary-button" :disabled="locked || saving" @click="goStep(4)">
+          预览 <AppIcon name="play" :size="16" />
+        </button>
       </div>
     </header>
-    <div v-if="saveError || actionError" class="creation-error" role="alert"><span>{{ saveError || actionError }}</span><button v-if="requiresCurrentRead && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="readCurrentVideoVersions">读取当前版本并保留草稿</button><button v-else-if="saveError && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button><RouterLink v-if="unconfirmed" class="secondary-button" to="/jobs">到任务中心核对生成</RouterLink><button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button></div>
-    <div v-if="catalogError" class="creation-error" role="alert"><span>{{ catalogError }}</span><button class="secondary-button" @click="loadCatalogs">重试资料加载</button></div>
+    <div v-if="saveError || actionError" class="creation-error" role="alert">
+      <span>{{ saveError || actionError }}</span>
+      <button v-if="requiresCurrentRead && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="readCurrentVideoVersions">读取当前版本并保留草稿</button>
+      <button v-else-if="saveError && !contentAction.needsCheck" class="secondary-button" :disabled="saving || busy" @click="saveManually">重试保存</button>
+      <RouterLink v-if="unconfirmed" class="secondary-button" to="/jobs">到任务中心核对生成</RouterLink>
+      <button v-if="observationInterrupted" class="secondary-button" @click="reconnectGeneration">重新连接任务</button>
+    </div>
+    <div v-if="catalogError" class="creation-error" role="alert">
+      <span>{{ catalogError }}</span>
+      <button class="secondary-button" @click="loadCatalogs">重试资料加载</button>
+    </div>
 
-    <div class="video-progress">
-      <button v-for="item in stepDefs" :key="item.index" :disabled="busy || saving || locked && !videoReentry" :aria-current="step === item.index ? 'step' : undefined" :class="{ active: step === item.index }" @click="goStep(item.index)">
-        <span class="step-node">{{ item.index }}</span>
+    <nav class="video-progress" aria-label="视频创作步骤">
+      <button v-for="item in stepDefs" :key="item.index" :disabled="busy || saving || locked && !videoReentry"
+        :aria-current="step === item.index ? 'step' : undefined" :class="{ active: step === item.index }" @click="goStep(item.index)">
+        <span class="step-node"><AppIcon :name="item.icon" :size="18" /></span>
         <span><strong>{{ item.label }}</strong><small>{{ item.hint }}</small></span>
-        <i v-if="item.index < 4" />
       </button>
-    </div>
+    </nav>
 
-    <div v-if="activeJob" class="wizard-job-banner video-job-banner" role="status">
+    <div v-if="generating || activeJob" class="wizard-job-banner video-job-banner" role="status">
       <span class="job-orbit"><AppIcon name="sparkles" :size="17" /></span>
-      <div><strong>{{ generateStage }}</strong><span>{{ activeJob.stage || "正在排队" }}</span></div>
-      <div class="job-progress-track"><i :style="{ width: `${activeJob.progress}%` }" /></div>
-      <b>{{ activeJob.progress }}%</b>
-      <RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }" target="_blank" rel="noopener noreferrer">查看任务</RouterLink>
+      <div>
+        <strong>{{ generateStage || "视频生成任务" }}</strong>
+        <span v-if="activeJob">{{ activeJob.stage || activeJob.status }}</span>
+      </div>
+      <template v-if="activeJob">
+        <div class="job-progress-track"><i :style="{ width: activeJob.progress + '%' }" /></div>
+        <b>{{ activeJob.progress }}%</b>
+        <RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }" target="_blank" rel="noopener noreferrer">查看任务</RouterLink>
+      </template>
     </div>
 
-    <div v-if="exporting" class="video-export-status" role="status"><span>{{ exportStatus }}</span><b>{{ exportProgress }}%</b><button class="secondary-button" @click="exportCanceled = true">停止导出</button></div>
+    <div v-if="exporting" class="video-export-status" role="status">
+      <span>{{ exportStatus }}</span>
+      <button v-if="exportMediaRead" class="secondary-button" @click="exportMediaRead.abort()">停止导出</button>
+    </div>
     <div class="video-body" :inert="editLocked">
       <section v-if="step === 1" class="video-panel video-story-step">
         <div class="video-panel-head">
-          <div><p class="eyebrow">STEP 01 · STORY</p><h3>故事与旁白</h3><p>先确定情绪和节奏。AI 会写出一版可直接录制的旁白文案，每一句都能继续修改。</p></div>
-          <button class="secondary-button" :disabled="!canGenerateScript || locked" @click="runGeneration('script')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ form.script ? "重新生成文案" : "AI 生成文案" }}</button>
+          <div>
+            <h3>故事与旁白</h3>
+            <p>可以直接写旁白，也可根据主题生成初稿。换行标记分镜断点。</p>
+          </div>
         </div>
-        <div class="video-theme-card">
-          <textarea v-model="form.theme" rows="3" maxlength="1500" aria-label="视频主题" placeholder="写下主题、角色或你脑海中的一个镜头……" />
-          <div><span>{{ form.theme.length }}/1500</span><button @click="runGeneration('script')" :disabled="!canGenerateScript"><AppIcon name="sparkles" :size="15" /> 生成视频文案</button></div>
-        </div>
-        <div class="example-prompt-row video-example-row"><span>示例主题</span><button v-for="theme in themes.slice(0, 4)" :key="theme" @click="form.theme = theme">{{ theme }}</button></div>
         <div class="video-script-layout">
-          <div class="video-script-editor">
-            <div class="video-block-head"><div><span class="generated-dot" /><strong>旁白文案</strong><small>{{ form.script.replace(/\s/g, "").length }} 字</small></div><span class="badge draft">{{ form.script ? "可编辑" : "等待生成" }}</span></div>
-            <textarea v-model="form.script" rows="18" aria-label="视频旁白文案" placeholder="故事文案会出现在这里。换行会作为智能分镜的旁白断点。" />
+          <div class="video-script-main">
+            <div class="video-theme-card">
+              <label for="video-theme">视频主题</label>
+              <textarea id="video-theme" ref="themeInput" v-model="form.theme" rows="3" maxlength="1500"
+                aria-label="视频主题" placeholder="写下主题、角色或你脑海中的一个镜头……" />
+              <div>
+                <span>{{ form.theme.length }} / 1500</span>
+                <button :disabled="!canGenerateScript || locked" title="生成视频文案" @click="runGeneration('script')">
+                  <AppIcon name="sparkles" :size="16" />{{ form.script ? "重新生成文案" : "AI 生成文案" }}
+                </button>
+              </div>
+            </div>
+            <div class="example-prompt-row video-example-row">
+              <span>示例主题</span>
+              <button v-for="theme in themes" :key="theme.title" :title="theme.text"
+                @click="form.theme = theme.text; themeInput?.focus()">{{ theme.title }}</button>
+            </div>
+            <div class="video-script-editor">
+              <div class="video-block-head">
+                <label for="video-script">旁白文案</label>
+                <small>{{ form.script.replace(/\s/g, "").length }} 字</small>
+              </div>
+              <textarea id="video-script" v-model="form.script" rows="10" aria-label="视频旁白文案"
+                placeholder="在这里写旁白，或修改 AI 生成的初稿。" />
+            </div>
           </div>
           <aside class="video-story-aside">
-            <label class="field compact"><span>故事类型</span><input v-if="videoReentry" v-model="form.genre" aria-label="原视频故事类型" /><select v-else v-model="form.genre"><option v-if="!['成长故事','神话','成语故事','历史故事','科普故事'].includes(form.genre)">{{ form.genre }}</option><option>成长故事</option><option>神话</option><option>成语故事</option><option>历史故事</option><option>科普故事</option></select></label>
-            <label class="field compact"><span>画面风格</span><input v-if="videoReentry" v-model="form.style" aria-label="原视频画风" /><select v-else v-model="form.style"><option v-if="!styles.some(style => style.name === form.style)">{{ form.style }}</option><option v-for="style in styles" :key="style.id" :value="style.name">{{ style.name }}</option></select></label>
-            <label class="field compact"><span>视频尺寸</span><select v-model="form.ratio"><option v-for="ratio in ratios" :key="ratio.value" :value="ratio.value">{{ ratio.label }} · {{ ratio.hint }}</option></select></label>
-            <label class="field compact"><span>故事梗概</span><textarea v-model="form.summary" rows="4" placeholder="一句话说明这支视频" /></label>
-            <label class="field compact"><span>想留下的余味</span><textarea v-model="form.moral" rows="3" placeholder="看完以后，希望观众记住什么？" /></label>
-            <div class="video-tip-card"><AppIcon name="sparkles" :size="16" /><p>旁白建议每 2-3 句形成一次情绪转折。分镜会自动按空行和句子节奏拆分镜头。</p></div>
+            <label class="field compact">
+              <span>故事类型</span>
+              <input v-if="videoReentry" v-model="form.genre" aria-label="原视频故事类型" />
+              <select v-else v-model="form.genre">
+                <option v-if="!genres.includes(form.genre)">{{ form.genre }}</option>
+                <option v-for="genre in genres" :key="genre">{{ genre }}</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>画面风格</span>
+              <input v-if="videoReentry" v-model="form.style" aria-label="原视频画风" />
+              <select v-else v-model="form.style">
+                <option v-if="!styles.some(style => style.name === form.style)">{{ form.style }}</option>
+                <option v-for="style in styles" :key="style.id" :value="style.name">{{ style.name }}</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>视频尺寸</span>
+              <select v-model="form.ratio">
+                <option v-for="ratio in ratios" :key="ratio.value" :value="ratio.value">{{ ratio.label }} · {{ ratio.hint }}</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>故事梗概</span>
+              <textarea v-model="form.summary" rows="4" placeholder="一句话说明这支视频" />
+            </label>
+            <label class="field compact">
+              <span>想留下的余味</span>
+              <textarea v-model="form.moral" rows="3" placeholder="看完以后，希望观众记住什么？" />
+            </label>
           </aside>
         </div>
-        <div class="video-foot-actions"><span>下一步：把文案拆成镜头</span><button class="primary-button" @click="goStep(2)">下一步：镜头 <AppIcon name="chevron-right" :size="16" /></button></div>
+        <div class="video-foot-actions">
+          <span>{{ shots.length ? '已有 ' + shots.length + ' 个镜头' : '下一步可以手动添加镜头或智能分镜' }}</span>
+          <button class="primary-button" :disabled="saving" @click="goStep(2)">
+            下一步：镜头 <AppIcon name="chevron-right" :size="16" />
+          </button>
+        </div>
       </section>
 
       <section v-else-if="step === 2" class="video-panel video-shots-step">
         <div class="video-panel-head">
-          <div><p class="eyebrow">STEP 02 · SHOTS</p><h3>镜头与画面</h3><p>调整顺序、旁白和时长。每个镜头的一张主画面会组成最终视频。</p></div>
-          <div class="video-head-buttons"><button class="secondary-button" @click="addShot"><AppIcon name="plus" :size="15" /> 添加镜头</button><button class="primary-button" :disabled="!canGenerateStoryboard || locked" @click="runGeneration('storyboard')"><AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="15" :class="{ spin: generating }" />{{ shots.length ? "重新智能分镜" : "智能生成分镜" }}</button></div>
+          <div>
+            <h3>镜头与画面</h3>
+            <p v-if="shots.length">{{ shots.length }} 个镜头 · 画面就绪 {{ readyShots.length }} / {{ shots.length }} · 总时长 {{ formatDuration(totalDuration) }}</p>
+            <p v-else>可以逐个添加镜头，也可以按旁白拆分画面。</p>
+          </div>
+          <div class="video-head-buttons">
+            <button class="secondary-button" @click="addShot"><AppIcon name="plus" :size="16" /> 添加镜头</button>
+            <button class="primary-button" :disabled="!canGenerateStoryboard || locked" @click="runGeneration('storyboard')">
+              <AppIcon name="sparkles" :size="16" />{{ shots.length ? "重新智能分镜" : "智能生成分镜" }}
+            </button>
+          </div>
         </div>
-        <div v-if="shots.length" class="video-shot-list">
-          <article v-for="(shot, index) in shots" :key="shot.id" class="video-shot-card">
-            <div class="video-shot-index"><span>{{ String(index + 1).padStart(2, "0") }}</span><small>{{ formatDuration(shot.duration) }}</small></div>
-            <div class="video-shot-cover" v-media-background="shot.imageUrl">
-              <span v-if="!shot.imageUrl" class="video-shot-placeholder"><AppIcon name="image" :size="23" /><small>等待画面</small></span>
-              <button class="video-shot-generate" :disabled="generating" @click="runGeneration('cover', shot)"><AppIcon name="wand" :size="14" /> {{ shot.imageUrl ? "重绘画面" : "生成画面" }}</button>
+        <div v-if="currentShot" class="video-shot-list">
+          <div class="video-strip-head">
+            <strong>分镜条</strong>
+            <span>用方向键切换，拖动或用按钮排序</span>
+          </div>
+          <div ref="filmstrip" class="video-frames" role="group" aria-label="分镜条">
+            <button v-for="({ shot, start }, index) in timeline" :key="shot.id"
+              :class="{ active: index === playerIndex, moving: index === draggedIndex, target: index === dropIndex }"
+              :aria-pressed="index === playerIndex" :tabindex="index === playerIndex ? 0 : -1"
+              :title="shot.title" :draggable="!editLocked && shots.length > 1"
+              @click="selectShot(index)" @keydown="navigateFrames($event, index)"
+              @dragstart="draggedIndex = index" @dragover.prevent="dropIndex = draggedIndex === null ? null : index"
+              @drop.prevent="dropShot(index)" @dragend="clearDrag">
+              <span class="video-frame-image" v-media-background="shot.imageUrl">
+                <AppIcon v-if="!shot.imageUrl" name="image" :size="20" />
+                <span class="video-frame-number">{{ index + 1 }}</span>
+                <span class="video-frame-length">{{ shot.duration }} 秒</span>
+              </span>
+              <strong>{{ shot.title || '未命名镜头' }}</strong>
+              <small>{{ formatDuration(start) }}{{ shot.imageUrl ? '' : ' · 缺画面' }}</small>
+            </button>
+          </div>
+
+          <article class="video-shot-card">
+            <div class="video-shot-visual">
+              <div class="video-shot-toolbar">
+                <div class="video-shot-index">
+                  <span>镜头 {{ playerIndex + 1 }}</span>
+                  <small>{{ formatDuration(timeline[playerIndex].start) }} – {{ formatDuration(timeline[playerIndex].end) }}</small>
+                </div>
+                <div class="video-shot-actions">
+                  <button :disabled="playerIndex === 0" aria-label="上移镜头" title="上移镜头" @click="moveShot(playerIndex, -1)">
+                    <AppIcon name="chevron-left" :size="18" />
+                  </button>
+                  <button :disabled="playerIndex === shots.length - 1" aria-label="下移镜头" title="下移镜头" @click="moveShot(playerIndex, 1)">
+                    <AppIcon name="chevron-right" :size="18" />
+                  </button>
+                  <button class="danger" aria-label="删除镜头" title="删除镜头" @click="removeShot(playerIndex)">
+                    <AppIcon name="trash" :size="17" />
+                  </button>
+                </div>
+              </div>
+              <div class="video-monitor">
+                <div :key="mediaRevision" v-media-background="currentShot.imageUrl" class="video-shot-cover video-media">
+                  <span v-if="!currentShot.imageUrl" class="video-shot-placeholder">
+                    <AppIcon name="image" :size="28" />等待画面
+                  </span>
+                  <span class="video-media-loading" role="status">正在加载画面…</span>
+                  <button class="video-media-retry" @click="mediaRevision++">画面加载失败，重试</button>
+                </div>
+              </div>
+              <button class="video-shot-generate" :disabled="locked" @click="runGeneration('cover', shots[playerIndex])">
+                <AppIcon name="wand" :size="16" /> {{ currentShot.imageUrl ? "重绘画面" : "生成画面" }}
+              </button>
             </div>
             <div class="video-shot-content">
-              <div class="video-shot-title"><input v-model="shot.title" :aria-label="`第 ${index + 1} 镜头标题`" /><span class="badge draft">{{ shot.status === "ready" ? "画面就绪" : "草稿" }}</span></div>
-              <label class="field compact"><span>旁白台词</span><textarea v-model="shot.narration" rows="2" placeholder="这一刻要读出的旁白……" /></label>
-              <label class="field compact"><span>画面提示</span><input v-model="shot.visual" placeholder="镜头、构图、光线和角色动作" /></label>
+              <div class="video-shot-title">
+                <input v-model="currentShot.title" :aria-label="'第 ' + (playerIndex + 1) + ' 镜头标题'" placeholder="镜头标题" />
+                <span class="badge" :class="currentShot.imageUrl ? 'success' : 'draft'">{{ currentShot.imageUrl ? "画面就绪" : "草稿" }}</span>
+              </div>
+              <label class="field compact">
+                <span>旁白台词</span>
+                <textarea v-model="currentShot.narration" rows="2" placeholder="这一刻要读出的旁白……" />
+              </label>
+              <label class="field compact">
+                <span>画面提示</span>
+                <textarea v-model="currentShot.visual" rows="2" placeholder="镜头、构图、光线和角色动作" />
+              </label>
+              <label class="field compact">
+                <span>字幕</span>
+                <input v-model="currentShot.subtitle" placeholder="默认使用旁白" />
+              </label>
               <div class="video-shot-settings">
-                <label class="field compact"><span>时长 <b>{{ shot.duration.toFixed(1) }}s</b></span><input v-model.number="shot.duration" type="range" min="1" max="15" step="0.5" /></label>
-                <label class="field compact"><span>转场</span><select v-model="shot.transition"><option v-for="transition in transitions" :key="transition.value" :value="transition.value">{{ transition.label }}</option></select></label>
-                <label class="field compact"><span>转场时长 <b>{{ (shot.transitionDuration || 0.5).toFixed(1) }}s</b></span><input v-model.number="shot.transitionDuration" type="range" min="0.2" max="1.5" step="0.1" :disabled="shot.transition === 'none'" /></label>
-                <label class="field compact"><span>字幕</span><input v-model="shot.subtitle" placeholder="默认使用旁白" /></label>
+                <label class="field compact">
+                  <span>时长 <b>{{ currentShot.duration }} 秒</b></span>
+                  <input v-model.number="currentShot.duration" type="range" min="1" max="30" step="0.5" />
+                </label>
+                <label class="field compact">
+                  <span>转场</span>
+                  <select v-model="currentShot.transition">
+                    <option v-for="transition in transitions" :key="transition.value" :value="transition.value">{{ transition.label }}</option>
+                  </select>
+                </label>
+                <label class="field compact">
+                  <span>转场时长 <b>{{ currentShot.transition === 'none' ? '硬切' : (currentShot.transitionDuration || 0.5) + ' 秒' }}</b></span>
+                  <input v-model.number="currentShot.transitionDuration" type="range" min="0.2" max="1.5" step="0.1" :disabled="currentShot.transition === 'none'" />
+                </label>
               </div>
             </div>
-            <div class="video-shot-actions"><button :disabled="index === 0" aria-label="上移镜头" @click="moveShot(index, -1)"><AppIcon name="chevron-left" :size="15" /></button><button :disabled="index === shots.length - 1" aria-label="下移镜头" @click="moveShot(index, 1)"><AppIcon name="chevron-right" :size="15" /></button><button class="danger" aria-label="删除镜头" @click="removeShot(index)"><AppIcon name="trash" :size="15" /></button></div>
           </article>
         </div>
         <div v-else class="empty-state video-empty">
-          <span class="empty-orb"><AppIcon name="video" :size="24" /></span>
-          <strong>文案还在等待变成镜头</strong>
-          <p>回到故事步骤生成文案后，智能分镜会拆分旁白、时长和画面提示。</p>
-          <button class="primary-button" @click="goStep(1)">返回故事</button>
+          <AppIcon name="video" :size="32" />
+          <strong>{{ canGenerateStoryboard ? '文案已就绪，可以拆分镜头' : '还没有镜头' }}</strong>
+          <p>{{ canGenerateStoryboard ? '点击「智能生成分镜」，按文案生成旁白、画面和时长。' : '点击「添加镜头」手动编排，或返回故事填写旁白后使用智能分镜。' }}</p>
         </div>
-        <div class="video-foot-actions"><button class="ghost-button" @click="goStep(1)"><AppIcon name="chevron-left" :size="15" /> 返回故事</button><button class="primary-button" @click="goStep(3)">下一步：封面字幕 <AppIcon name="chevron-right" :size="16" /></button></div>
+        <div class="video-foot-actions">
+          <button class="ghost-button" :disabled="saving" @click="goStep(1)"><AppIcon name="chevron-left" :size="16" /> 返回故事</button>
+          <button class="primary-button" :disabled="saving" @click="goStep(3)">下一步：封面字幕 <AppIcon name="chevron-right" :size="16" /></button>
+        </div>
       </section>
 
       <section v-else-if="step === 3" class="video-panel video-cover-step">
         <div class="video-panel-head">
-          <div><p class="eyebrow">STEP 03 · COVER & CAPTIONS</p><h3>封面与字幕</h3><p>统一第一眼的气质，也决定观众如何听见和读懂这支视频。</p></div>
-          <button class="secondary-button" :disabled="generating" @click="runGeneration('cover')"><AppIcon name="sparkles" :size="15" /> AI 生成封面</button>
+          <div>
+            <h3>封面与字幕</h3>
+            <p>设置片头标题、字幕样式和试听声音。合成音轨在预览页选择。</p>
+          </div>
+          <button class="secondary-button" :disabled="locked" @click="runGeneration('cover')">
+            <AppIcon name="sparkles" :size="16" /> AI 生成封面
+          </button>
         </div>
         <div class="video-cover-layout">
-          <div class="video-cover-preview" :class="`ratio-${form.ratio.replace(':', '-')}`" v-media-background="form.coverUrl">
-            <div class="video-cover-shade" />
-            <div class="video-cover-copy"><span>StarPage Original</span><h4>{{ form.coverTitle || workTitle }}</h4><p>{{ form.coverSubtitle || form.summary || "一支等待被看见的原创短片" }}</p></div>
-            <button class="video-cover-upload" @click="coverInput?.click()">{{ uploadingCover ? "上传中…" : "更换封面" }}</button><input ref="coverInput" type="file" hidden accept="image/*" :disabled="uploadingCover" @change="uploadCover" />
+          <div class="video-cover-main">
+            <div class="video-monitor">
+              <div :key="mediaRevision" class="video-cover-preview video-media" v-media-background="form.coverUrl">
+                <template v-if="form.coverUrl">
+                  <div class="video-cover-shade" />
+                  <div class="video-cover-copy">
+                    <h4>{{ form.coverTitle || workTitle }}</h4>
+                    <p v-if="form.coverSubtitle || form.summary">{{ form.coverSubtitle || form.summary }}</p>
+                  </div>
+                </template>
+                <span v-else class="video-shot-placeholder"><AppIcon name="image" :size="28" />上传图片或生成封面</span>
+                <span class="video-media-loading" role="status">正在加载封面…</span>
+                <button class="video-media-retry" @click="mediaRevision++">封面加载失败，重试</button>
+              </div>
+            </div>
+            <div class="video-cover-actions">
+              <span>{{ form.ratio }} · {{ form.coverUrl ? '片头 2.4 秒' : '未设置封面' }}</span>
+              <button class="video-cover-upload secondary-button" :disabled="locked" @click="coverInput?.click()">
+                <AppIcon name="upload" :size="16" />{{ uploadingCover ? "上传中…" : "更换封面" }}
+              </button>
+              <input ref="coverInput" type="file" hidden accept="image/*" :disabled="uploadingCover" @change="uploadCover" />
+            </div>
+            <label class="field"><span>封面主标题</span><input v-model="form.coverTitle" maxlength="24" :placeholder="workTitle" /></label>
+            <label class="field"><span>封面副标题</span><input v-model="form.coverSubtitle" maxlength="44" placeholder="默认使用故事梗概" /></label>
           </div>
           <div class="video-cover-settings">
-            <label class="field"><span>封面主标题</span><input v-model="form.coverTitle" maxlength="24" /></label>
-            <label class="field"><span>封面副标题</span><input v-model="form.coverSubtitle" maxlength="44" placeholder="一句话让观众想点开" /></label>
-            <div class="video-setting-group">
+            <div class="video-setting-group" role="group" aria-label="字幕样式">
               <span>字幕样式</span>
-              <div class="video-choice-row"><button v-for="style in subtitleStyles" :key="style.value" :class="{ active: form.subtitleStyle === style.value }" @click="form.subtitleStyle = style.value">{{ style.label }}</button></div>
+              <div class="video-choice-row">
+                <button v-for="style in subtitleStyles" :key="style.value" :class="{ active: form.subtitleStyle === style.value }"
+                  :aria-pressed="form.subtitleStyle === style.value" @click="form.subtitleStyle = style.value">{{ style.label }}</button>
+              </div>
             </div>
-            <div class="video-setting-group">
+            <div class="video-setting-group" role="group" aria-label="字幕位置">
               <span>字幕位置</span>
-              <div class="video-choice-row"><button :class="{ active: form.subtitlePosition === 'top' }" @click="form.subtitlePosition = 'top'">上方</button><button :class="{ active: form.subtitlePosition === 'middle' }" @click="form.subtitlePosition = 'middle'">居中</button><button :class="{ active: form.subtitlePosition === 'bottom' }" @click="form.subtitlePosition = 'bottom'">下方</button></div>
+              <div class="video-choice-row">
+                <button v-for="position in subtitlePositions" :key="position.value" :class="{ active: form.subtitlePosition === position.value }"
+                  :aria-pressed="form.subtitlePosition === position.value" @click="form.subtitlePosition = position.value">{{ position.label }}</button>
+              </div>
             </div>
-            <label class="field compact"><span>字幕字号 <b>{{ form.subtitleFontSize }}px</b></span><input v-model.number="form.subtitleFontSize" type="range" min="28" max="64" step="2" /></label>
+            <label class="field compact">
+              <span>字幕字号 <b>{{ form.subtitleFontSize }} px</b></span>
+              <input v-model.number="form.subtitleFontSize" type="range" min="28" max="64" step="2" />
+            </label>
             <div class="video-setting-grid">
-              <label class="field"><span>旁白音色</span><select v-model="form.voice"><option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }} · {{ voice.style }}</option></select></label>
-              <label class="field"><span>背景音乐</span><select v-model="form.musicId" @change="updateMusic"><option value="">无背景音乐</option><option v-for="track in music" :key="track.id" :value="track.id">{{ track.title }} · {{ track.mood }}</option></select></label>
+              <label class="field">
+                <span>旁白音色</span>
+                <select v-model="form.voice">
+                  <option v-if="form.voice && !voices.some(voice => voice.id === form.voice)" :value="form.voice">当前音色 · {{ form.voice }}</option>
+                  <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }} · {{ voice.style }}</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>背景音乐</span>
+                <select v-model="form.musicId" @change="updateMusic">
+                  <option value="">无背景音乐</option>
+                  <option v-if="form.musicId && !music.some(track => track.id === form.musicId)" :value="form.musicId">{{ form.musicTitle || form.musicId }}</option>
+                  <option v-for="track in music" :key="track.id" :value="track.id">{{ track.title }} · {{ track.mood }}</option>
+                </select>
+              </label>
             </div>
-            <div class="video-cover-actions"><button class="secondary-button" @click="previewVoice"><AppIcon name="play" :size="14" /> 试听旁白</button><span>{{ form.musicTitle ? `BGM · ${form.musicTitle}` : "未选择 BGM" }}</span></div>
+            <div class="video-cover-actions">
+              <button class="secondary-button" :disabled="!(form.script || form.summary || form.theme)" @click="previewVoice">
+                <AppIcon name="play" :size="16" /> 试听旁白
+              </button>
+              <span>{{ form.musicTitle || "未选择背景音乐" }}</span>
+            </div>
           </div>
         </div>
-        <div class="video-foot-actions"><button class="ghost-button" @click="goStep(2)"><AppIcon name="chevron-left" :size="15" /> 返回镜头</button><button class="primary-button" @click="goStep(4)">下一步：预览 <AppIcon name="chevron-right" :size="16" /></button></div>
+        <div class="video-foot-actions">
+          <button class="ghost-button" :disabled="saving" @click="goStep(2)"><AppIcon name="chevron-left" :size="16" /> 返回镜头</button>
+          <button class="primary-button" :disabled="saving" @click="goStep(4)">下一步：预览 <AppIcon name="chevron-right" :size="16" /></button>
+        </div>
       </section>
 
       <section v-else class="video-panel video-preview-step">
         <div class="video-panel-head">
-          <div><p class="eyebrow">第 4 步 · 预览</p><h3>预览与导出</h3><p>按时间轴检查画面和字幕。当前下载的 MP4/WebM 包含画面与字幕，不包含旁白和背景音乐。</p></div>
-          <div class="video-preview-head-actions"><button class="secondary-button" @click="toggleFullscreen"><AppIcon name="maximize" :size="15" /> 全屏</button><button class="primary-button" :disabled="!allShotsReady || locked" @click="exportVideo"><AppIcon :name="exporting ? 'refresh' : 'download'" :size="15" :class="{ spin: exporting }" />{{ exporting ? `导出中 ${exportProgress}%` : "导出视频" }}</button></div>
+          <div>
+            <h3>预览与导出</h3>
+            <p>按时间轴检查画面和字幕。浏览器旁白用于试听。</p>
+          </div>
+          <div class="video-preview-head-actions">
+            <button class="secondary-button" :disabled="saving" @click="goStep(2)">
+              <AppIcon name="edit" :size="16" /> 返回镜头
+            </button>
+            <button v-if="!delivery.pending || delivery.canRetry" class="primary-button" :disabled="locked || exportBlocked" @click="exportVideo">
+              <AppIcon name="download" :size="16" />{{ exportLabel }}
+            </button>
+          </div>
         </div>
         <div class="video-preview-layout">
-          <div ref="playerShell" class="video-player-shell" :class="`ratio-${form.ratio.replace(':', '-')}`">
-            <div class="video-player-stage" v-media-background="currentShot?.imageUrl">
-              <div class="video-player-vignette" />
-              <div v-if="!currentShot" class="video-player-empty"><AppIcon name="video" :size="34" /><span>还没有可播放的镜头</span></div>
-              <div v-else class="video-player-caption" :class="[`style-${form.subtitleStyle}`, `pos-${form.subtitlePosition}`]" :style="{ fontSize: `${form.subtitleFontSize}px` }">{{ currentShot.subtitle || currentShot.narration || currentShot.title }}</div>
-              <span class="video-player-watermark">StarPage · AIGC</span>
-              <button class="video-player-play" :disabled="!shots.length" :aria-label="playing ? '暂停预览' : '播放预览'" @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="24" /></button>
-            </div>
-            <div class="video-player-controls">
-              <button :aria-label="playing ? '暂停预览' : '播放预览'" @click="togglePlayback"><AppIcon :name="playing ? 'pause' : 'play'" :size="17" /></button>
-              <span>{{ formatDuration(shots.slice(0, playerIndex).reduce((sum, shot) => sum + shot.duration, 0)) }} / {{ formatDuration(totalDuration) }}</span>
-              <div class="video-player-timeline">
-                <button v-for="(shot, index) in shots" :key="shot.id" :class="{ active: index === playerIndex }" :style="{ flexGrow: Math.max(1, shot.duration) }" :title="shot.title" @click="selectShot(index)"><i /></button>
+          <div class="video-preview-main">
+            <div ref="playerShell" class="video-player-shell" :class="'ratio-' + form.ratio.replace(':', '-')">
+              <div class="video-monitor">
+                <div :key="(currentShot?.id || 'empty') + ':' + mediaRevision" class="video-player-stage video-media"
+                  v-media-background="currentShot?.imageUrl" :class="playing && currentShot ? 'transition-' + currentShot.transition : ''"
+                  :style="{ '--transition-time': (currentShot?.transitionDuration || 0.5) + 's' }">
+                  <div v-if="!currentShot || !currentShot.imageUrl" class="video-player-empty">
+                    <AppIcon :name="currentShot ? 'image' : 'video'" :size="32" />
+                    <span>{{ currentShot ? '这个镜头还没有画面' : '还没有可播放的镜头' }}</span>
+                  </div>
+                  <template v-else>
+                    <span class="video-media-loading" role="status">正在加载画面…</span>
+                    <button class="video-media-retry" @click="mediaRevision++">画面加载失败，重试</button>
+                    <div v-if="currentShot.subtitle || currentShot.narration" class="video-player-caption"
+                      :class="['style-' + form.subtitleStyle, 'pos-' + form.subtitlePosition]"
+                      :style="{ '--caption-scale': form.subtitleFontSize / 42 }">
+                      {{ currentShot.subtitle || currentShot.narration }}
+                    </div>
+                    <span v-if="!session.plan?.level" class="video-player-watermark">星页 · AIGC</span>
+                  </template>
+                </div>
               </div>
-              <label class="video-narration-toggle"><input v-model="narrationEnabled" type="checkbox" /><span>旁白</span></label>
+              <div class="video-player-controls">
+                <input class="video-seek" type="range" aria-label="预览进度" :aria-valuetext="formatDuration(previewTime)"
+                  min="0" :max="totalDuration" step="0.1" :value="previewTime" :disabled="!shots.length" @input="seekPreview" />
+                <div class="video-transport">
+                  <button aria-label="上一镜头" :disabled="playerIndex === 0" @click="selectShot(playerIndex - 1)">
+                    <AppIcon name="chevron-left" :size="19" />
+                  </button>
+                  <button class="video-player-play" :disabled="!shots.length" :aria-label="playing ? '暂停预览' : '播放预览'" @click="togglePlayback">
+                    <AppIcon :name="playing ? 'pause' : 'play'" :size="22" />
+                  </button>
+                  <button aria-label="下一镜头" :disabled="playerIndex >= shots.length - 1" @click="selectShot(playerIndex + 1)">
+                    <AppIcon name="chevron-right" :size="19" />
+                  </button>
+                </div>
+                <span>{{ formatDuration(previewTime) }} / {{ formatDuration(totalDuration) }}</span>
+                <label class="video-narration-toggle">
+                  <input v-model="narrationEnabled" type="checkbox" /><span>旁白</span>
+                </label>
+                <button aria-label="全屏" title="切换全屏" @click="toggleFullscreen"><AppIcon name="maximize" :size="18" /></button>
+              </div>
+              <div v-if="shots.length" ref="filmstrip" class="video-player-timeline video-frames" role="group" aria-label="镜头时间轴">
+                <button v-for="({ shot, start }, index) in timeline" :key="shot.id" :title="shot.title"
+                  :aria-label="'镜头 ' + (index + 1) + ' ' + shot.title + '，从 ' + formatDuration(start) + ' 开始'"
+                  :aria-pressed="index === playerIndex" :tabindex="index === playerIndex ? 0 : -1"
+                  :class="{ active: index === playerIndex }" :style="{ flexGrow: shot.duration }"
+                  @click="selectShot(index)" @keydown="navigateFrames($event, index)">
+                  <small>{{ formatDuration(start) }}</small>
+                  <span class="video-frame-image" v-media-background="shot.imageUrl">
+                    <AppIcon v-if="!shot.imageUrl" name="image" :size="20" />
+                    <span class="video-frame-number">{{ index + 1 }}</span>
+                    <span class="video-frame-length">{{ shot.duration }} 秒</span>
+                    <i v-if="index === playerIndex" :style="{ left: (shotElapsed / shot.duration * 100) + '%' }" />
+                  </span>
+                </button>
+              </div>
+            </div>
+            <div v-if="currentShot" class="video-current-caption">
+              <strong>镜头 {{ playerIndex + 1 }} · {{ currentShot.title || "未命名镜头" }}</strong>
+              <p>{{ currentShot.subtitle || currentShot.narration || "未填写字幕和旁白" }}</p>
+            </div>
+            <div class="video-preview-summary">
+              <h4>{{ workTitle }}</h4>
+              <p v-if="form.summary">{{ form.summary }}</p>
+              <div>
+                <span>{{ shots.length }} 个镜头</span>
+                <span>分镜 {{ formatDuration(totalDuration) }}</span>
+                <span v-if="form.coverUrl">片头 2.4 秒</span>
+                <span>{{ form.ratio }}</span>
+              </div>
             </div>
           </div>
-          <aside class="video-preview-aside">
-            <div class="video-preview-summary"><span class="styled-label">PROJECT</span><h4>{{ workTitle }}</h4><p>{{ form.summary || "一支正在生成的原创短片" }}</p><div><span>{{ shots.length }} 个镜头</span><span>{{ formatDuration(totalDuration) }}</span><span>{{ form.ratio }}</span></div></div>
+          <aside class="video-preview-aside" aria-label="导出设置">
             <div class="video-export-card">
-              <div class="video-export-head"><AppIcon name="download" :size="18" /><div><strong>{{ session.plan?.level ? "会员无限导出" : "免费账户每日 1 次" }}</strong><small>MP4 / WebM · 浏览器合成</small></div></div>
-              <div v-if="exporting" class="video-export-progress"><div><i :style="{ width: `${exportProgress}%` }" /></div><span>{{ exportStatus }}</span></div>
-              <p>免费账户导出带 AIGC 标识。旁白试听使用浏览器音色，下载文件当前不含声音。全部镜头有画面后才能导出。</p>
-              <p v-if="!allShotsReady" class="video-missing-frames">还有 {{ shots.length - readyShots.length }} 个镜头缺少画面。</p>
-              <button class="primary-button" :disabled="locked || !allShotsReady" @click="exportVideo"><AppIcon name="download" :size="15" /> {{ exporting ? "正在合成…" : "导出视频文件" }}</button>
+              <div class="video-export-head">
+                <AppIcon name="download" :size="20" />
+                <div>
+                  <strong>{{ session.plan?.level ? "会员无限导出" : "免费账户每 24 小时 1 次" }}</strong>
+                  <small v-if="!delivery.loading && !delivery.optionsError">{{ delivery.server ? "MP4 · 服务端合成" : "MP4 / WebM · 浏览器合成" }}</small>
+                </div>
+              </div>
+              <p v-if="delivery.loading" role="status">正在读取导出选项…</p>
+              <div v-else-if="delivery.optionsError" class="video-export-error" role="alert">
+                <p>{{ delivery.optionsError }}</p>
+                <button class="secondary-button" @click="videoExport.loadOptions">重试加载导出选项</button>
+              </div>
+              <template v-else-if="delivery.server">
+                <div class="video-export-options">
+                  <label class="field compact">
+                    <span>清晰度</span>
+                    <select v-model="delivery.resolution" :disabled="Boolean(delivery.pending)">
+                      <option value="1080p">1080p</option>
+                      <option value="720p">720p</option>
+                    </select>
+                  </label>
+                  <label class="field compact">
+                    <span>整片旁白</span>
+                    <select v-model="delivery.narrationAssetId" :disabled="Boolean(delivery.pending)">
+                      <option value="">无旁白</option>
+                      <option v-for="track in delivery.audio" :key="track.id" :value="track.id">{{ track.name }}</option>
+                    </select>
+                  </label>
+                  <label class="field compact">
+                    <span>背景音乐</span>
+                    <select v-model="delivery.musicAssetId" :disabled="Boolean(delivery.pending)">
+                      <option value="">无配乐</option>
+                      <option v-for="track in delivery.audio" :key="track.id" :value="track.id">{{ track.name }}</option>
+                    </select>
+                  </label>
+                </div>
+                <p v-if="delivery.audio.length">成片使用这里选定的音轨。旁白从首个镜头开始，配乐循环至片尾。</p>
+                <p v-else>可在素材库上传音频，审核通过后在这里选用。</p>
+                <button class="ghost-button" :disabled="locked || delivery.loading || Boolean(delivery.pending)" @click="videoExport.loadOptions">
+                  <AppIcon name="refresh" :size="15" /> 刷新音轨
+                </button>
+              </template>
+              <p v-else>本地录制包含画面和字幕，生成的静音文件保存在当前设备。</p>
+              <p v-if="!session.plan?.level">免费成片带 AIGC 标识，合成成功后计次。</p>
+              <div v-if="exporting && !delivery.server" class="video-export-progress">
+                <div><i :style="{ width: exportProgress + '%' }" /></div>
+                <span>{{ exportStatus }}</span>
+              </div>
+              <div v-if="!allShotsReady && !recording && !delivery.pending" class="video-missing-frames">
+                <p>{{ shots.length ? '还有 ' + (shots.length - readyShots.length) + ' 个镜头缺少画面。' : '添加镜头并生成画面后即可导出。' }}</p>
+                <button class="text-button" :disabled="saving" @click="goStep(2, firstMissingShot)">
+                  {{ firstMissingShot >= 0 ? '前往镜头 ' + (firstMissingShot + 1) : '添加镜头' }} <AppIcon name="chevron-right" :size="15" />
+                </button>
+              </div>
+              <div v-if="delivery.message || delivery.jobId" class="video-delivery-message" role="status">
+                <p>{{ delivery.message }}</p>
+                <RouterLink v-if="delivery.jobId" class="secondary-button" :to="{ path: '/jobs', query: { job: delivery.jobId } }">查看合成任务</RouterLink>
+              </div>
+              <p v-if="recording && !exporting">录制文件暂存在本页，确认后即可下载。</p>
+              <button v-if="delivery.pending" class="secondary-button" :disabled="delivery.checking || locked" @click="videoExport.inspect">
+                {{ delivery.checking ? "正在查询…" : "查询原导出任务" }}
+              </button>
+              <button v-if="!delivery.pending || delivery.canRetry" class="primary-button" :disabled="locked || exportBlocked" @click="exportVideo">
+                <AppIcon name="download" :size="15" /> {{ exportLabel }}
+              </button>
             </div>
-            <div class="video-checklist"><span class="styled-label">发布前检查</span><div><AppIcon :name="form.script ? 'check' : 'minus'" :size="15" /><span>文案与旁白</span></div><div><AppIcon :name="allShotsReady ? 'check' : 'minus'" :size="15" /><span>全部镜头画面</span></div><div><AppIcon :name="form.coverUrl ? 'check' : 'minus'" :size="15" /><span>视频封面</span></div><div><AppIcon :name="form.subtitleStyle ? 'check' : 'minus'" :size="15" /><span>字幕设置</span></div></div>
-            <button class="secondary-button video-publish-button" :disabled="!readyShots.length || locked" @click="saveAndExit"><AppIcon name="upload" :size="15" /> 保存并前往作品发布</button>
+            <div class="video-checklist">
+              <strong>发布前检查</strong>
+              <div><AppIcon :name="form.script ? 'check' : 'minus'" :size="16" /><span>文案与旁白</span></div>
+              <div><AppIcon :name="allShotsReady ? 'check' : 'minus'" :size="16" /><span>全部镜头画面</span></div>
+              <div><AppIcon :name="form.coverUrl ? 'check' : 'minus'" :size="16" /><span>视频封面</span></div>
+              <div><AppIcon :name="form.subtitleStyle ? 'check' : 'minus'" :size="16" /><span>字幕设置</span></div>
+            </div>
+            <button class="secondary-button video-publish-button" :disabled="!readyShots.length || locked" @click="saveAndExit">
+              <AppIcon name="upload" :size="16" /> 保存并前往作品发布
+            </button>
           </aside>
         </div>
       </section>
     </div>
     <AppModal :open="Boolean(generationRequest)" title="确认视频生成任务" width="540px" @close="generationRequest = null; estimateVersion++">
-      <p class="generation-copy">{{ generationRequest?.kind === 'script' ? '生成会替换当前旁白脚本。' : generationRequest?.kind === 'storyboard' ? '重新分镜会替换镜头列表及对应画面。' : generationRequest?.shot ? '生成会替换当前镜头画面。' : '生成会替换当前视频封面。' }}生成前会先保存本页内容。</p>
-      <p v-if="estimating" class="small-empty" role="status">正在预估积分…</p><div v-else-if="estimateError" class="creation-error" role="alert"><span>{{ estimateError }}</span><button class="secondary-button" @click="generationRequest && runGeneration(generationRequest.kind, generationRequest.shot)">重新预估</button></div><p v-else-if="generationEstimate" class="generation-price">本次预计 <strong>{{ generationEstimate.cost }}</strong> 积分 · 可用 {{ generationEstimate.balance }} 积分</p><p v-if="generationEstimate && !generationEstimate.canRun" class="creation-error">{{ generationEstimate.blockedReason || '当前积分不足' }}</p>
-      <template #footer><button class="secondary-button" @click="generationRequest = null">返回编辑</button><button class="primary-button" :disabled="estimating || !generationEstimate?.canRun || locked" @click="confirmGeneration">确认生成</button></template>
+      <p class="generation-copy">
+        <template v-if="generationRequest?.kind === 'script'">生成会替换当前旁白脚本。</template>
+        <template v-else-if="generationRequest?.kind === 'storyboard'">重新分镜会替换镜头列表及对应画面。</template>
+        <template v-else-if="generationRequest?.shot">生成会替换当前镜头画面。</template>
+        <template v-else>生成会替换当前视频封面。</template>
+        生成前会先保存本页内容。
+      </p>
+      <p v-if="estimating" class="small-empty" role="status">正在预估积分…</p>
+      <div v-else-if="estimateError" class="creation-error" role="alert">
+        <span>{{ estimateError }}</span>
+        <button class="secondary-button" @click="generationRequest && runGeneration(generationRequest.kind, generationRequest.shot)">重新预估</button>
+      </div>
+      <p v-else-if="generationEstimate" class="generation-price">
+        本次预计 <strong>{{ generationEstimate.cost }}</strong> 积分 · 可用 {{ generationEstimate.balance }} 积分
+      </p>
+      <p v-if="generationEstimate && !generationEstimate.canRun" class="creation-error" role="alert">
+        {{ generationEstimate.blockedReason || '当前积分不足' }}
+      </p>
+      <template #footer>
+        <button class="secondary-button" @click="generationRequest = null">返回编辑</button>
+        <button class="primary-button" :disabled="estimating || !generationEstimate?.canRun || locked" @click="confirmGeneration">确认生成</button>
+      </template>
     </AppModal>
   </div>
-  <div v-if="recoveryNotice" class="creation-error video-recovery-note" role="status"><span>{{ recoveryNotice }}</span><template v-if="videoReentry"><label v-if="contentAction.pending?.operation === 'create_video'" class="field"><span>原服务协议版本</span><input v-model="reentryAgreementVersion" aria-label="原服务协议版本" /></label><button class="secondary-button" :disabled="contentAction.checking || contentAction.submitting" @click="videoReentry = false">返回原请求核对</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryVideoOperation(true)">{{ contentAction.submitting ? '正在提交原请求…' : '使用原请求重试' }}</button></template></div>
-  <ContentRecovery :open="contentAction.needsCheck && !videoReentry && !saving && !creating" :busy="contentAction.checking" :retry-busy="contentAction.submitting" :error="contentAction.error" :can-retry="contentAction.canRetry && retryOnCurrentRoute" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" @inspect="inspectVideoOperation" @retry="retryVideoOperation()" @edit="beginVideoReentry" @abandon="abandonVideoOperation"><RouterLink v-if="contentAction.pending?.workId && !retryOnCurrentRoute" class="secondary-button" :to="`/create/video/${encodeURIComponent(contentAction.pending.workId)}`">返回原视频核对</RouterLink></ContentRecovery>
+  <ContentRecovery
+    :open="contentAction.needsCheck && !videoReentry && !saving && !creating"
+    :busy="contentAction.checking"
+    :retry-busy="contentAction.submitting"
+    :error="contentAction.error"
+    :can-retry="contentAction.canRetry && retryOnCurrentRoute"
+    :has-original-body="contentAction.hasOriginalBody"
+    :can-abandon="contentAction.canAbandon"
+    @inspect="inspectVideoOperation"
+    @retry="retryVideoOperation()"
+    @edit="beginVideoReentry"
+    @abandon="abandonVideoOperation"
+  >
+    <RouterLink v-if="contentAction.pending?.workId && !retryOnCurrentRoute" class="secondary-button"
+      :to="'/create/video/' + encodeURIComponent(contentAction.pending.workId)">返回原视频核对</RouterLink>
+  </ContentRecovery>
 </template>
 
 <style scoped src="./video/workspace.css"></style>
-<style scoped>
-.video-recovery-note { flex-wrap: wrap; margin: 16px 0; }
-.video-recovery-note > span { flex: 1 1 100%; overflow-wrap: anywhere; }
-.video-recovery-note .field { flex: 1 1 220px; min-width: 0; }
-</style>

@@ -51,15 +51,15 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 	router.Use(middleware.Recoverer)
 	router.Use(adminResponseNoStore)
 	router.Use(s.globalAPIRateLimit)
+	router.Use(requestTimeout)
 	router.Use(s.requestLogger)
 	router.Use(securityHeaders)
-	router.Use(middleware.Timeout(60 * time.Second))
 	router.Use(s.persistMutations)
 	router.Use(s.maintenanceGate)
 	router.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.AllowedOrigins,
 		AllowedMethods:   []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID", "X-Admin-Token", "X-Org-Token"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID", "Idempotency-Key", "X-Admin-Token", "X-Org-Token"},
 		ExposedHeaders:   []string{"X-Request-ID", "X-Trace-ID", "Content-Disposition"},
 		AllowCredentials: true,
 		MaxAge:           300,
@@ -136,7 +136,9 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.With(s.rateLimitedActor(30, time.Minute, "generation")).Post("/works/{workID}/video/storyboard/generate", s.generateVideoStoryboard)
 			r.With(s.rateLimitedActor(30, time.Minute, "generation")).Post("/works/{workID}/video/shots/{shotID}/generate", s.generateVideoShot)
 			r.With(s.rateLimitedActor(30, time.Minute, "generation")).Post("/works/{workID}/video/cover/generate", s.generateVideoCover)
+			r.Get("/works/{workID}/video/export-options", s.videoExportOptions)
 			r.Post("/works/{workID}/video/export-ticket", s.videoExportTicket)
+			r.Post("/works/{workID}/video/export-ticket/{ticketID}/complete", s.completeVideoExport)
 			r.Post("/works/{workID}/characters", s.addCharacter)
 			r.Delete("/works/{workID}/characters/{characterID}", s.deleteCharacter)
 			r.With(s.rateLimitedActor(30, time.Minute, "generation")).Post("/works/{workID}/story/generate", s.generateStory)

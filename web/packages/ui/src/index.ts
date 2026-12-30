@@ -1,11 +1,11 @@
 export const designTokens = {
   color: {
-    ink: "#18141e",
-    muted: "#746d7e",
-    primary: "#6840ef",
-    accent: "#ff8a4c",
+    ink: "#172645",
+    muted: "#53627b",
+    primary: "#344ed1",
+    accent: "#ffcd53",
     surface: "#ffffff",
-    paper: "#f7f5f9",
+    paper: "#fffaf1",
   },
   radius: {
     small: "10px",

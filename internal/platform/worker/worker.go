@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/database"
 )
@@ -46,6 +47,9 @@ type Processor interface {
 	ProcessJob(context.Context, string, string) (*JobResult, error)
 	FailJob(context.Context, string, string) (*JobResult, error)
 }
+
+// 给异步渲染之外的租约核验、文件持久化和结算留出时间。
+const ProcessTimeout = ai.ExportTimeout + 30*time.Second
 
 const maxTaskAttempts = 20
 
@@ -193,7 +197,7 @@ func (r *Runner) postJobAction(ctx context.Context, jobID, leaseToken, action st
 	}
 	client := r.Client
 	if client == nil {
-		client = &http.Client{Timeout: 2 * time.Minute}
+		client = &http.Client{Timeout: ProcessTimeout + 10*time.Second}
 	}
 	response, err := client.Do(request)
 	if err != nil {

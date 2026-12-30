@@ -81,6 +81,10 @@ func (s *StateStore) LoadAdminJob(ctx context.Context, actor identity.Actor, id 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("任务不存在")
 		}
+		if err != nil {
+			return err
+		}
+		result.AttemptHistory, err = loadJobAttempts(ctx, tx, id)
 		return err
 	})
 	return &result, err

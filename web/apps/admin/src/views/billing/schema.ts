@@ -1,4 +1,4 @@
-import {money,label,date} from './values';
+import {money,label,date,invoiceNotice} from './values';
 export type Tab='orders'|'print'|'invoices'|'plans'|'pricing'|'coupons'|'channels'|'reconciliation'|'invites';
 export type Data=Record<string,unknown>;
 export type Row={id:string;name:string;data:Data};
@@ -16,7 +16,14 @@ export function normalize(tab:Tab,data:Data[]):Row[]{return data.map(v=>({id:Str
 export const columns:Record<Tab,{label:string;value:(row:Data)=>string}[]>={
  orders:[{label:'用户 / 商品',value:r=>`${r.userName||r.userId} · ${label(r.kind)}`},{label:'实付金额',value:r=>money(r.amountCents)},{label:'状态',value:r=>label(r.status)},{label:'创建时间',value:r=>date(r.createdAt)}],
  print:[{label:'用户 / 份数',value:r=>`${r.userId} · ${r.copies} 本`},{label:'金额',value:r=>money(r.amountCents)},{label:'状态',value:r=>label(r.status)},{label:'物流',value:r=>[r.trackingCompany,r.trackingNo].filter(Boolean).join(' ')||'未发货'}],
- invoices:[{label:'用户 / 订单',value:r=>`${r.userId} · ${r.orderId}`},{label:'金额',value:r=>money(r.amountCents)},{label:'开具状态',value:r=>label(r.status)},{label:'交付记录',value:r=>r.deliveredAt?`${label(r.deliveryType)} · ${date(r.deliveredAt)}`:'未登记交付'}],
+ invoices: [
+   { label: '用户 / 订单', value: row => `${row.userId} · ${row.orderId}` },
+   { label: '金额', value: row => money(row.amountCents) },
+   { label: '开具状态', value: row => label(row.status) },
+   { label: '交付记录', value: row => row.deliveredAt
+     ? `${label(row.deliveryType)} · ${date(row.deliveredAt)} · ${invoiceNotice(row.deliveryNotice)}`
+     : '未登记交付' },
+ ],
  plans:[{label:'售价',value:r=>money(r.priceCents)},{label:'周期 / 等级',value:r=>`${r.period} · ${r.level}`},{label:'状态',value:r=>r.enabled?'启用':'停用'},{label:'权益条数',value:r=>String((r.benefits as unknown[]||[]).length)}],
  pricing:[{label:'标准 / 会员',value:r=>`${r.points} / ${r.memberPoints} 积分`},{label:'版本',value:r=>String(r.version)},{label:'更新时间',value:r=>date(r.updatedAt)},{label:'更新人',value:r=>String(r.updatedBy||'—')}],
  coupons:[{label:'减免',value:r=>r.kind==='fixed'?money(r.value):`${r.value}%`},{label:'使用 / 总量',value:r=>`${r.usedCount} / ${Number(r.totalQuota)||'不限'}`},{label:'有效期',value:r=>`${r.startsAt?date(r.startsAt):'立即'} 至 ${r.endsAt?date(r.endsAt):'长期'}`},{label:'状态',value:r=>r.enabled?'启用':'停用'}],

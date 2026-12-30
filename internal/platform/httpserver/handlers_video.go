@@ -150,3 +150,36 @@ func (s *server) videoExportTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	writeSuccess(w, r, http.StatusOK, ticket)
 }
+
+func (s *server) videoExportOptions(w http.ResponseWriter, r *http.Request) {
+	workID, err := requirePathParam(r, "workID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	options, err := s.service.VideoExportOptions(userID(r), workID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, options)
+}
+
+func (s *server) completeVideoExport(w http.ResponseWriter, r *http.Request) {
+	workID, err := requirePathParam(r, "workID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	ticketID, err := requirePathParam(r, "ticketID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	completed, err := s.service.CompleteBrowserVideoExport(userID(r), workID, ticketID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, map[string]any{"ticketId": ticketID, "completedAt": completed})
+}

@@ -1036,7 +1036,7 @@ func (s *Service) AdminVoidInvoice(actor identity.Actor, invoiceID, reason strin
 	if invoice.Status == "void" {
 		return nil, apperr.Conflict("发票已作废")
 	}
-	if s.invoiceDelivering[invoiceID] {
+	if s.invoiceDelivering[invoiceID] || invoice.DeliveryNotice == "pending" {
 		return nil, apperr.Conflict("发票正在交付，请先核对交付结果")
 	}
 	now := time.Now().UTC()
@@ -1050,91 +1050,63 @@ func (s *Service) AdminVoidInvoice(actor identity.Actor, invoiceID, reason strin
 	return &result, nil
 }
 
-type InvoiceDeliveryInput struct {
-	DeliveryType string `json:"deliveryType"`
-	TrackingNo   string `json:"trackingNo"`
-}
+type InvoiceDeliveryInput = billing.InvoiceDeliveryInput
 
 func (s *Service) AdminDeliverInvoice(actor identity.Actor, invoiceID string, input InvoiceDeliveryInput) (*billing.Invoice, error) {
-	deliveryType := strings.ToLower(strings.TrimSpace(input.DeliveryType))
-	if deliveryType != "email" && deliveryType != "express" {
-		return nil, apperr.BadRequest("交付方式需为 email 或 express")
-	}
-	if deliveryType == "express" && strings.TrimSpace(input.TrackingNo) == "" {
-		return nil, apperr.BadRequest("快递寄送需填写运单号")
-	}
-	s.mu.Lock()
-	actor, permissionErr := s.contentAdminActorLocked(actor, "billing.write")
-	if permissionErr != nil {
-		s.mu.Unlock()
-		return nil, permissionErr
-	}
-	if len([]rune(strings.TrimSpace(input.TrackingNo))) > 120 {
-		s.mu.Unlock()
-		return nil, apperr.BadRequest("运单号最多 120 个字符")
-	}
-	invoice := s.invoices[invoiceID]
-	if invoice == nil {
-		s.mu.Unlock()
-		return nil, apperr.NotFound("发票不存在")
-	}
-	if invoice.Status != "issued" {
-		s.mu.Unlock()
-		return nil, apperr.Conflict("仅已开具发票可以交付")
-	}
-	if deliveryType == "email" && strings.TrimSpace(invoice.Email) == "" {
-		s.mu.Unlock()
-		return nil, apperr.BadRequest("发票未填写收件邮箱")
-	}
-	if invoice.DeliveredAt != nil {
-		result := copyValue(*invoice)
-		s.mu.Unlock()
-		if result.DeliveryType != deliveryType || result.TrackingNo != strings.TrimSpace(input.TrackingNo) {
-			return nil, apperr.Conflict("发票已登记交付，请先核对原记录")
-		}
-		return &result, nil
-	}
-	if s.invoiceDelivering[invoiceID] {
-		s.mu.Unlock()
-		return nil, apperr.Conflict("发票交付正在进行中")
-	}
-	if s.invoiceDelivering == nil {
-		s.invoiceDelivering = map[string]bool{}
-	}
-	s.invoiceDelivering[invoiceID] = true
-	defer func() { s.mu.Lock(); delete(s.invoiceDelivering, invoiceID); s.mu.Unlock() }()
-	snapshot := copyValue(*invoice)
-	s.mu.Unlock()
-	if deliveryType == "email" && strings.TrimSpace(s.cfg.SMTPAddr) != "" {
-		if err := s.sendNotificationEmail(externalNotification{
-			Channel: "email", Email: snapshot.Email, Title: "星页发票交付",
-			Body: "发票 " + snapshot.Title + " 已开具。金额：" + formatCents(snapshot.AmountCents) + "。",
-		}); err != nil {
-			return nil, apperr.Internal("邮件发票投递失败：" + err.Error())
-		}
-	}
-	if deliveryType == "express" && strings.TrimSpace(s.cfg.ExpressWebhookURL) != "" {
-		if err := s.postNotificationWebhook(s.cfg.ExpressWebhookURL, s.cfg.ExpressWebhookToken, map[string]any{
-			"event": "starpage.invoice.express", "invoiceId": snapshot.ID, "trackingNo": strings.TrimSpace(input.TrackingNo),
-			"recipient": snapshot.Title, "amountCents": snapshot.AmountCents, "fileUrl": snapshot.FileURL,
-		}); err != nil {
-			return nil, apperr.Internal("快递交付通知失败：" + err.Error())
-		}
+	input, err := input.Normalize()
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	invoice = s.invoices[invoiceID]
+	actor, err = s.contentAdminActorLocked(actor, "billing.write")
+	if err != nil {
+		return nil, err
+	}
+	invoice := s.invoices[invoiceID]
 	if invoice == nil {
 		return nil, apperr.NotFound("发票不存在")
 	}
-	if invoice.Status != "issued" {
-		return nil, apperr.Conflict("仅已开具发票可以交付")
+	if err := invoice.CheckDelivery(input); err != nil {
+		return nil, err
+	}
+	if invoice.DeliveredAt != nil {
+		result := copyValue(*invoice)
+		return &result, nil
+	}
+	if s.invoiceDelivering[invoiceID] {
+		return nil, apperr.Conflict("发票交付正在进行中")
+	}
+	notice := "skipped"
+	if s.invoiceChannelConfigured(input.DeliveryType) {
+		notice = "pending"
+		// 无数据库的演示环境保留同步投递；持久化环境只登记，提交后由队列处理。
+		if s.stateStore == nil {
+			snapshot := copyValue(*invoice)
+			snapshot.DeliveryType, snapshot.TrackingNo = input.DeliveryType, input.TrackingNo
+			if s.invoiceDelivering == nil {
+				s.invoiceDelivering = map[string]bool{}
+			}
+			s.invoiceDelivering[invoiceID] = true
+			s.mu.Unlock()
+			err := s.sendInvoiceNotice(s.ctx, snapshot)
+			s.mu.Lock()
+			delete(s.invoiceDelivering, invoiceID)
+			if err != nil {
+				return nil, apperr.Internal("发票交付通知发送失败")
+			}
+			invoice = s.invoices[invoiceID]
+			if invoice == nil || invoice.Status != "issued" {
+				return nil, apperr.Conflict("发票状态已变化，请核对原交付记录")
+			}
+			notice = "sent"
+		}
 	}
 	now := time.Now().UTC()
-	invoice.DeliveryType = deliveryType
-	invoice.TrackingNo = strings.TrimSpace(input.TrackingNo)
-	invoice.DeliveredAt = &now
-	s.auditLocked(actor, "admin.invoice.deliver", "invoice", invoice.ID, "交付发票："+deliveryType)
+	invoice.DeliveryType, invoice.TrackingNo = input.DeliveryType, input.TrackingNo
+	invoice.DeliveredAt, invoice.DeliveryNotice = &now, notice
+	s.auditLocked(actor, "admin.invoice.deliver", "invoice", invoice.ID, "登记发票交付："+input.DeliveryType)
+	s.markDirtyLocked()
 	result := copyValue(*invoice)
 	return &result, nil
 }

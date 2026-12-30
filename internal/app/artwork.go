@@ -29,10 +29,17 @@ var artPalettes = []artPalette{
 	{Top: "#176B87", Bottom: "#F6C794", Accent: "#FCEBCB", Soft: "#7FB8CD", Ink: "#123B50", Paper: "#FFF9EF"},
 }
 
-// createArtworkLocked is called by workflows that already hold Service.mu.
+// 调用方持有 Service.mu，或正在进行单线程初始化。
 func (s *Service) createArtwork(prompt, style, ratio string, owners ...string) string {
 	id, body := createArtworkSVG(prompt, style, ratio)
-	s.artworks[id] = &generatedArtwork{ID: id, MimeType: "image/svg+xml", Body: body, CreatedAt: time.Now().UTC()}
+	return s.storeArtwork(id, body, owners...)
+}
+
+func (s *Service) storeArtwork(id string, body []byte, owners ...string) string {
+	s.artworks[id] = &generatedArtwork{
+		ID: id, MimeType: "image/svg+xml", CreatedAt: time.Now().UTC(),
+		Body: body, Hash: fmt.Sprintf("%x", sha256.Sum256(body)), Size: int64(len(body)),
+	}
 	if len(owners) > 0 {
 		s.artworks[id].OwnerID = owners[0]
 		if user := s.users[owners[0]]; user != nil {

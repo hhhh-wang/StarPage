@@ -3,9 +3,36 @@ defineProps<{ name: string; size?: number }>();
 </script>
 
 <template>
-  <svg :width="size ?? 19" :height="size ?? 19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <svg
+    :width="size ?? 19"
+    :height="size ?? 19"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  >
     <template v-if="name === 'dashboard'"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="3" y="14" width="8" height="7" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/></template>
     <template v-else-if="name === 'users'"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.4a5.5 5.5 0 0 1 3.5 5.1"/></template>
+    <template v-else-if="name === 'admin'">
+      <circle cx="9" cy="7" r="3.5" />
+      <path d="M2.5 20a6.5 6.5 0 0 1 8.5-6.2M17.5 11l4 1.6v3.1c0 2.3-1.6 4.2-4 5.3-2.4-1.1-4-3-4-5.3v-3.1z" />
+    </template>
+    <template v-else-if="name === 'lock'">
+      <rect x="4.5" y="10" width="15" height="11" rx="2.5" />
+      <path d="M7.5 10V7a4.5 4.5 0 1 1 9 0v3M12 14.5v2.3" />
+    </template>
+    <template v-else-if="name === 'course'">
+      <path d="m2 9 10-5 10 5-10 5zM6 11v5.5q6 5 12 0V11M22 9v7" />
+    </template>
+    <template v-else-if="name === 'server'">
+      <rect x="3" y="3.5" width="18" height="7" rx="2" />
+      <rect x="3" y="13.5" width="18" height="7" rx="2" />
+      <path d="M7 7h1M7 17h1" />
+    </template>
     <template v-else-if="name === 'book'"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M8 7h8M8 11h6"/></template>
     <template v-else-if="name === 'shield'"><path d="M12 3 4.5 6v5.5c0 4.7 3.2 8 7.5 9.5 4.3-1.5 7.5-4.8 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></template>
     <template v-else-if="name === 'billing'"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19M7 15h3"/></template>

@@ -1,5 +1,6 @@
-export function publicLink(value?: string): string {
+export function publicLink(value?: string, studioBase?: string): string {
   const link = value?.trim() || "";
+  if (studioBase && (link === "/studio" || link === "/studio/")) return studioLink(studioBase);
   if (/^\/(?!\/)/.test(link) && !/[\\\u0000-\u001f]/.test(link)) return link;
   try { const url = new URL(link); return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : ""; } catch { return ""; }
 }
@@ -12,7 +13,7 @@ export function loginRedirect(value: unknown) {
 }
 
 export function notificationLink(value: string | undefined, studioBase: string) {
-  const safe = publicLink(value);
+  const safe = publicLink(value, studioBase);
   if (!safe || !safe.startsWith("/")) return safe;
   if (/^\/(profile|billing|jobs|works|editor|create|cards|assignments|learning|tools)([/?#]|$)/.test(safe)) return studioLink(studioBase, safe);
   return safe;

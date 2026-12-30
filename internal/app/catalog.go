@@ -306,16 +306,15 @@ func (s *Service) seedCreativeCatalog() {
 	}
 	if len(s.styles) == 0 {
 		for _, style := range []StyleOption{
-			{Name: "柔光水彩", Category: "星页", Prompt: "柔光水彩、纸纤维纹理、低饱和暖色、诗意的儿童故事插画", Tags: []string{"治愈", "水彩"}},
-			{Name: "东方剪纸", Category: "星页", Prompt: "东方剪纸、层叠纸张、留白构图、朱红与靛蓝", Tags: []string{"东方", "拼贴"}},
-			{Name: "电影感插画", Category: "专业", Prompt: "电影感构图、体积光、细腻材质、儿童故事跨页", Tags: []string{"光影", "叙事"}},
-			{Name: "蜡笔童话", Category: "儿童", Prompt: "蜡笔质感、柔软边缘、明亮配色、充满童趣", Tags: []string{"童趣", "蜡笔"}},
-			{Name: "数字拼贴", Category: "现代", Prompt: "现代数字拼贴、几何色块、纸张肌理、编辑设计感", Tags: []string{"现代", "拼贴"}},
+			{Name: "柔光水彩", Category: "星页", Prompt: "柔光水彩、纸纤维纹理、低饱和暖色、诗意的儿童故事插画", PreviewURL: s.seedIllustration("style-watercolor"), Tags: []string{"治愈", "水彩"}},
+			{Name: "东方剪纸", Category: "星页", Prompt: "东方剪纸、层叠纸张、留白构图、朱红与靛蓝", PreviewURL: s.seedIllustration("style-papercut"), Tags: []string{"东方", "拼贴"}},
+			{Name: "电影感插画", Category: "专业", Prompt: "电影感构图、体积光、细腻材质、儿童故事跨页", PreviewURL: s.seedIllustration("style-cinematic"), Tags: []string{"光影", "叙事"}},
+			{Name: "蜡笔童话", Category: "儿童", Prompt: "蜡笔质感、柔软边缘、明亮配色、充满童趣", PreviewURL: s.seedIllustration("style-crayon"), Tags: []string{"童趣", "蜡笔"}},
+			{Name: "数字拼贴", Category: "现代", Prompt: "现代数字拼贴、几何色块、纸张肌理、编辑设计感", PreviewURL: s.seedIllustration("style-collage"), Tags: []string{"现代", "拼贴"}},
 		} {
 			style.ID = idgen.New("sty")
 			style.Version = 1
 			style.Enabled = true
-			style.PreviewURL = s.artworkPreview(style.Prompt, style.Name)
 			s.styles[style.ID] = style
 		}
 	}
@@ -499,12 +498,6 @@ func (s *Service) UpdateStyle(actor identity.Actor, styleID string, input StyleU
 		map[string]any{"name": style.Name, "prompt": style.Prompt, "version": style.Version, "enabled": style.Enabled})
 	result := copyValue(style)
 	return &result, nil
-}
-
-func (s *Service) artworkPreview(prompt, style string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createArtwork(prompt, style, "4:3")
 }
 
 func (s *Service) artworkPreviewLocked(prompt, style string) string {

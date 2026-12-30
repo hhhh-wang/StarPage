@@ -100,11 +100,29 @@ export type AnalyticsReport = {
   durationSamples: number;
 };
 
+type CostSource = 'reported' | 'estimated' | 'local' | 'fallback' | 'mixed';
+
+export type JobAttempt = {
+  attempt: number;
+  provider: string;
+  model: string;
+  status: string;
+  startedAt: string;
+  completedAt?: string;
+  timeoutSeconds?: number;
+  timedOut?: boolean;
+  costMicros: number;
+  costSource?: CostSource;
+  error?: string;
+};
+
 export type Job = {
   requestId?: string;
   retryOf?: string;
   retryRequestKey?: string;
   costMicros?: number;
+  costSource?: CostSource;
+  attemptHistory?: JobAttempt[];
   id: string;
   ownerId: string;
   workId?: string;
@@ -736,6 +754,7 @@ export type ExportJob = {
   size: number;
   artifactId?: string;
   archiveUrl?: string;
+  archiveRequested?: boolean;
   error?: string;
   createdBy: string;
   createdAt: string;

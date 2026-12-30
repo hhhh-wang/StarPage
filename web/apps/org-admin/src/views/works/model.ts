@@ -1,3 +1,4 @@
+import { DOCUMENT_SCHEMA_VERSION, RATIO_SIZES, type PageRatio } from "@starpage/document-schema";
 import type { Asset, OrgExhibition, Work } from "../../types";
 
 export type FeaturedWork = {
@@ -16,7 +17,7 @@ export type PreviewObject = {
   rotation: number; zIndex: number; visible: boolean; name: string; props: Record<string, unknown>;
 };
 export type PreviewPage = {
-  id: string; index: number; kind: string; ratio: string; background: string;
+  id: string; index: number; kind: string; ratio: PageRatio; background: string;
   backgroundColor: string; narration: string; audioUrl?: string; objects: PreviewObject[];
 };
 export type OrgPreview = {
@@ -41,13 +42,6 @@ export type OrgPreview = {
       backColor: string; backText: string; status: string;
     }>;
   };
-};
-
-// 与编辑器文档和渲染 Worker 使用相同设计尺寸，缩放只影响预览，不改写作品。
-export const previewSizes: Record<string, { width: number; height: number }> = {
-  "1:1": { width: 1000, height: 1000 }, "16:9": { width: 1280, height: 720 },
-  "9:16": { width: 720, height: 1280 }, "4:3": { width: 1200, height: 900 },
-  "3:4": { width: 900, height: 1200 },
 };
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object";
@@ -98,11 +92,11 @@ export function readPreview(value: unknown, workId: string, organizationId: stri
   const result = { ...value };
   if (value.document != null) {
     const document = value.document;
-    if (!record(document) || document.schemaVersion !== 1 || document.workId !== workId || !Number.isInteger(document.revision) || Number(document.revision) < 0 || !record(document.meta) || !text(document.meta.title) || !text(document.meta.author) || !text(document.meta.ratio) || document.pages !== null && !Array.isArray(document.pages)) {
+    if (!record(document) || document.schemaVersion !== DOCUMENT_SCHEMA_VERSION || document.workId !== workId || !Number.isInteger(document.revision) || Number(document.revision) < 0 || !record(document.meta) || !text(document.meta.title) || !text(document.meta.author) || !text(document.meta.ratio) || document.pages !== null && !Array.isArray(document.pages)) {
       throw new Error("星页文档版本或结构无效，无法预览。请重新读取。");
     }
     const pages = (document.pages === null ? [] : document.pages as unknown[]).map(page => {
-      if (!record(page) || !text(page.id) || !text(page.ratio) || !previewSizes[page.ratio] || !text(page.background) || !text(page.backgroundColor) || !text(page.narration) || page.objects !== null && !Array.isArray(page.objects)) throw new Error("星页页面结构无效，无法预览。请重新读取。");
+      if (!record(page) || !text(page.id) || !text(page.ratio) || !Object.hasOwn(RATIO_SIZES, page.ratio) || !text(page.background) || !text(page.backgroundColor) || !text(page.narration) || page.objects !== null && !Array.isArray(page.objects)) throw new Error("星页页面结构无效，无法预览。请重新读取。");
       const objects = page.objects === null ? [] : page.objects as unknown[];
       if (objects.some(item => !record(item) || !text(item.id) || !text(item.type) || !record(item.props) || typeof item.visible !== "boolean" || [item.x, item.y, item.width, item.height, item.rotation, item.zIndex].some(number => typeof number !== "number" || !Number.isFinite(number)) || Number(item.width) < 0 || Number(item.height) < 0)) throw new Error("星页图层结构无效，无法预览。请重新读取。");
       return { ...page, objects };

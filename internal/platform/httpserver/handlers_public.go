@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/hhhh-wang/starpage/internal/platform/apperr"
-
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/community"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) home(w http.ResponseWriter, r *http.Request) {
@@ -357,50 +357,46 @@ func (s *server) myReports(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) toggleLike(w http.ResponseWriter, r *http.Request) {
-	publicationID, err := requirePathParam(r, "publicationID")
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	result, appErr := s.service.ToggleLike(userID(r), publicationID)
-	if appErr != nil {
-		writeError(w, r, appErr)
-		return
-	}
-	writeSuccess(w, r, http.StatusOK, result)
+	s.writeInteraction(w, r, "like")
 }
 
 func (s *server) toggleFavorite(w http.ResponseWriter, r *http.Request) {
-	publicationID, err := requirePathParam(r, "publicationID")
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	result, appErr := s.service.ToggleFavorite(userID(r), publicationID)
-	if appErr != nil {
-		writeError(w, r, appErr)
-		return
-	}
-	writeSuccess(w, r, http.StatusOK, result)
+	s.writeInteraction(w, r, "favorite")
 }
 
 func (s *server) addComment(w http.ResponseWriter, r *http.Request) {
+	s.writeInteraction(w, r, "comment")
+}
+
+func (s *server) writeInteraction(w http.ResponseWriter, r *http.Request, kind string) {
 	publicationID, err := requirePathParam(r, "publicationID")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	input, err := decodeJSON[app.CommentInput](w, r)
-	if err != nil {
-		writeError(w, r, err)
+	command := community.Interaction{PublicationID: publicationID, Kind: kind, RequestKey: r.Header.Get("Idempotency-Key")}
+	if keys := r.Header.Values("Idempotency-Key"); len(keys) > 1 || len(keys) == 1 && strings.TrimSpace(keys[0]) == "" {
+		writeError(w, r, apperr.BadRequest("请提供一个有效的请求标识"))
 		return
 	}
-	comment, appErr := s.service.AddComment(userID(r), publicationID, input)
+	if kind == "comment" {
+		input, err := decodeJSON[app.CommentInput](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		command.Content = input.Content
+	}
+	result, appErr := s.service.InteractContext(r.Context(), actorFrom(r), command)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
 	}
-	writeSuccess(w, r, http.StatusCreated, comment)
+	if result.Comment != nil {
+		writeSuccess(w, r, http.StatusCreated, result.Comment)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result.Toggle)
 }
 
 func (s *server) submitReport(w http.ResponseWriter, r *http.Request) {

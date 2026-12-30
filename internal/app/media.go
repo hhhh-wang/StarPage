@@ -405,7 +405,7 @@ func (s *Service) FavoriteAssets(userID string) ([]media.Asset, error) {
 }
 
 func (s *Service) assetReferencedLocked(asset *media.Asset) bool {
-	state, _, _ := s.snapshotLocked()
+	state := s.mediaStateLocked()
 	if payload, err := json.Marshal(state); err != nil {
 		return true
 	} else if references, err := media.FindSnapshotReferences(payload, *asset); err != nil || len(references) > 0 {

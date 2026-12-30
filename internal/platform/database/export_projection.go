@@ -11,15 +11,17 @@ import (
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/media"
+	"github.com/hhhh-wang/starpage/internal/video"
 	"github.com/jackc/pgx/v5"
 )
 
 type exportProjection struct {
 	identityProjection
-	Sources   map[string]editor.ExportSource `json:"exportSources"`
-	Jobs      map[string]*ai.Job             `json:"jobsById"`
-	Artifacts map[string]media.Artifact      `json:"artifacts"`
-	Hashes    map[string]string              `json:"artifactHashes"`
+	Sources      map[string]editor.ExportSource `json:"exportSources"`
+	VideoSources map[string]video.ExportSource  `json:"videoExportSources"`
+	Jobs         map[string]*ai.Job             `json:"jobsById"`
+	Artifacts    map[string]media.Artifact      `json:"artifacts"`
+	Hashes       map[string]string              `json:"artifactHashes"`
 }
 
 func syncExportProjection(ctx context.Context, tx pgx.Tx, payload []byte) error {
@@ -28,6 +30,9 @@ func syncExportProjection(ctx context.Context, tx pgx.Tx, payload []byte) error 
 		return err
 	}
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.repository_projection','1',true)`); err != nil {
+		return err
+	}
+	if err := syncVideoExports(ctx, tx, current); err != nil {
 		return err
 	}
 	for _, id := range sortedIDs(current.Sources) {
@@ -107,4 +112,40 @@ func syncExportProjection(ctx context.Context, tx pgx.Tx, payload []byte) error 
 	}
 	_, err := tx.Exec(ctx, `UPDATE application_state SET export_projection_version=1 WHERE id=$1`, applicationStateID)
 	return err
+}
+
+func syncVideoExports(ctx context.Context, tx pgx.Tx, current exportProjection) error {
+	for _, id := range sortedIDs(current.VideoSources) {
+		source := current.VideoSources[id]
+		job := current.Jobs[id]
+		if source.SchemaVersion != 1 || source.JobID != id || job == nil || job.Capability != ai.CapExport ||
+			job.OwnerID != source.Project.OwnerID || job.WorkID != source.Project.WorkID {
+			return errors.New("video export source does not match its generation task")
+		}
+		body, err := json.Marshal(source)
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(body)
+		hash := hex.EncodeToString(digest[:])
+		fields := map[string]any{
+			"work_id": job.WorkID, "user_id": job.OwnerID, "format": "mp4",
+			"width": source.Width, "height": source.Height, "watermark": source.Watermark,
+			"schema_version": 1, "project_snapshot": source, "source_hash": hash, "created_at": source.CapturedAt,
+		}
+		exists, err := existingProjectionRow(ctx, tx, "video_exports", id, fields)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO video_exports(
+			id,work_id,user_id,format,width,height,watermark,created_at,schema_version,project_snapshot,source_hash
+		) VALUES($1,$2,$3,'mp4',$4,$5,$6,$7,1,$8::jsonb,$9)`,
+			id, job.WorkID, job.OwnerID, source.Width, source.Height, source.Watermark, source.CapturedAt, string(body), hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }

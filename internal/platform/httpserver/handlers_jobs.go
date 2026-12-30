@@ -341,13 +341,16 @@ func (s *server) cardThemes(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 	input, err := decodeJSON[struct {
-		WorkID       string `json:"workId"`
-		Format       string `json:"format"`
-		Resolution   string `json:"resolution"`
-		Watermark    bool   `json:"watermark"`
-		Bleed        bool   `json:"bleed"`
-		IncludeAudio bool   `json:"includeAudio"`
-		RequestKey   string `json:"requestKey"`
+		WorkID            string `json:"workId"`
+		Format            string `json:"format"`
+		Resolution        string `json:"resolution"`
+		Watermark         bool   `json:"watermark"`
+		Bleed             bool   `json:"bleed"`
+		IncludeAudio      bool   `json:"includeAudio"`
+		RequestKey        string `json:"requestKey"`
+		ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
+		NarrationAssetID  string `json:"narrationAssetId"`
+		MusicAssetID      string `json:"musicAssetId"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
@@ -358,8 +361,20 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := strings.ToLower(firstNonEmptyString(input.Format, "pdf"))
+	parameters := map[string]any{
+		"format": format, "resolution": firstNonEmptyString(input.Resolution, "1080p"),
+		"watermark": input.Watermark, "bleed": input.Bleed, "includeAudio": input.IncludeAudio,
+	}
 	switch format {
+	case "mp4":
+		parameters["expectedUpdatedAt"] = input.ExpectedUpdatedAt
+		parameters["narrationAssetId"] = input.NarrationAssetID
+		parameters["musicAssetId"] = input.MusicAssetID
 	case "pdf", "png", "ppt", "saddle", "capcut":
+		if input.ExpectedUpdatedAt != "" || input.NarrationAssetID != "" || input.MusicAssetID != "" {
+			writeError(w, r, apperr.BadRequest("视频版本和音轨参数仅适用于 MP4"))
+			return
+		}
 	default:
 		writeError(w, r, apperr.BadRequest("暂不支持该导出格式"))
 		return
@@ -370,13 +385,7 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		WorkID:     input.WorkID,
 		Capability: ai.CapExport,
 		Prompt:     "导出 " + format,
-		Parameters: map[string]any{
-			"format":       format,
-			"resolution":   firstNonEmptyString(input.Resolution, "1080p"),
-			"watermark":    input.Watermark,
-			"bleed":        input.Bleed,
-			"includeAudio": input.IncludeAudio,
-		},
+		Parameters: parameters,
 	})
 	if err != nil {
 		writeError(w, r, err)

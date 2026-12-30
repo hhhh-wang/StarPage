@@ -49,7 +49,14 @@ type loginFailure struct {
 	LockedAt time.Time
 }
 
+type committedBody struct {
+	hash    string
+	ownerID string
+	url     string
+}
+
 type generatedArtwork struct {
+	committed      committedBody
 	ID             string
 	OwnerID        string
 	OrganizationID string
@@ -62,8 +69,9 @@ type generatedArtwork struct {
 
 type artifactRecord struct {
 	media.Artifact
-	Body []byte
-	Hash string
+	committed committedBody
+	Body      []byte
+	Hash      string
 }
 
 type Service struct {
@@ -96,6 +104,7 @@ type Service struct {
 	communityStore         community.Repository
 	educationStore         education.Repository
 	outboxStore            cms.OutboxRepository
+	dispatchQueue          admin.DispatchQueue
 	operationsStore        admin.OperationsRepository
 	statisticsStore        admin.StatisticsRepository
 	orgStatisticsStore     orgadmin.StatisticsRepository
@@ -164,6 +173,8 @@ type Service struct {
 	contentCommands     map[string]content.StoredCommand
 	videos              map[string]*video.Project
 	videoExports        map[string][]time.Time
+	videoExportSources  map[string]video.ExportSource
+	videoTickets        map[string]video.BrowserExport
 	cardThemes          map[string]*cards.Theme
 	cardThemeVersions   map[string][]*cards.ThemeVersion
 	cardSets            map[string]*cards.Set
@@ -202,6 +213,7 @@ type Service struct {
 	couponRedemptions []*billing.CouponRedemption
 	channels          map[string]*billing.Channel
 
+	interactions    map[string]savedInteraction
 	likes           map[string]map[string]time.Time
 	favorites       map[string]map[string]time.Time
 	assetFavorites  map[string]map[string]time.Time
@@ -304,6 +316,8 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		contentCommands:       map[string]content.StoredCommand{},
 		videos:                map[string]*video.Project{},
 		videoExports:          map[string][]time.Time{},
+		videoExportSources:    map[string]video.ExportSource{},
+		videoTickets:          map[string]video.BrowserExport{},
 		cardThemes:            map[string]*cards.Theme{},
 		cardThemeVersions:     map[string][]*cards.ThemeVersion{},
 		cardSets:              map[string]*cards.Set{},
@@ -336,6 +350,7 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		coupons:               map[string]*billing.Coupon{},
 		couponRedemptions:     []*billing.CouponRedemption{},
 		channels:              map[string]*billing.Channel{},
+		interactions:          map[string]savedInteraction{},
 		likes:                 map[string]map[string]time.Time{},
 		favorites:             map[string]map[string]time.Time{},
 		assetFavorites:        map[string]map[string]time.Time{},
@@ -739,7 +754,12 @@ func (s *Service) Artwork(id string) (*generatedArtwork, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	artwork, ok := s.artworks[id]
-	return artwork, ok
+	if !ok {
+		return nil, false
+	}
+	value := *artwork
+	value.Body = append([]byte(nil), artwork.Body...)
+	return &value, true
 }
 
 func (s *Service) Artifact(id string) (*media.Artifact, []byte, bool) {

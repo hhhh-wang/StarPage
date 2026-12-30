@@ -37,7 +37,7 @@ func (s *Service) runCreativeContentCommandMemory(ctx context.Context, actor ide
 		return nil, apperr.Forbidden("视频与卡牌创作需要当前作者账号")
 	}
 	if input.Operation == "create_video" || input.Operation == "create_card_set" {
-		return s.createCreativeProjectMemoryLocked(*user, input, now)
+		return s.createCreativeProjectMemoryLocked(*user, input, now, "")
 	}
 	currentWork, workErr := s.currentWorkLocked(user.ID, input.WorkID)
 	if workErr != nil {
@@ -165,7 +165,7 @@ func (s *Service) runCreativeContentCommandMemory(ctx context.Context, actor ide
 	return result, nil
 }
 
-func (s *Service) createCreativeProjectMemoryLocked(user identity.User, input content.Command, now time.Time) (*content.CommandResult, error) {
+func (s *Service) createCreativeProjectMemoryLocked(user identity.User, input content.Command, now time.Time, cover string) (*content.CommandResult, error) {
 	workInput := content.CreateWorkInput{Type: content.WorkTypeVideo, Language: "zh-CN"}
 	var theme *cards.Theme
 	if input.Operation == "create_video" {
@@ -189,7 +189,9 @@ func (s *Service) createCreativeProjectMemoryLocked(user identity.User, input co
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
 	}
-	cover := s.createArtwork(firstNonEmpty(prepared.Title, content.DefaultWorkTitle(prepared.Type))+" "+prepared.Theme, firstNonEmpty(prepared.Style, "治愈手绘"), prepared.Ratio, user.ID)
+	if cover == "" {
+		cover = s.createArtwork(firstNonEmpty(prepared.Title, content.DefaultWorkTitle(prepared.Type))+" "+prepared.Theme, firstNonEmpty(prepared.Style, "治愈手绘"), prepared.Ratio, user.ID)
+	}
 	state, err := content.PrepareCreatedWork(prepared, user, idgen.New("wrk"), cover, now, idgen.New)
 	if err != nil {
 		return nil, err
@@ -220,7 +222,7 @@ func (s *Service) createCreativeProjectMemoryLocked(user identity.User, input co
 	return &content.CommandResult{WorkID: state.Work.ID, Work: &state.Work, Video: state.Video, CardSet: state.CardSet, Changed: true, UpdatedAt: state.Work.UpdatedAt}, nil
 }
 
-func (s *Service) createCardSetMemory(userID string, input cards.CreateSetInput) (*WorkDetail, error) {
+func (s *Service) createCardSetMemory(userID string, input cards.CreateSetInput, cover string) (*WorkDetail, error) {
 	prepared, err := cards.NormalizeCreateSetInput(input)
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
@@ -231,7 +233,7 @@ func (s *Service) createCardSetMemory(userID string, input cards.CreateSetInput)
 		s.mu.Unlock()
 		return nil, userErr
 	}
-	value, err := s.createCreativeProjectMemoryLocked(*user, content.Command{Operation: "create_card_set", Creative: &content.CreativeCommand{CardSetInput: &prepared}}, time.Now().UTC().Truncate(time.Microsecond))
+	value, err := s.createCreativeProjectMemoryLocked(*user, content.Command{Operation: "create_card_set", Creative: &content.CreativeCommand{CardSetInput: &prepared}}, time.Now().UTC().Truncate(time.Microsecond), cover)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -294,7 +296,7 @@ func checkCreativeMemoryVersion(expected *time.Time, actual time.Time) error {
 }
 
 func (s *Service) validateCreativeMediaMemoryLocked(actor identity.Actor, value any, global bool) error {
-	state, _, _ := s.snapshotLocked()
+	state := s.mediaStateLocked()
 	body, err := json.Marshal(state)
 	if err != nil {
 		return apperr.ServiceUnavailable("当前素材范围暂时无法核对")

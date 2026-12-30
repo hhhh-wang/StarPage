@@ -36,13 +36,13 @@ func publicationAudit(ctx context.Context, tx pgx.Tx, actor identity.Actor, acti
 	return compatibilityPatch{Path: []string{"audits"}, Value: []admin.AuditLog{value}, Prepend: true}, nil
 }
 
-func publicationUserEvent(ctx context.Context, tx pgx.Tx, ownerID, kind string, now time.Time) (compatibilityPatch, error) {
-	value := admin.UserEvent{ID: idgen.New("evt"), UserID: ownerID, Kind: "publish", Source: kind, OccurredAt: now}
+func publicationUserEvent(ctx context.Context, tx pgx.Tx, ownerID, kind, source string, now time.Time) (compatibilityPatch, error) {
+	value := admin.UserEvent{ID: idgen.New("evt"), UserID: ownerID, Kind: kind, Source: source, OccurredAt: now}
 	times, err := json.Marshal(timestampsFromFields(map[string]any{"occurred_at": now}))
 	if err != nil {
 		return compatibilityPatch{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO user_activity_events(id,user_id,kind,source,occurred_at,source_timestamps) VALUES($1,$2,'publish',$3,$4,$5::jsonb)`, value.ID, ownerID, kind, now, string(times)); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO user_activity_events(id,user_id,kind,source,occurred_at,source_timestamps) VALUES($1,$2,$3,$4,$5,$6::jsonb)`, value.ID, ownerID, kind, source, now, string(times)); err != nil {
 		return compatibilityPatch{}, err
 	}
 	return compatibilityPatch{Path: []string{"userEvents"}, Value: []admin.UserEvent{value}, Append: true}, nil

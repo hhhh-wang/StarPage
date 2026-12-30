@@ -41,15 +41,16 @@ type plannedExportAudio struct {
 }
 
 type exportResource struct {
-	Body       []byte
-	StorageKey string
-	MimeType   string
-	Hash       string
-	Size       int64
-	Remote     string
+	Body        []byte
+	StorageKey  string
+	AssetStatus string
+	MimeType    string
+	Hash        string
+	Size        int64
+	Remote      string
 }
 
-type preparedDocumentExport struct {
+type preparedExport struct {
 	Body       []byte
 	Name       string
 	MimeType   string
@@ -168,17 +169,27 @@ func (s *Service) prepareDocumentExportLocked(job ai.Job) (*documentExportPlan, 
 }
 
 func (s *Service) exportResourceLocked(ownerID, source string) (exportResource, error) {
+	resource, err := s.lookupExportResourceLocked(ownerID, source)
+	resource.Body = bytes.Clone(resource.Body)
+	return resource, err
+}
+
+// 返回的文件内容借用当前状态，只能在锁内读取。异步渲染计划通过 exportResourceLocked 保存副本。
+func (s *Service) lookupExportResourceLocked(ownerID, source string) (exportResource, error) {
 	for _, asset := range s.assets {
 		if media.ReferencesURL(source, asset.URL) {
 			if asset.OwnerID != ownerID || asset.Status == "rejected" || asset.Status == "deleted" {
 				return exportResource{}, apperr.Forbidden("导出包含无权读取或审核未通过的素材")
 			}
-			return exportResource{StorageKey: asset.StorageKey, MimeType: asset.MimeType, Hash: asset.Hash, Size: asset.Size}, nil
+			return exportResource{StorageKey: asset.StorageKey, AssetStatus: asset.Status, MimeType: asset.MimeType, Hash: asset.Hash, Size: asset.Size}, nil
 		}
 	}
 	for id, artwork := range s.artworks {
 		if media.ReferencesURL(source, s.generatedURL(id)) {
-			return exportResource{Body: append([]byte(nil), artwork.Body...), MimeType: artwork.MimeType, Size: int64(len(artwork.Body))}, nil
+			if artwork.OwnerID != "" && artwork.OwnerID != ownerID && !s.mediaPubliclyReferencedLocked(media.ResourceArtwork, id, "") {
+				return exportResource{}, apperr.Forbidden("导出包含无权使用的私有画面")
+			}
+			return exportResource{Body: artwork.Body, MimeType: artwork.MimeType, Hash: artwork.Hash, Size: int64(len(artwork.Body))}, nil
 		}
 	}
 	for _, artifact := range s.artifacts {
@@ -186,7 +197,7 @@ func (s *Service) exportResourceLocked(ownerID, source string) (exportResource, 
 			if artifact.OwnerID != ownerID || artifact.Status != "ready" || !artifact.ExpiresAt.After(time.Now().UTC()) {
 				return exportResource{}, apperr.Forbidden("导出音频产物不可用或不属于当前作者")
 			}
-			return exportResource{Body: append([]byte(nil), artifact.Body...), MimeType: artifact.MimeType, Hash: artifact.Hash, Size: artifact.Size}, nil
+			return exportResource{Body: artifact.Body, MimeType: artifact.MimeType, Hash: artifact.Hash, Size: artifact.Size}, nil
 		}
 	}
 	target, err := url.Parse(source)
@@ -199,26 +210,32 @@ func (s *Service) exportResourceLocked(ownerID, source string) (exportResource, 
 	return exportResource{Remote: source}, nil
 }
 
-func (s *Service) executeDocumentExport(ctx context.Context, plan *documentExportPlan) *preparedDocumentExport {
-	result := &preparedDocumentExport{Revision: plan.Source.Document.Revision, CapturedAt: plan.Source.CapturedAt}
-	resources := map[string]string{}
+func (s *Service) readExportImages(ctx context.Context, images map[string]exportResource) (map[string]string, int, error) {
+	resources := make(map[string]string, len(images))
 	used := 0
-	for source, resource := range plan.Resources {
+	for source, resource := range images {
 		body, contentType, err := s.readExportResource(ctx, resource)
 		if err != nil {
-			result.Err = err
-			return result
+			return nil, 0, err
 		}
 		if !strings.HasPrefix(contentType, "image/") {
-			result.Err = apperr.BadRequest("画布图片引用不是图片素材")
-			return result
+			return nil, 0, apperr.BadRequest("画布图片引用不是图片素材")
 		}
 		used += len(body)
 		if used > 48<<20 {
-			result.Err = apperr.BadRequest("导出素材总量超过允许大小")
-			return result
+			return nil, 0, apperr.BadRequest("导出素材总量超过允许大小")
 		}
 		resources[source] = "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(body)
+	}
+	return resources, used, nil
+}
+
+func (s *Service) executeDocumentExport(ctx context.Context, plan *documentExportPlan) *preparedExport {
+	result := &preparedExport{Revision: plan.Source.Document.Revision, CapturedAt: plan.Source.CapturedAt}
+	resources, used, err := s.readExportImages(ctx, plan.Resources)
+	if err != nil {
+		result.Err = err
+		return result
 	}
 	request := editor.RenderRequest{Document: plan.Source.Document, Options: plan.Source.Options, Resources: resources, JobID: plan.Source.JobID, RequestID: plan.RequestID}
 	audio := []exportAudio{}
@@ -287,26 +304,37 @@ func (s *Service) executeDocumentExport(ctx context.Context, plan *documentExpor
 	}
 	if err != nil {
 		result.Err = err
+		return result
 	}
-	encoded, err := json.Marshal(plan.Source)
-	if err != nil {
-		result.Err = apperr.Internal("导出原文档摘要无法计算")
-	} else {
-		digest := sha256.Sum256(encoded)
-		result.SourceHash = hex.EncodeToString(digest[:])
-	}
+	result.SourceHash, result.Err = exportSourceHash(plan.Source)
 	return result
 }
 
-func (s *Service) applyDocumentExportLocked(job ai.Job, result *preparedDocumentExport) (map[string]any, error) {
+func exportSourceHash(source any) (string, error) {
+	encoded, err := json.Marshal(source)
+	if err != nil {
+		return "", apperr.Internal("导出来源摘要无法计算")
+	}
+	digest := sha256.Sum256(encoded)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (result *preparedExport) validate() error {
 	if result == nil {
-		return nil, apperr.Internal("导出没有返回渲染结果")
+		return apperr.Internal("导出没有返回渲染结果")
 	}
 	if result.Err != nil {
-		return nil, result.Err
+		return result.Err
 	}
 	if len(result.Body) == 0 || len(result.Body) > 128<<20 {
-		return nil, apperr.ServiceUnavailable("导出产物为空或超过大小限制")
+		return apperr.ServiceUnavailable("导出产物为空或超过大小限制")
+	}
+	return nil
+}
+
+func (s *Service) applyDocumentExportLocked(job ai.Job, result *preparedExport) (map[string]any, error) {
+	if err := result.validate(); err != nil {
+		return nil, err
 	}
 	source, exists := s.exportSources[job.ID]
 	if !exists || source.Document.Revision != result.Revision {
@@ -319,12 +347,17 @@ func (s *Service) applyDocumentExportLocked(job ai.Job, result *preparedDocument
 	if err := s.validateExportEntitlementLocked(job.OwnerID, parameters); err != nil {
 		return nil, apperr.Forbidden("导出期间会员权益发生变化，请重新确认")
 	}
+	artifact := s.storeExportArtifactLocked(job, result)
+	return map[string]any{"artifact": artifact, "format": source.Options.Format, "pageCount": result.PageCount, "sourceRevision": result.Revision, "sourceCapturedAt": result.CapturedAt, "sourceHash": result.SourceHash}, nil
+}
+
+func (s *Service) storeExportArtifactLocked(job ai.Job, result *preparedExport) media.Artifact {
 	id := idgen.New("art")
 	now := time.Now().UTC()
 	artifact := media.Artifact{ID: id, OwnerID: job.OwnerID, JobID: job.ID, Name: result.Name, MimeType: result.MimeType, Size: int64(len(result.Body)),
 		URL: s.absoluteURL("/api/v1/artifacts/" + id + "/download"), Status: "ready", ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now}
 	s.artifacts[id] = &artifactRecord{Artifact: artifact, Body: append([]byte(nil), result.Body...)}
-	return map[string]any{"artifact": artifact, "format": source.Options.Format, "pageCount": result.PageCount, "sourceRevision": result.Revision, "sourceCapturedAt": result.CapturedAt, "sourceHash": result.SourceHash}, nil
+	return artifact
 }
 
 func (s *Service) readExportResource(ctx context.Context, resource exportResource) ([]byte, string, error) {

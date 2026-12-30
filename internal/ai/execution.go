@@ -12,8 +12,10 @@ import (
 
 // Execution stores a hash of the internal lease, separately from the public job.
 type Execution struct {
-	Key     string `json:"key"`
-	Attempt int    `json:"attempt"`
+	Key      string      `json:"key"`
+	Attempt  int         `json:"attempt"`
+	Cost     AttemptCost `json:"cost,omitzero"`
+	TimedOut bool        `json:"timedOut,omitempty"`
 }
 
 func IsTerminal(status string) bool {

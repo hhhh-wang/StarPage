@@ -42,6 +42,10 @@ const sortOrder = ref("updated");
 const viewMode = ref<"grid" | "list">("grid");
 const recycleView = ref(false);
 const menuOpen = ref("");
+const menuWork = computed(() => works.value.find(work => work.id === menuOpen.value));
+const menuSeries = computed(() => series.value.find(item => item.id === menuWork.value?.seriesId));
+const writesBlocked = computed(() => contentAction.blocked || publicationAction.blocked);
+const searchInput = ref<HTMLInputElement | null>(null);
 const filterOpen = ref(false);
 const seriesOpen = ref(false);
 const seriesTitle = ref("");
@@ -52,11 +56,26 @@ const editingSeries = ref<Series | null>(null);
 const seriesOrder = ref<string[]>([]);
 const seriesSaving = ref(false);
 const seriesWorks = ref<Work[]>([]);
+const seriesTitles = computed(() => new Map(seriesWorks.value.map(work => [work.id, work.title])));
+const parsedSeriesTags = computed(() => seriesTags.value.split(/[、,，]/).map(tag => tag.trim()).filter(Boolean));
+const seriesTagError = computed(() => {
+  if (parsedSeriesTags.value.length > 8) return "最多填写 8 个标签。";
+  if (parsedSeriesTags.value.some(tag => Array.from(tag).length > 20)) return "每个标签最多 20 个字。";
+  return "";
+});
 const seriesOrderLoading = ref(false);
 const seriesOrderError = ref("");
 const seriesSaveError = ref("");
 const seriesNeedsCheck = ref(false);
 const seriesChecked = ref(false);
+const seriesFieldsDisabled = computed(() =>
+  writesBlocked.value || seriesSaving.value || (seriesEditOpen.value && (seriesOrderLoading.value || Boolean(seriesOrderError.value))),
+);
+const seriesSubmitLabel = computed(() => {
+  if (seriesOpen.value) return contentAction.submitting ? "创建中…" : "创建系列";
+  if (seriesSaving.value) return "保存中…";
+  return seriesChecked.value ? "保存本页修改" : "保存系列";
+});
 let seriesDetailVersion = 0;
 const assignOpen = ref(false);
 const assignWork = ref<Work | null>(null);
@@ -64,6 +83,7 @@ const assignSeriesID = ref("");
 const coverEditOpen = ref(false);
 const coverWork = ref<Work | null>(null);
 const coverSaving = ref(false);
+const coverError = ref("");
 const notaryOpen = ref(false);
 const notaryWork = ref<Work | null>(null);
 const notaryRecord = ref<NotaryRecord | null>(null);
@@ -80,7 +100,6 @@ let notaryVersion = 0;
 let searchTimer: number | undefined;
 let loadVersion = 0;
 const resultsHeading = ref<HTMLElement | null>(null);
-let menuTrigger: HTMLButtonElement | null = null;
 const hasFilters = computed(() => Boolean(search.value.trim() || (!recycleView.value && (activeSeries.value || statusFilter.value !== "all"))));
 const selectedSeries = computed(() => series.value.find((item) => item.id === activeSeries.value));
 const selectedStatus = computed(() => statusOptions.find((option) => option.value === statusFilter.value)?.label);
@@ -103,13 +122,23 @@ const sortOptions = [
   { value: "created", label: "最近创建" },
   { value: "title", label: "标题 A-Z" },
 ];
+const selectedSort = computed(() => sortOptions.find(option => option.value === sortOrder.value)?.label);
 const emptyTitle = computed(() => {
+  if (selectedSeries.value?.workCount === 0 && !search.value.trim() && statusFilter.value === "all") return "这个系列还没有作品";
   if (hasFilters.value) return "没有找到符合条件的作品";
   if (recycleView.value) return "回收站是空的";
-  if (activeSeries.value) return "这个系列还没有作品";
   if (activeType.value === "book") return "还没有星页作品";
   if (activeType.value === "video") return "还没有视频作品";
-  return "这个类型还没有作品";
+  return activeType.value === "card" ? "还没有卡牌作品" : "还没有图片作品";
+});
+const emptyHint = computed(() => {
+  if (selectedSeries.value?.workCount === 0) return "清除筛选后，在作品的更多操作里选择「加入系列」。";
+  if (hasFilters.value) return "试试更短的关键词，或清除筛选条件查看全部作品。";
+  if (recycleView.value) return "移入回收站的作品会显示在这里，恢复后可继续编辑。";
+  if (activeType.value === "video") return "从一句旁白开始，完成画面、字幕和封面。";
+  if (activeType.value === "card") return "选择一个主题，开始设计你的第一套卡牌。";
+  if (activeType.value === "image") return "描述一个画面，生成你的第一张图片。";
+  return "从一个故事主题开始，创建你的第一份星页作品。";
 });
 const createLabel = computed(() => {
   if (activeType.value === "video") return "新建视频";
@@ -148,8 +177,8 @@ async function load() {
       await load();
       return;
     }
-    works.value = response.items;
-    series.value = response.series;
+    works.value = response.items ?? [];
+    series.value = response.series ?? [];
     total.value = response.total;
   } catch (error) {
     if (version === loadVersion && owner === session.user?.id && generation === session.generation) loadError.value = formatApiError(error);
@@ -165,6 +194,11 @@ async function changePage(nextPage: number) {
   await nextTick();
   resultsHeading.value?.focus();
   resultsHeading.value?.scrollIntoView({ block: "start" });
+}
+
+function clearSearch() {
+  search.value = "";
+  searchInput.value?.focus();
 }
 
 function clearFilters() {
@@ -203,26 +237,23 @@ function onSearchInput() {
   searchTimer = window.setTimeout(() => void load(), 300);
 }
 
-async function toggleMenu(work: Work, event: MouseEvent) {
-  menuTrigger = event.currentTarget as HTMLButtonElement;
-  menuOpen.value = menuOpen.value === work.id ? "" : work.id;
-  if (menuOpen.value) {
-    await nextTick();
-    menuTrigger.parentElement?.querySelector<HTMLButtonElement>(".work-menu button")?.focus();
-  }
+function canEdit(work: Work) {
+  return work.type === "book" || work.type === "video" || work.type === "card";
 }
 
-function closeMenu() {
-  menuOpen.value = "";
-  menuTrigger?.focus();
+function workIcon(work: Work) {
+  return typeTabs.find(tab => tab.key === work.type)?.icon ?? "music";
 }
 
-function onPointerDown(event: PointerEvent) {
-  if (event.target instanceof Element && !event.target.closest(".work-menu-wrap")) menuOpen.value = "";
+function workDetails(work: Work) {
+  const unit = { book: "页", video: "个镜头", card: "张卡牌", image: "", audio: "" }[work.type];
+  const count = unit && Number.isFinite(work.pageCount) ? `${work.pageCount} ${unit}` : "";
+  return [count, work.style, work.ratio, work.ageRange].filter(Boolean).join(" · ");
 }
 
 function formatDate(value: string) {
   const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
   const diff = Date.now() - date.getTime();
   if (diff < 86400000) return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(date);
   if (diff < 86400000 * 7) return `${Math.floor(diff / 86400000)} 天前`;
@@ -230,16 +261,18 @@ function formatDate(value: string) {
 }
 
 function statusLabel(status: string) {
-  return { draft: "草稿", pending: "审核中", published: "已发布", rejected: "需修改" }[status] ?? status;
+  return status === "archived" ? "已归档" : statusOptions.find(option => option.value === status)?.label ?? status;
 }
 
 function openWork(work: Work) {
+  menuOpen.value = "";
   if (work.type === "book") void router.push(`/editor/${work.id}`);
   else if (work.type === "video") void router.push(`/create/video/${work.id}`);
   else if (work.type === "card") void router.push(`/cards/${work.id}`);
 }
 
 function editStory(work: Work) {
+  menuOpen.value = "";
   void router.push(work.type === "video" ? `/create/video/${work.id}` : work.type === "card" ? `/cards/${work.id}` : `/create/book/${work.id}`);
 }
 
@@ -392,24 +425,39 @@ function openSeriesDialog() {
   seriesTitle.value = "";
   seriesDescription.value = "";
   seriesTags.value = "";
+  seriesSaveError.value = "";
   seriesOpen.value = true;
 }
 
+function closeSeriesDialog() {
+  if (contentAction.submitting) return;
+  if (seriesEditOpen.value) closeSeriesEdit();
+  else seriesOpen.value = false;
+}
+
 async function createSeries() {
-  if (contentAction.blocked || publicationAction.blocked) return;
+  if (writesBlocked.value || seriesTagError.value) return;
   if (!seriesTitle.value.trim()) {
     toast.info("请填写系列名称");
     return;
   }
-  if (await contentAction.start({operation:'create_series',path:'/api/v1/series',method:'POST'}, {
-      title: seriesTitle.value.trim(),
-      description: seriesDescription.value.trim(),
-      tags: seriesTags.value.split(/[、,，]/).map((item) => item.trim()).filter(Boolean),
-    })) {
-    seriesOpen.value = false;
-    toast.success("系列已创建");
-    await load();
-  } else if (!contentAction.needsCheck) toast.error(contentAction.error);
+  seriesSaveError.value = "";
+  const receipt = await contentAction.start({ operation: "create_series", path: "/api/v1/series", method: "POST" }, {
+    title: seriesTitle.value.trim(),
+    description: seriesDescription.value.trim(),
+    tags: parsedSeriesTags.value,
+  });
+  if (!receipt) {
+    if (!contentAction.needsCheck) seriesSaveError.value = contentAction.error;
+    return;
+  }
+  if (assignOpen.value && receipt.series) {
+    series.value = [receipt.series, ...series.value.filter(item => item.id !== receipt.seriesId)];
+    assignSeriesID.value = receipt.series.id;
+  }
+  seriesOpen.value = false;
+  toast.success("系列已创建");
+  await load();
 }
 
 async function openSeriesEdit(item: Series) {
@@ -451,6 +499,7 @@ async function loadSeriesDetails(checkOnly = false) {
     }
     seriesChecked.value = checkOnly;
     seriesNeedsCheck.value = false;
+    seriesSaveError.value = "";
   } catch (error) {
     if (version === seriesDetailVersion) seriesOrderError.value = formatApiError(error);
   } finally {
@@ -476,7 +525,7 @@ function useSavedSeries() {
 }
 
 function seriesWorkTitle(workID: string) {
-  return seriesWorks.value.find((work) => work.id === workID)?.title || "作品";
+  return seriesTitles.value.get(workID) || workID;
 }
 
 function moveSeriesWork(index: number, offset: number) {
@@ -488,12 +537,13 @@ function moveSeriesWork(index: number, offset: number) {
 }
 
 async function saveSeriesEdit() {
-  if (!editingSeries.value || seriesSaving.value || seriesOrderLoading.value || seriesOrderError.value || seriesNeedsCheck.value || contentAction.blocked) return;
+  if (!editingSeries.value || seriesSaving.value || seriesOrderLoading.value || seriesOrderError.value || seriesNeedsCheck.value || writesBlocked.value) return;
+  if (!seriesTitle.value.trim() || seriesTagError.value) return;
   const target = editingSeries.value;
   const input = {
     title: seriesTitle.value.trim(),
     description: seriesDescription.value.trim(),
-    tags: seriesTags.value.split(/[、,，]/).map(item => item.trim()).filter(Boolean),
+    tags: parsedSeriesTags.value,
     workOrder: [...seriesOrder.value],
     expectedUpdatedAt: target.updatedAt,
   };
@@ -548,6 +598,7 @@ async function assignSeries() {
 function openCoverEditor(work: Work) {
   if (contentAction.blocked || publicationAction.blocked) return;
   menuOpen.value = "";
+  coverError.value = "";
   coverWork.value = work;
   coverEditOpen.value = true;
 }
@@ -555,12 +606,13 @@ function openCoverEditor(work: Work) {
 async function saveCover(file: File) {
   if (!coverWork.value || coverSaving.value || contentAction.blocked) return;
   coverSaving.value = true;
+  coverError.value = "";
   const work = coverWork.value, owner=session.user?.id,generation=session.generation;
   try {
     const asset = await api.upload<Asset>("/api/v1/media/uploads", file);
     if (owner!==session.user?.id || generation!==session.generation || coverWork.value?.id!==work.id) return;
     if (!await contentAction.start({operation:'patch_work',path:`/api/v1/works/${work.id}`,method:'PATCH',workId:work.id,expectedUpdatedAt:work.updatedAt}, { coverUrl: asset.url, expectedUpdatedAt: work.updatedAt })) {
-      if (!contentAction.needsCheck) toast.error(contentAction.error);
+      if (owner === session.user?.id && generation === session.generation && !contentAction.needsCheck) coverError.value = contentAction.error;
       return;
     }
     if (owner!==session.user?.id || generation!==session.generation || coverWork.value?.id!==work.id) return;
@@ -569,7 +621,7 @@ async function saveCover(file: File) {
     coverWork.value = null;
     await load();
   } catch (error) {
-    if (owner===session.user?.id && generation===session.generation) toast.error(formatApiError(error));
+    if (owner === session.user?.id && generation === session.generation) coverError.value = formatApiError(error);
   } finally {
     if (owner===session.user?.id && generation===session.generation) coverSaving.value = false;
   }
@@ -642,7 +694,7 @@ watch([() => session.user?.id, () => session.generation], () => {
   contentReentry.value=false;contentRetryFields.value=[];contentRetryError.value='';
   Object.assign(contentRetryForm,{title:'',description:'',tags:'',seriesId:'',coverUrl:'',status:'draft',workOrder:''});
   works.value=[];series.value=[];total.value=0;loadError.value='';menuOpen.value='';page.value=1;
-  coverWork.value=null;coverEditOpen.value=false;coverSaving.value=false;
+  coverWork.value=null;coverEditOpen.value=false;coverSaving.value=false;coverError.value='';
   assignWork.value=null;assignOpen.value=false;assignSeriesID.value='';
   editingSeries.value=null;seriesEditOpen.value=false;seriesOpen.value=false;seriesSaving.value=false;seriesWorks.value=[];seriesOrder.value=[];seriesTitle.value='';seriesDescription.value='';seriesTags.value='';seriesOrderLoading.value=false;seriesSaveError.value='';
   if (session.signedIn !== false) void load();
@@ -651,7 +703,6 @@ watch(() => session.user?.id, () => { notaryVersion++; notaryOpen.value=false; n
 onMounted(() => {
 	publicationAction.restore();
 	contentAction.restore();
-  window.addEventListener("pointerdown", onPointerDown);
   const saved = localStorage.getItem("starpage.studio.worksView");
   if (saved === "list" || saved === "grid") viewMode.value = saved;
   void load();
@@ -663,7 +714,6 @@ onBeforeUnmount(() => {
   seriesDetailVersion += 1;
   loadVersion += 1;
   if (searchTimer) window.clearTimeout(searchTimer);
-  window.removeEventListener("pointerdown", onPointerDown);
 });
 </script>
 
@@ -671,11 +721,15 @@ onBeforeUnmount(() => {
   <div class="works-view">
     <ContentRecovery :open="contentAction.needsCheck && !contentAction.submitting && !contentReentry" :busy="contentAction.checking" :error="contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" :retry-busy="contentAction.submitting" @inspect="inspectContentOperation" @retry="retryContentOperation" @edit="reenterContentInput" @abandon="abandonContentRecovery" />
     <AppModal :open="contentReentry" title="重新填写原内容操作" width="600px" @close="contentReentry = false">
-      <p class="muted-label">原输入已在刷新后清除。请重新填写当时提交的资料；原操作目标和版本保持不变。</p>
-      <p v-if="contentRetryError" role="alert">{{ contentRetryError }}</p>
-      <div v-if="contentAction.pending && ['create_series','patch_series','patch_work'].includes(contentAction.pending.operation)">
-        <p class="muted-label">选择原来修改的资料，再填写相同内容。</p>
-        <label v-for="option in contentRetryOptions" :key="option.key"><input v-model="contentRetryFields" type="checkbox" :value="option.key" />{{ option.label }}</label>
+      <p class="muted-label">请按首次提交时的内容重新填写，系统将沿用原操作目标和版本。</p>
+      <p v-if="contentRetryError" class="series-edit-error" role="alert">{{ contentRetryError }}</p>
+      <div v-if="contentAction.pending && ['create_series','patch_series','patch_work'].includes(contentAction.pending.operation)" class="works-reentry">
+        <fieldset class="reentry-choices">
+          <legend>选择原来修改的资料</legend>
+          <label v-for="option in contentRetryOptions" :key="option.key">
+            <input v-model="contentRetryFields" type="checkbox" :value="option.key" />{{ option.label }}
+          </label>
+        </fieldset>
         <label v-if="contentRetryFields.includes('title')" class="field"><span>原名称</span><input v-model="contentRetryForm.title" maxlength="40" /></label>
         <label v-if="contentRetryFields.includes('description')" class="field"><span>原简介</span><textarea v-model="contentRetryForm.description" rows="3" maxlength="300" /></label>
         <label v-if="contentRetryFields.includes('tags')" class="field"><span>原标签</span><input v-model="contentRetryForm.tags" placeholder="用逗号分隔" /></label>
@@ -687,140 +741,339 @@ onBeforeUnmount(() => {
       <p v-else class="muted-label">恢复、复制和删除使用原操作目标，无需补充创作资料。再次提交前请确认这仍是你希望完成的操作。</p>
       <template #footer><button class="secondary-button" @click="contentReentry = false">返回查询</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting || contentAction.checking" @click="retryEnteredContent">使用原请求重试</button></template>
     </AppModal>
-    <div class="page-heading works-heading">
-      <div><p class="eyebrow">创作管理</p><h2>{{ recycleView ? "回收站" : "我的作品" }}</h2><p>{{ recycleView ? "恢复误删的作品，或确认后彻底删除。" : "继续编辑、整理系列，或将准备好的作品发布给读者。" }}</p></div>
+    <header class="page-heading works-heading">
+      <div>
+        <h2>{{ recycleView ? "回收站" : "我的作品" }}</h2>
+        <p v-if="recycleView">作品可恢复为草稿，彻底删除后无法找回。</p>
+      </div>
       <div class="heading-actions">
-        <button class="secondary-button" :class="{ 'recycle-active': recycleView }" @click="toggleRecycle"><AppIcon name="trash" :size="16" /> {{ recycleView ? "返回作品" : "回收站" }}</button>
-        <button v-if="!recycleView" class="secondary-button" @click="openSeriesDialog"><AppIcon name="layers" :size="16" /> 新建系列</button>
-        <button v-if="!recycleView" class="primary-button" @click="createWork"><AppIcon name="plus" :size="16" /> {{ createLabel }}</button>
+        <button class="secondary-button" :class="{ 'recycle-active': recycleView }" @click="toggleRecycle">
+          <AppIcon :name="recycleView ? 'chevron-left' : 'trash'" :size="17" /> {{ recycleView ? "返回作品" : "回收站" }}
+        </button>
+        <button v-if="!recycleView" class="secondary-button" :disabled="writesBlocked" @click="openSeriesDialog">
+          <AppIcon name="layers" :size="17" /> 新建系列
+        </button>
+        <button v-if="!recycleView" class="primary-button" @click="createWork">
+          <AppIcon name="plus" :size="18" /> {{ createLabel }}
+        </button>
       </div>
-    </div>
+    </header>
 
-    <div class="works-toolbar">
-      <div v-if="!recycleView" class="works-type-tabs" role="group" aria-label="作品类型">
-        <button v-for="tab in typeTabs" :key="tab.key" :class="{ active: activeType === tab.key }" :aria-pressed="activeType === tab.key" @click="setType(tab.key)"><AppIcon :name="tab.icon" :size="16" />{{ tab.label }}</button>
+    <section class="works-controls" aria-label="查找作品">
+      <div class="works-toolbar">
+        <div v-if="!recycleView" class="works-type-tabs" role="group" aria-label="作品类型">
+          <button
+            v-for="tab in typeTabs" :key="tab.key"
+            :class="{ active: activeType === tab.key }" :aria-pressed="activeType === tab.key" @click="setType(tab.key)"
+          >
+            <AppIcon :name="tab.icon" :size="18" />{{ tab.label }}
+          </button>
+        </div>
+        <div class="works-tools">
+          <div class="search-field">
+            <AppIcon name="search" :size="18" />
+            <input id="studio-work-search" ref="searchInput" v-model="search" type="search" aria-label="搜索作品名称" placeholder="搜索作品名称" />
+            <button v-if="search" type="button" aria-label="清除搜索" @click="clearSearch"><AppIcon name="close" :size="16" /></button>
+          </div>
+          <button
+            v-if="!recycleView" class="secondary-button works-filter-toggle"
+            :aria-expanded="filterOpen" aria-controls="works-filters" @click="filterOpen = !filterOpen"
+          >
+            <AppIcon name="filter" :size="17" /> 筛选 <AppIcon :name="filterOpen ? 'chevron-up' : 'chevron-down'" :size="15" />
+          </button>
+        </div>
       </div>
-      <div class="works-tools">
-        <label class="search-field">
-          <AppIcon name="search" :size="16" />
-          <input v-model="search" type="search" aria-label="搜索作品名称" placeholder="搜索作品名称" />
-          <button v-if="search" type="button" aria-label="清除搜索" @click="search = ''"><AppIcon name="close" :size="14" /></button>
-        </label>
-        <button v-if="!recycleView" class="secondary-button works-filter-toggle" :aria-expanded="filterOpen" aria-controls="works-filters" @click="filterOpen = !filterOpen"><AppIcon name="filter" :size="16" /> 筛选</button>
-        <div class="works-view-toggle" role="group" aria-label="显示方式"><button class="view-switch" :class="{ active: viewMode === 'grid' }" :aria-pressed="viewMode === 'grid'" aria-label="网格视图" @click="viewMode = 'grid'"><AppIcon name="grid" :size="17" /></button><button class="view-switch" :class="{ active: viewMode === 'list' }" :aria-pressed="viewMode === 'list'" aria-label="列表视图" @click="viewMode = 'list'"><AppIcon name="layers" :size="17" /></button></div>
-      </div>
-    </div>
-
-    <Transition name="fade">
       <div v-if="filterOpen && !recycleView" id="works-filters" class="works-filter-panel">
-        <div class="filter-group"><span>发布状态</span><div class="filter-chips"><button v-for="option in statusOptions" :key="option.value" :class="{ active: statusFilter === option.value }" :aria-pressed="statusFilter === option.value" @click="statusFilter = option.value">{{ option.label }}</button></div></div>
-        <div class="filter-group"><span>排序</span><div class="filter-chips"><button v-for="option in sortOptions" :key="option.value" :class="{ active: sortOrder === option.value }" :aria-pressed="sortOrder === option.value" @click="sortOrder = option.value">{{ option.label }}</button></div></div>
-        <div v-if="series.length" class="filter-group"><span>系列</span><div class="filter-chips"><button :class="{ active: !activeSeries }" :aria-pressed="!activeSeries" @click="activeSeries = ''">全部</button><button v-for="item in series" :key="item.id" :class="{ active: activeSeries === item.id }" :aria-pressed="activeSeries === item.id" @click="activeSeries = activeSeries === item.id ? '' : item.id">{{ item.title }}</button></div></div>
+        <div class="filter-group" role="group" aria-label="发布状态">
+          <span>发布状态</span>
+          <div class="filter-chips">
+            <button
+              v-for="option in statusOptions" :key="option.value" :class="{ active: statusFilter === option.value }"
+              :aria-pressed="statusFilter === option.value" @click="statusFilter = option.value"
+            >{{ option.label }}</button>
+          </div>
+        </div>
+        <div class="filter-group" role="group" aria-label="排序">
+          <span>排序</span>
+          <div class="filter-chips">
+            <button
+              v-for="option in sortOptions" :key="option.value" :class="{ active: sortOrder === option.value }"
+              :aria-pressed="sortOrder === option.value" @click="sortOrder = option.value"
+            >{{ option.label }}</button>
+          </div>
+        </div>
+        <div v-if="series.length" class="filter-group" role="group" aria-label="系列">
+          <span>系列</span>
+          <div class="filter-chips works-series-options">
+            <button :class="{ active: !activeSeries }" :aria-pressed="!activeSeries" @click="activeSeries = ''">全部</button>
+            <button
+              v-for="item in series" :key="item.id" :class="{ active: activeSeries === item.id }"
+              :aria-pressed="activeSeries === item.id" @click="activeSeries = activeSeries === item.id ? '' : item.id"
+            >{{ item.title }}</button>
+          </div>
+        </div>
       </div>
-    </Transition>
-
-    <div v-if="activeSeries" class="active-series-banner">
-      <div class="series-cover-mini" v-media-background="series.find((item) => item.id === activeSeries)?.coverUrl" />
-      <div><span>正在查看系列</span><strong>{{ series.find((item) => item.id === activeSeries)?.title }}</strong></div>
-      <span class="series-status-chip">{{ series.find((item) => item.id === activeSeries)?.status === "published" ? "已发布" : "草稿" }}</span>
-      <button v-if="series.find((item) => item.id === activeSeries)" class="ghost-button" @click="openSeriesEdit(series.find((item) => item.id === activeSeries)!)"><AppIcon name="settings" :size="14" /> 管理系列</button>
-      <button v-if="series.find((item) => item.id === activeSeries)" class="ghost-button" @click="toggleSeriesPublish(series.find((item) => item.id === activeSeries)!)">{{ series.find((item) => item.id === activeSeries)?.status === "published" ? "转为草稿" : "发布系列" }}</button>
-      <button class="ghost-button" @click="activeSeries = ''"><AppIcon name="close" :size="14" /> 清除筛选</button>
-    </div>
+      <div v-if="selectedSeries && !recycleView" class="active-series-banner">
+        <div class="series-cover-mini" v-media-background="selectedSeries.coverUrl">
+          <AppIcon v-if="!selectedSeries.coverUrl" name="layers" :size="20" />
+        </div>
+        <div class="works-series-copy">
+          <strong>{{ selectedSeries.title }}</strong>
+          <span>系列共 {{ selectedSeries.workCount }} 部作品 · {{ statusLabel(selectedSeries.status) }}</span>
+        </div>
+        <div class="works-series-actions">
+          <button class="secondary-button" :disabled="writesBlocked" @click="openSeriesEdit(selectedSeries)">
+            <AppIcon name="settings" :size="16" /> 管理系列
+          </button>
+          <button class="ghost-button" :disabled="writesBlocked" @click="toggleSeriesPublish(selectedSeries)">
+            {{ selectedSeries.status === "published" ? "转为草稿" : "发布系列" }}
+          </button>
+          <button class="ghost-button" @click="activeSeries = ''"><AppIcon name="close" :size="16" /> 清除筛选</button>
+        </div>
+      </div>
+    </section>
 
     <div ref="resultsHeading" class="works-results-heading" tabindex="-1">
       <span role="status">{{ loading ? "正在加载作品…" : loadError ? "加载失败" : `共 ${total} 个作品` }}</span>
-      <div v-if="hasFilters" class="works-applied-filters"><span v-if="search.trim()">搜索：{{ search.trim() }}</span><span v-if="statusFilter !== 'all' && !recycleView">{{ selectedStatus }}</span><span v-if="selectedSeries && !recycleView">{{ selectedSeries.title }}</span><button class="text-button" @click="clearFilters">清除条件</button></div>
+      <span v-if="!loading && !loadError && total" class="works-sort-label">{{ selectedSort }}</span>
+      <div v-if="hasFilters" class="works-applied-filters">
+        <button v-if="search.trim()" class="works-filter-tag" :aria-label="`清除搜索条件：${search.trim()}`" @click="clearSearch">
+          <span>{{ search.trim() }}</span><AppIcon name="close" :size="14" />
+        </button>
+        <button v-if="statusFilter !== 'all' && !recycleView" class="works-filter-tag" :aria-label="`清除状态：${selectedStatus}`" @click="statusFilter = 'all'">
+          {{ selectedStatus }} <AppIcon name="close" :size="14" />
+        </button>
+        <button class="text-button" @click="clearFilters">清除条件</button>
+      </div>
+      <div class="works-view-toggle" role="group" aria-label="显示方式">
+        <button class="view-switch" :class="{ active: viewMode === 'grid' }" :aria-pressed="viewMode === 'grid'" aria-label="网格视图" title="网格视图" @click="viewMode = 'grid'">
+          <AppIcon name="grid" :size="18" />
+        </button>
+        <button class="view-switch" :class="{ active: viewMode === 'list' }" :aria-pressed="viewMode === 'list'" aria-label="列表视图" title="列表视图" @click="viewMode = 'list'">
+          <AppIcon name="menu" :size="19" />
+        </button>
+      </div>
     </div>
+
     <div v-if="loading" class="works-grid" :class="viewMode" aria-busy="true" aria-label="正在加载作品">
-      <div v-for="i in 6" :key="i" class="work-tile skeleton-card"><div class="skeleton work-tile-cover" /><div class="work-tile-body"><div class="skeleton line" /><div class="skeleton line short" /></div></div>
+      <div v-for="i in 6" :key="i" class="skeleton-card" aria-hidden="true">
+        <div class="skeleton work-tile-cover" />
+        <div class="work-tile-body"><div class="skeleton line" /><div class="skeleton line short" /></div>
+        <div class="work-tile-foot"><div class="skeleton works-action-skeleton" /></div>
+      </div>
     </div>
-    <div v-else-if="loadError" class="page-load-error" role="alert"><AppIcon name="refresh" :size="24" /><strong>作品暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="load">重新加载</button></div>
+    <div v-else-if="loadError" class="page-load-error" role="alert">
+      <AppIcon name="refresh" :size="26" />
+      <strong>作品暂时无法加载</strong>
+      <p>{{ loadError }}</p>
+      <button class="secondary-button" @click="load">重新加载</button>
+    </div>
     <div v-else-if="works.length" class="works-grid" :class="viewMode">
-      <article v-for="work in works" :key="work.id" class="work-tile" :class="{ 'recycle-tile': recycleView, 'menu-open': menuOpen === work.id }">
-        <div class="work-tile-cover" v-media-background="work.coverUrl">
-          <span v-if="!work.coverUrl" class="work-cover-placeholder"><AppIcon :name="work.type === 'video' ? 'video' : work.type === 'card' ? 'cards' : work.type === 'image' ? 'image' : 'book'" :size="36" /></span>
-          <span class="badge" :class="work.status">{{ statusLabel(work.status) }}</span>
-          <div v-if="!recycleView" class="work-tile-hover">
-            <button v-if="work.type === 'book' || work.type === 'video' || work.type === 'card'" class="cover-action" :aria-label="`编辑作品：${work.title}`" @click.stop="openWork(work)"><AppIcon name="edit" :size="15" /> 继续编辑</button>
-            <a v-else-if="work.coverUrl" class="cover-action" v-media-href="work.coverUrl" target="_blank" rel="noreferrer"><AppIcon name="eye" :size="15" /> 查看图片</a>
-            <button v-if="work.type === 'book' || work.type === 'video' || work.type === 'card'" class="cover-action soft" @click.stop="editStory(work)"><AppIcon name="sparkles" :size="15" /> {{ work.type === "video" ? "四步视频" : work.type === "card" ? "卡牌工坊" : "四步" }}</button>
-          </div>
-          <div v-if="!recycleView" class="work-metrics"><span><AppIcon name="heart" :size="12" /> {{ work.likeCount }}</span><span><AppIcon name="eye" :size="12" /> {{ work.viewCount }}</span></div>
-          <div v-else class="recycle-actions"><button class="cover-action soft" :disabled="contentAction.blocked || publicationAction.blocked" @click.stop="restoreWork(work)"><AppIcon name="refresh" :size="14" /> 恢复</button><button class="cover-action danger" :disabled="contentAction.blocked || publicationAction.blocked" @click.stop="purgeWork(work)"><AppIcon name="trash" :size="14" /> 彻底删除</button></div>
+      <article
+        v-for="work in works" :key="work.id" class="work-tile"
+        :class="{ 'recycle-tile': recycleView, 'menu-open': menuOpen === work.id }"
+      >
+        <div
+          class="work-tile-cover"
+          :class="{ wide: work.ratio === '16:9', fitted: !['4:3', '16:9'].includes(work.ratio) }"
+        >
+          <img
+            v-if="work.coverUrl" :key="work.coverUrl" v-media-src="work.coverUrl" alt="" loading="lazy"
+            @error="($event.target as HTMLImageElement).hidden = true"
+            @load="($event.target as HTMLImageElement).hidden = false"
+          />
+          <span class="work-cover-placeholder">
+            <AppIcon :name="workIcon(work)" :size="30" />
+            {{ work.coverUrl ? "封面暂不可用" : "暂无封面" }}
+          </span>
         </div>
         <div class="work-tile-body">
           <div class="work-title-row">
-            <div><h3 :title="work.title"><button v-if="!recycleView && ['book', 'video', 'card'].includes(work.type)" class="work-title-link" @click="openWork(work)">{{ work.title }}</button><a v-else-if="!recycleView && work.coverUrl" class="work-title-link" v-media-href="work.coverUrl" target="_blank" rel="noreferrer">{{ work.title }}</a><template v-else>{{ work.title }}</template></h3><p>{{ work.pageCount }} {{ work.type === "video" ? "个镜头" : work.type === "card" ? "张卡牌" : "页" }}<template v-if="work.style"> · {{ work.style }}</template></p></div>
-            <div v-if="!recycleView" class="work-menu-wrap" @keydown.esc.stop="closeMenu">
-              <button class="icon-button mini" :aria-label="`${work.title}的更多操作`" :aria-expanded="menuOpen === work.id" :aria-controls="`work-menu-${work.id}`" @click.stop="toggleMenu(work, $event)"><AppIcon name="more" :size="16" /></button>
-              <Transition name="fade">
-                <div v-if="menuOpen === work.id" :id="`work-menu-${work.id}`" class="work-menu" @click.stop>
-                  <button v-if="['book', 'video', 'card'].includes(work.type)" @click="openWork(work)"><AppIcon name="edit" :size="14" /> 编辑作品</button>
-                  <button v-if="work.type !== 'audio'" @click="openCoverEditor(work)"><AppIcon name="image" :size="14" /> 裁剪封面</button>
-                  <button v-if="work.type === 'book'" @click="editStory(work)"><AppIcon name="sparkles" :size="14" /> 四步创作</button>
-                  <button v-if="work.type === 'book'" @click="openAssignSeries(work)"><AppIcon name="layers" :size="14" /> 加入系列</button>
-                  <button :disabled="contentAction.blocked || publicationAction.blocked" @click="duplicateWork(work)"><AppIcon name="copy" :size="14" /> 创建副本</button>
-                  <button :disabled="contentAction.blocked || publicationAction.blocked" @click="togglePublish(work)"><AppIcon :name="work.status === 'published' ? 'eye-off' : 'upload'" :size="14" /> {{ work.status === "published" || work.status === "pending" ? "取消发布" : "提交发布" }}</button>
-                  <button v-if="work.status === 'published'" @click="openNotary(work)"><AppIcon name="shield" :size="14" /> 数字存证</button>
-                  <button v-if="work.type === 'book' && work.status === 'published'" @click="openPrint(work)"><AppIcon name="book" :size="14" /> 制作实体书</button>
-                  <button v-if="!recycleView" class="danger" :disabled="contentAction.blocked || publicationAction.blocked" @click="removeWork(work)"><AppIcon name="trash" :size="14" /> 移入回收站</button>
-                </div>
-              </Transition>
-            </div>
+            <h3 :title="work.title">
+              <button v-if="!recycleView && canEdit(work)" class="work-title-link" @click="openWork(work)">{{ work.title }}</button>
+              <a v-else-if="!recycleView && work.coverUrl" class="work-title-link" v-media-href="work.coverUrl" target="_blank" rel="noreferrer">{{ work.title }}</a>
+              <template v-else>{{ work.title }}</template>
+            </h3>
+            <span class="badge" :class="work.status">{{ statusLabel(work.status) }}</span>
           </div>
-          <div class="work-tile-foot"><span>{{ work.ratio }} · {{ work.ageRange }}</span><time>{{ formatDate(work.updatedAt) }}更新</time></div>
+          <p :title="workDetails(work)">{{ workDetails(work) }}</p>
+          <div class="work-info">
+            <div v-if="!recycleView" class="work-metrics">
+              <span :aria-label="`${work.likeCount} 次点赞`" title="点赞"><AppIcon name="heart" :size="15" /> {{ work.likeCount }}</span>
+              <span :aria-label="`${work.viewCount} 次阅读`" title="阅读"><AppIcon name="eye" :size="16" /> {{ work.viewCount }}</span>
+            </div>
+            <time v-if="work.updatedAt" :datetime="work.updatedAt">{{ formatDate(work.updatedAt) }} 更新</time>
+          </div>
+        </div>
+        <div class="work-tile-foot">
+          <template v-if="!recycleView">
+            <div class="work-tile-hover">
+              <button v-if="canEdit(work)" class="cover-action" :aria-label="`编辑作品：${work.title}`" @click="openWork(work)">
+                <AppIcon name="edit" :size="16" /> 继续编辑
+              </button>
+              <a v-else-if="work.coverUrl" class="cover-action" v-media-href="work.coverUrl" target="_blank" rel="noreferrer">
+                <AppIcon name="eye" :size="16" /> 查看图片
+              </a>
+              <button v-if="canEdit(work)" class="cover-action soft" @click="editStory(work)">
+                <AppIcon v-if="work.type === 'book'" name="sparkles" :size="16" />
+                {{ work.type === "video" ? "四步视频" : work.type === "card" ? "卡牌工坊" : "四步" }}
+              </button>
+            </div>
+            <div class="work-menu-wrap">
+              <button
+                class="icon-button mini" :aria-label="`${work.title}的更多操作`" title="更多操作"
+                aria-haspopup="dialog" :aria-expanded="menuOpen === work.id" :aria-controls="menuOpen === work.id ? `work-menu-${work.id}` : undefined"
+                @click="menuOpen = work.id"
+              ><AppIcon name="more" :size="20" /></button>
+            </div>
+          </template>
+          <div v-else class="recycle-actions">
+            <button class="cover-action" :disabled="writesBlocked" @click="restoreWork(work)"><AppIcon name="undo" :size="16" /> 恢复</button>
+            <button class="cover-action danger" :disabled="writesBlocked" @click="purgeWork(work)"><AppIcon name="trash" :size="16" /> 彻底删除</button>
+          </div>
         </div>
       </article>
     </div>
-    <div v-else class="empty-state works-empty">
-      <span class="empty-orb"><AppIcon :name="activeType === 'book' ? 'book' : activeType === 'video' ? 'video' : activeType === 'card' ? 'cards' : 'grid'" :size="23" /></span>
-      <strong>{{ emptyTitle }}</strong>
-      <p>{{ hasFilters ? "试试更短的关键词，或清除筛选条件查看全部作品。" : recycleView ? "移入回收站的作品会显示在这里，恢复后可继续编辑。" : activeType === "video" ? "从一句旁白开始，完成画面、字幕和封面。" : activeType === "card" ? "选择文化主题，开始设计你的第一套卡牌。" : activeType === "image" ? "描述一个画面，生成你的第一张图片。" : "从一个故事主题开始，创建你的第一份星页作品。" }}</p>
-      <button v-if="hasFilters" class="secondary-button" @click="clearFilters">清除搜索与筛选</button>
-      <button v-else-if="recycleView" class="secondary-button" @click="toggleRecycle">返回我的作品</button>
-      <button v-else class="primary-button" @click="createWork"><AppIcon name="plus" :size="16" /> {{ createLabel }}</button>
+    <div v-else class="empty-state works-empty" :class="{ 'empty-library': !hasFilters && !recycleView }">
+      <div v-if="!hasFilters && !recycleView" class="works-shelf" aria-hidden="true" />
+      <span v-else class="empty-orb"><AppIcon :name="hasFilters ? 'search' : 'trash'" :size="24" /></span>
+      <div class="works-empty-copy">
+        <strong>{{ emptyTitle }}</strong>
+        <p>{{ emptyHint }}</p>
+        <button v-if="hasFilters" class="secondary-button" @click="clearFilters">清除搜索与筛选</button>
+        <button v-else-if="recycleView" class="secondary-button" @click="toggleRecycle">返回我的作品</button>
+        <button v-else class="primary-button" @click="createWork"><AppIcon name="plus" :size="17" /> {{ createLabel }}</button>
+      </div>
     </div>
-    <nav v-if="!loadError && total > pageSize" class="works-pagination" aria-label="作品分页"><span>第 {{ page }} / {{ pageCount }} 页 · 每页 {{ pageSize }} 个</span><div><button class="secondary-button" :disabled="loading || page === 1" @click="changePage(page - 1)"><AppIcon name="chevron-left" :size="16" /> 上一页</button><button class="secondary-button" :disabled="loading || page >= pageCount" @click="changePage(page + 1)">下一页 <AppIcon name="chevron-right" :size="16" /></button></div></nav>
+    <nav v-if="!loadError && total > pageSize" class="works-pagination" aria-label="作品分页">
+      <span>第 {{ page }} / {{ pageCount }} 页 · 每页 {{ pageSize }} 个</span>
+      <div>
+        <button class="secondary-button" :disabled="loading || page === 1" @click="changePage(page - 1)"><AppIcon name="chevron-left" :size="16" /> 上一页</button>
+        <button class="secondary-button" :disabled="loading || page >= pageCount" @click="changePage(page + 1)">下一页 <AppIcon name="chevron-right" :size="16" /></button>
+      </div>
+    </nav>
+
+    <AppModal :open="Boolean(menuWork)" title="作品操作" width="412px" @close="menuOpen = ''">
+      <div v-if="menuWork" :id="`work-menu-${menuWork.id}`" class="works-action-drawer">
+        <div class="drawer-work">
+          <div class="drawer-work-cover" v-media-background="menuWork.coverUrl">
+            <AppIcon v-if="!menuWork.coverUrl" :name="workIcon(menuWork)" :size="24" />
+          </div>
+          <div>
+            <h3>{{ menuWork.title }}</h3>
+            <p>{{ [statusLabel(menuWork.status), workDetails(menuWork)].filter(Boolean).join(" · ") }}</p>
+            <p v-if="menuSeries">所属系列 · {{ menuSeries.title }}</p>
+          </div>
+        </div>
+        <div class="work-menu">
+          <button v-if="canEdit(menuWork)" @click="openWork(menuWork)"><AppIcon name="edit" :size="18" /> 编辑作品</button>
+          <button v-if="menuWork.type !== 'audio'" :disabled="writesBlocked" @click="openCoverEditor(menuWork)"><AppIcon name="image" :size="18" /> 裁剪封面</button>
+          <button v-if="menuWork.type === 'book'" @click="editStory(menuWork)"><AppIcon name="sparkles" :size="18" /> 四步创作</button>
+          <button v-if="menuWork.type === 'book'" :disabled="writesBlocked" @click="openAssignSeries(menuWork)"><AppIcon name="layers" :size="18" /> 加入系列</button>
+          <button :disabled="writesBlocked" @click="duplicateWork(menuWork)"><AppIcon name="copy" :size="18" /> 创建副本</button>
+          <button class="drawer-publish" :disabled="writesBlocked" @click="togglePublish(menuWork)">
+            <AppIcon :name="['published', 'pending'].includes(menuWork.status) ? 'eye-off' : 'upload'" :size="18" />
+            {{ ["published", "pending"].includes(menuWork.status) ? "取消发布" : "提交发布" }}
+          </button>
+          <button v-if="menuWork.status === 'published'" @click="openNotary(menuWork)"><AppIcon name="shield" :size="18" /> 数字存证</button>
+          <button v-if="menuWork.type === 'book' && menuWork.status === 'published'" @click="openPrint(menuWork)"><AppIcon name="book" :size="18" /> 制作实体书</button>
+        </div>
+      </div>
+      <template #footer>
+        <button v-if="menuWork" class="ghost-button works-drawer-remove danger" :disabled="writesBlocked" @click="removeWork(menuWork)">
+          <AppIcon name="trash" :size="17" /> 移入回收站
+        </button>
+        <button class="secondary-button" @click="menuOpen = ''">关闭</button>
+      </template>
+    </AppModal>
 
     <PublicationRecovery :open="publicationAction.needsCheck && !publicationAction.submitting" :busy="publicationAction.submitting || publicationAction.checking" :can-retry="publicationAction.canRetry" :error="publicationAction.error" @inspect="publicationAction.inspect" @retry="publicationAction.retry" />
 
-    <AppModal :open="seriesOpen" title="创建一个系列" subtitle="STORY SERIES" width="520px" @close="seriesOpen = false">
-      <label class="field"><span>系列名称</span><input v-model="seriesTitle" maxlength="40" placeholder="例如：星星邮局" /></label>
-      <label class="field"><span>系列简介</span><textarea v-model="seriesDescription" rows="3" placeholder="这个系列讲的是怎样的故事？" /></label>
-      <label class="field"><span>标签 <small class="field-hint">用逗号分隔</small></span><input v-model="seriesTags" placeholder="奇幻、友谊、成长" /></label>
-      <template #footer><button class="secondary-button" @click="seriesOpen = false">取消</button><button class="primary-button" @click="createSeries">创建系列</button></template>
-    </AppModal>
-
-    <AppModal :open="seriesEditOpen" title="管理系列" subtitle="SERIES SETTINGS" width="620px" :closable="!seriesSaving" @close="closeSeriesEdit">
-      <p v-if="seriesOrderLoading" class="muted-label" role="status">正在读取完整系列与作品顺序…</p>
-      <div v-if="seriesOrderError" class="series-edit-error" role="alert"><p>{{ seriesOrderError }}</p><button class="secondary-button" :disabled="seriesOrderLoading" @click="loadSeriesDetails(seriesNeedsCheck)">重新查询系列</button></div>
-      <div v-if="seriesSaveError" class="series-edit-error" role="alert"><p>{{ seriesSaveError }}</p><button v-if="seriesNeedsCheck" class="secondary-button" :disabled="seriesOrderLoading" @click="loadSeriesDetails(true)">查询已保存资料</button></div>
-      <div v-if="seriesChecked" class="series-edit-review"><strong>已保存系列：{{ editingSeries?.title }}</strong><p>{{ editingSeries?.description || "暂无简介" }}</p><p>已读取 {{ seriesWorks.length }} 部作品。本页输入保留，继续保存会使用刚查询到的版本。</p><button class="secondary-button" @click="useSavedSeries">使用已保存资料</button></div>
-      <fieldset class="series-edit-fields" :disabled="seriesSaving || seriesOrderLoading || Boolean(seriesOrderError)">
-      <label class="field"><span>系列名称</span><input v-model="seriesTitle" maxlength="40" /></label>
-      <label class="field"><span>系列简介</span><textarea v-model="seriesDescription" rows="3" maxlength="300" /></label>
-      <label class="field"><span>标签 <small class="field-hint">用逗号分隔</small></span><input v-model="seriesTags" /></label>
-      <div class="field"><span>作品顺序 <small class="field-hint">公共系列页按此顺序展示</small></span>
-        <div v-if="seriesOrder.length" class="series-order-list">
-          <div v-for="(workID, index) in seriesOrder" :key="workID" class="series-order-row">
-            <span class="series-order-index">{{ index + 1 }}</span>
-            <strong>{{ seriesWorkTitle(workID) }}</strong>
-            <button class="icon-button mini" :disabled="index === 0" @click="moveSeriesWork(index, -1)"><AppIcon name="chevron-up" :size="13" /></button>
-            <button class="icon-button mini" :disabled="index === seriesOrder.length - 1" @click="moveSeriesWork(index, 1)"><AppIcon name="chevron-down" :size="13" /></button>
-          </div>
-        </div>
-        <div v-else class="small-empty">这个系列还没有作品，先加入作品后再排序。</div>
+    <AppModal :open="assignOpen" title="加入系列" width="480px" :closable="!contentAction.submitting" @close="assignOpen = false">
+      <div class="series-assignment">
+        <strong>{{ assignWork?.title }}</strong>
+        <label v-if="series.length" class="field">
+          <span>选择系列</span>
+          <select v-model="assignSeriesID" :disabled="writesBlocked || loading">
+            <option value="" disabled>请选择一个系列</option>
+            <option v-for="item in series" :key="item.id" :value="item.id">{{ item.title }} · {{ item.workCount }} 本</option>
+          </select>
+        </label>
+        <p v-else class="small-empty">还没有系列，请先创建一个系列。</p>
+        <button class="text-button" :disabled="writesBlocked || loading" @click="openSeriesDialog">
+          <AppIcon name="plus" :size="16" /> 新建系列
+        </button>
       </div>
-      </fieldset>
-      <template #footer><button class="secondary-button" :disabled="seriesSaving" @click="closeSeriesEdit">取消</button><button class="primary-button" :disabled="seriesSaving || seriesOrderLoading || Boolean(seriesOrderError) || seriesNeedsCheck" @click="saveSeriesEdit">{{ seriesSaving ? "保存中…" : seriesChecked ? "保存本页修改" : "保存系列" }}</button></template>
+      <template #footer>
+        <button class="secondary-button" :disabled="contentAction.submitting" @click="assignOpen = false">取消</button>
+        <button class="primary-button" :disabled="!assignSeriesID || writesBlocked || loading" @click="assignSeries">
+          {{ contentAction.submitting && !seriesOpen ? "加入中…" : "加入系列" }}
+        </button>
+      </template>
     </AppModal>
 
-    <AppModal :open="assignOpen" title="加入系列" subtitle="SERIES COLLECTION" width="480px" @close="assignOpen = false">
-      <p class="muted-label">{{ assignWork?.title }}</p>
-      <label class="field"><span>选择系列</span><select v-model="assignSeriesID"><option value="" disabled>请选择一个系列</option><option v-for="item in series" :key="item.id" :value="item.id">{{ item.title }} · {{ item.workCount }} 本</option></select></label>
-      <div v-if="!series.length" class="small-empty">还没有系列，请先创建一个系列。</div>
-      <template #footer><button class="secondary-button" @click="assignOpen = false">取消</button><button class="primary-button" :disabled="!assignSeriesID" @click="assignSeries">加入系列</button></template>
+    <AppModal
+      :open="seriesOpen || seriesEditOpen" :title="seriesEditOpen ? '管理系列' : '创建一个系列'"
+      :width="seriesEditOpen ? '620px' : '520px'" :closable="!seriesSaving && !contentAction.submitting"
+      @close="closeSeriesDialog"
+    >
+      <div class="works-series-form">
+        <p v-if="seriesEditOpen && seriesOrderLoading" class="muted-label" role="status">正在读取完整系列与作品顺序…</p>
+        <div v-if="seriesEditOpen && seriesOrderError" class="series-edit-error" role="alert">
+          <p>{{ seriesOrderError }}</p>
+          <button class="secondary-button" :disabled="seriesOrderLoading" @click="loadSeriesDetails(seriesNeedsCheck)">重新查询系列</button>
+        </div>
+        <div v-if="seriesSaveError && !contentAction.needsCheck" class="series-edit-error" role="alert">
+          <p>{{ seriesSaveError }}</p>
+          <button v-if="seriesEditOpen && seriesNeedsCheck && !seriesOrderError" class="secondary-button" :disabled="seriesOrderLoading" @click="loadSeriesDetails(true)">
+            查询已保存资料
+          </button>
+        </div>
+        <div v-if="seriesEditOpen && seriesChecked" class="series-edit-review" role="status">
+          <strong>已保存系列：{{ editingSeries?.title }}</strong>
+          <p>{{ editingSeries?.description || "暂无简介" }}</p>
+          <p>已读取 {{ seriesWorks.length }} 部作品。本页输入保留，继续保存会使用刚查询到的版本。</p>
+          <button class="secondary-button" :disabled="seriesSaving || writesBlocked" @click="useSavedSeries">使用已保存资料</button>
+        </div>
+        <fieldset class="series-edit-fields" :disabled="seriesFieldsDisabled">
+          <label class="field">
+            <span>系列名称</span>
+            <input v-model="seriesTitle" maxlength="40" required placeholder="填写系列名称" />
+          </label>
+          <label class="field">
+            <span>系列简介</span>
+            <textarea v-model="seriesDescription" rows="3" maxlength="300" placeholder="这个系列讲的是怎样的故事？" />
+          </label>
+          <label class="field">
+            <span>标签 <small class="field-hint">用逗号分隔，最多 8 个</small></span>
+            <input v-model="seriesTags" :aria-invalid="Boolean(seriesTagError)" placeholder="每个标签最多 20 个字" />
+            <small v-if="seriesTagError" class="series-tag-error" role="alert">{{ seriesTagError }}</small>
+          </label>
+          <div v-if="seriesEditOpen && !seriesOrderLoading && !seriesOrderError" class="field">
+            <span>作品顺序 <small class="field-hint">公共系列页按此顺序展示</small></span>
+            <ol v-if="seriesOrder.length" class="series-order-list">
+              <li v-for="(workID, index) in seriesOrder" :key="workID" class="series-order-row">
+                <span class="series-order-index">{{ index + 1 }}</span>
+                <strong>{{ seriesWorkTitle(workID) }}</strong>
+                <button class="icon-button mini" :disabled="index === 0" :aria-label="`上移《${seriesWorkTitle(workID)}》`" @click="moveSeriesWork(index, -1)">
+                  <AppIcon name="chevron-up" :size="16" />
+                </button>
+                <button class="icon-button mini" :disabled="index === seriesOrder.length - 1" :aria-label="`下移《${seriesWorkTitle(workID)}》`" @click="moveSeriesWork(index, 1)">
+                  <AppIcon name="chevron-down" :size="16" />
+                </button>
+              </li>
+            </ol>
+            <div v-else class="small-empty">这个系列还没有作品，先加入作品后再排序。</div>
+          </div>
+        </fieldset>
+      </div>
+      <template #footer>
+        <button class="secondary-button" :disabled="seriesSaving || contentAction.submitting" @click="closeSeriesDialog">取消</button>
+        <button
+          class="primary-button" :disabled="seriesFieldsDisabled || !seriesTitle.trim() || Boolean(seriesTagError) || (seriesEditOpen && seriesNeedsCheck)"
+          @click="seriesEditOpen ? saveSeriesEdit() : createSeries()"
+        >{{ seriesSubmitLabel }}</button>
+      </template>
     </AppModal>
 
     <CoverCropModal
@@ -829,17 +1082,31 @@ onBeforeUnmount(() => {
       :cover-url="coverWork?.coverUrl || ''"
       :ratio="coverWork?.ratio || '4:3'"
       :saving="coverSaving"
+      :save-error="coverError"
       @close="closeCoverEditor"
+      @change="coverError = ''"
       @save="saveCover"
     />
 
-    <AppModal :open="notaryOpen" :busy="notaryBusy" :closable="!notaryBusy" title="作品数字存证" subtitle="DIGITAL CERTIFICATE" width="620px" @close="notaryOpen = false">
+    <AppModal :open="notaryOpen" :closable="!notaryBusy" title="作品数字存证" width="620px" @close="notaryOpen = false">
       <div v-if="notaryError" class="series-edit-error" role="alert">{{ notaryError }}</div><p v-if="notaryNotice" class="print-notice" role="status">{{ notaryNotice }}</p>
-      <div v-if="notaryLoading" class="notary-loading"><div class="skeleton" /><div class="skeleton" /></div>
+      <div v-if="notaryLoading" class="notary-loading" role="status">
+        {{ notaryChecking ? "正在核对证书…" : "正在读取证书记录…" }}<div class="skeleton" />
+      </div>
       <template v-else-if="notaryRecord">
         <div class="notary-certificate">
-          <div class="notary-seal"><AppIcon name="shield" :size="28" /><span>{{ notaryVerification?.valid ? '验真通过' : '签发记录' }}</span></div>
-          <div class="notary-certificate-copy"><p class="eyebrow">STARPAGE NOTARY</p><h3>{{ notaryRecord.title }}</h3><p>{{ notaryRecord.issuer }}</p><div><span>证书编号</span><strong>{{ notaryRecord.certificateNo }}</strong></div><div><span>内容哈希 · {{ notaryRecord.hashAlgorithm }}</span><code>{{ notaryRecord.contentHash }}</code></div><div><span>签名方式</span><strong>{{ notaryRecord.signatureMethod }}</strong></div><div><span>签发时间</span><strong>{{ new Date(notaryRecord.issuedAt).toLocaleString("zh-CN") }}</strong></div></div>
+          <div class="notary-seal" :class="{ invalid: notaryVerification?.valid === false }">
+            <AppIcon name="shield" :size="28" />
+            <span>{{ notaryChecking ? "正在验真" : !notaryVerification ? "签发记录" : notaryVerification.valid ? "验真通过" : "验真未通过" }}</span>
+          </div>
+          <div class="notary-certificate-copy">
+            <h3>{{ notaryRecord.title }}</h3>
+            <p>{{ notaryRecord.issuer }}</p>
+            <div><span>证书编号</span><strong>{{ notaryRecord.certificateNo }}</strong></div>
+            <div><span>内容哈希 · {{ notaryRecord.hashAlgorithm }}</span><code>{{ notaryRecord.contentHash }}</code></div>
+            <div><span>签名方式</span><strong>{{ notaryRecord.signatureMethod }}</strong></div>
+            <div><span>签发时间</span><strong>{{ new Date(notaryRecord.issuedAt).toLocaleString("zh-CN") }}</strong></div>
+          </div>
         </div>
         <p v-if="notaryVerification" class="print-notice" role="status">{{ notaryVerification.message }}</p><div class="notary-actions"><button class="secondary-button" :disabled="notaryBusy" @click="verifyNotary">重新验真</button><button class="secondary-button" :disabled="notaryBusy" @click="copyNotaryVerification"><AppIcon name="external" :size="15" /> 复制验真链接</button><button class="primary-button" :disabled="notaryBusy" @click="downloadNotary"><AppIcon name="download" :size="15" /> {{ notaryDownloading ? '下载中…' : '下载证书' }}</button></div>
         <label class="field"><span>验真地址</span><input :value="notaryRecord.verificationUrl" readonly @focus="($event.target as HTMLInputElement).select()" /></label>
@@ -848,8 +1115,14 @@ onBeforeUnmount(() => {
       <div v-else class="notary-empty"><span class="empty-orb"><AppIcon name="shield" :size="24" /></span><h3>为《{{ notaryWork?.title }}》生成数字存证</h3><p>存证对象是当前已发布版本。签发后可下载证书，并通过证书编号公开验真。</p><button v-if="notaryNeedsCheck" class="primary-button" :disabled="notaryBusy" @click="inspectNotary">查询原证书记录</button><button v-else class="primary-button" :disabled="notaryBusy" @click="createNotary">{{ notaryCreating ? "正在生成证书…" : "生成存证证书" }}</button></div>
     </AppModal>
 
-    <AppModal :open="printing.open" :busy="printing.busy" :closable="!printing.busy" title="制作实体书" subtitle="PRINT ON DEMAND" width="760px" @close="printing.close()">
-      <div class="print-book-head"><div class="print-book-cover" v-media-background="printing.order?.coverUrl || printing.work?.coverUrl" /><div><p class="eyebrow">PHYSICAL EDITION</p><h3>{{ printing.order?.title || printing.work?.title }}</h3><p>{{ printing.order?.pageCount || printing.quote?.pageCount || printing.work?.pageCount || 0 }} 页 · 发布版本印刷 · 每单 1–10 本</p></div></div>
+    <AppModal :open="printing.open" :closable="!printing.busy" title="制作实体书" width="760px" @close="printing.close()">
+      <div class="print-book-head">
+        <div class="print-book-cover" v-media-background="printing.order?.coverUrl || printing.work?.coverUrl" />
+        <div>
+          <h3>{{ printing.order?.title || printing.work?.title }}</h3>
+          <p>{{ printing.order?.pageCount || printing.quote?.pageCount || printing.work?.pageCount || 0 }} 页 · 发布版本印刷 · 每单 1–10 本</p>
+        </div>
+      </div>
       <div v-if="printing.loading" class="print-loading" role="status"><p>正在读取印刷规格、地址与原订单…</p></div>
       <div v-if="printing.loadError" class="series-edit-error" role="alert">{{ printing.loadError }}<button class="secondary-button" :disabled="printing.busy" @click="printing.load()">重新读取</button></div>
       <div v-if="printing.error" class="series-edit-error" role="alert">{{ printing.error }}</div>
@@ -861,9 +1134,9 @@ onBeforeUnmount(() => {
         <p>本订单保留下单时的发布内容和收货信息，后续编辑作品或地址不会改变它。生产与物流由后台登记。</p>
         <div class="notary-actions"><button class="secondary-button" :disabled="printing.busy" @click="printing.inspect()">查询订单状态</button><button v-if="printing.order.status==='pending_payment'" class="secondary-button" :disabled="printing.busy||printing.needsCheck" @click="printing.cancelOrder()">取消待支付订单</button><button v-else class="secondary-button" :disabled="printing.busy||printing.needsCheck" @click="printing.chooseAnother()">制作另一份</button></div>
       </div>
-      <fieldset v-else class="print-fields" :disabled="printing.locked || !!printing.loadError">
+      <fieldset v-else-if="!printing.loading && !printing.loadError" class="print-fields" :disabled="printing.locked">
         <div class="print-product-grid"><button v-for="product in printing.products" :key="product.id" :class="{ active: printing.productID === product.id }" :aria-pressed="printing.productID===product.id" @click="printing.productID = product.id; printing.refreshQuote()"><span class="print-product-icon"><AppIcon name="book" :size="21" /></span><strong>{{ product.name }}</strong><p>{{ product.description }}</p><div><span>{{ product.binding }}</span><span>{{ product.size }}</span><span>{{ product.paper }}</span></div><b>{{ money(product.basePriceCents) }} 起 · 预计生产 {{ product.productionDays }} 天</b></button></div>
-        <p v-if="!printing.loading&&!printing.products.length&&!printing.loadError" class="print-notice">当前没有可用的印刷规格。</p>
+        <p v-if="!printing.products.length" class="print-notice">当前没有可用的印刷规格。</p>
         <div class="print-config-row">
           <label class="field compact"><span>印刷数量</span><select v-model.number="printing.copies" @change="printing.refreshQuote"><option v-for="n in 10" :key="n" :value="n">{{ n }} 本</option></select></label>
           <label class="field compact"><span>收货地址</span><select v-model="printing.addressID"><option value="" disabled>请选择收货地址</option><option v-for="address in printing.addresses" :key="address.id" :value="address.id">{{ address.recipient }} · {{ address.province }}{{ address.city }}{{ address.district }}</option></select></label>
@@ -887,96 +1160,4 @@ onBeforeUnmount(() => {
   </div>
 </template>
 
-<style scoped>
-.print-fields { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: var(--space-4,16px); }
-.print-notice, .print-order-address { font-size: var(--text-sm); line-height: 1.65; color: var(--text-muted); }
-.print-order-id { overflow-wrap: anywhere; font-size: var(--text-xs); }
-.series-edit-fields { min-width: 0; padding: 0; border: 0; display: grid; gap: 16px; }
-.series-edit-error, .series-edit-review { padding: 14px; border-radius: var(--radius-sm); background: var(--surface-soft); font-size: var(--text-sm); line-height: 1.6; }
-.series-edit-error { color: var(--danger, #9f303b); }
-.series-edit-error p, .series-edit-review p { margin: 0 0 10px; }
-.works-view { gap: 20px; }
-.works-heading { margin-bottom: 4px; align-items: center; }
-.works-heading h2 { font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
-.works-heading p:not(.eyebrow) { font-size: var(--text-sm); }
-.works-toolbar { flex-wrap: wrap; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
-.works-type-tabs { gap: 4px; }
-.works-type-tabs button { min-height: 42px; padding: 0 14px; gap: 8px; font-size: var(--text-sm); white-space: nowrap; }
-.works-tools { flex: 1; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.search-field { flex: 1; max-width: 320px; min-width: 160px; height: var(--control-height); gap: 8px; padding: 0 12px; background: var(--surface-soft); }
-.search-field:focus-within { outline: 2px solid var(--violet); outline-offset: 2px; }
-.search-field input { font-size: var(--text-sm); }
-.search-field input::-webkit-search-cancel-button { display: none; }
-.search-field button { display: grid; place-items: center; min-width: 28px; min-height: 32px; }
-.works-filter-toggle { padding-inline: 12px; }
-.works-view-toggle { display: flex; gap: 4px; }
-.view-switch { width: 42px; height: 42px; border-radius: 8px; }
-.works-filter-panel { padding: 20px; gap: 16px; border-radius: var(--radius-md); background: var(--surface); }
-.filter-group { align-items: flex-start; gap: 16px; }
-.filter-group > span { min-width: 64px; padding-top: 8px; font-size: var(--text-sm); }
-.filter-chips { gap: 8px; }
-.filter-chips button { min-height: 36px; padding: 6px 12px; font-size: var(--text-xs); }
-.active-series-banner { flex-wrap: wrap; padding: 16px; gap: 12px; }
-.active-series-banner span { font-size: var(--text-xs); }
-.active-series-banner strong { font-size: var(--text-md); }
-.active-series-banner .series-status-chip { font-size: var(--text-xs) !important; }
-.active-series-banner .ghost-button { font-size: var(--text-xs); }
-.works-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted-strong); font-size: var(--text-sm); scroll-margin-top: 100px; }
-.works-results-heading:focus-visible { outline: 2px solid var(--violet); outline-offset: 6px; }
-.works-applied-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.works-applied-filters > span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border-radius: 6px; background: var(--violet-soft); color: var(--violet-strong); font-size: var(--text-xs); }
-.works-applied-filters button { font-size: var(--text-xs); }
-.works-grid { grid-template-columns: repeat(auto-fill,minmax(230px,1fr)); gap: 20px; }
-.work-tile { position: relative; min-width: 0; overflow: visible; border-radius: var(--radius-md); cursor: default; }
-.work-tile.menu-open { z-index: 10; transform: none; }
-.work-tile-cover { overflow: hidden; aspect-ratio: 4/3; border-radius: var(--radius-md) var(--radius-md) 0 0; background-color: var(--violet-mist); }
-.work-cover-placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--violet); }
-.work-tile-cover > .badge { z-index: 1; top: 12px; left: 12px; font-size: var(--text-xs); }
-.work-tile-hover { align-items: flex-end; justify-content: flex-start; flex-wrap: wrap; gap: 8px; padding: 12px; background: linear-gradient(transparent 45%,rgba(25,21,34,.4)); opacity: 1; }
-.cover-action { min-height: 36px; padding: 0 10px; gap: 6px; font-size: var(--text-xs); font-weight: 600; }
-.cover-action.soft { background: #3c2e4f; }
-.work-metrics { top: 12px; right: 12px; bottom: auto; font-size: var(--text-xs); gap: 8px; background: #332347; }
-.work-tile-body { padding: 16px; }
-.work-title-row { align-items: center; gap: 10px; }
-.work-tile h3 { font-size: var(--text-md); line-height: 1.6; }
-.work-title-link { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; white-space: nowrap; vertical-align: bottom; }
-.work-title-link:hover { color: var(--violet-strong); }
-.work-tile p { font-size: var(--text-xs); }
-.work-title-row .icon-button.mini { width: 36px; height: 36px; }
-.work-menu { top: auto; bottom: calc(100% + 8px); width: 200px; max-height: min(360px,60vh); overflow-y: auto; padding: 8px; border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); }
-.work-menu button { min-height: 38px; gap: 10px; padding: 8px 10px; font-size: var(--text-sm); }
-.work-tile-foot { flex-wrap: wrap; margin-top: 14px; padding-top: 12px; gap: 4px 12px; color: var(--muted); font-size: var(--text-xs); }
-.works-grid.list { grid-template-columns: 1fr; gap: 12px; }
-.works-grid.list .work-tile { display: flex; align-items: stretch; }
-.works-grid.list .work-tile-cover { width: 220px; min-height: 152px; flex: 0 0 220px; border-radius: var(--radius-md) 0 0 var(--radius-md); }
-.works-grid.list .work-tile-body { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 20px; }
-.works-empty { min-height: 320px; background: var(--surface); }
-.works-empty strong { font-size: 20px; }
-.works-empty p { max-width: 480px; font-size: var(--text-sm); }
-.works-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 12px 0; color: var(--muted); font-size: var(--text-sm); }
-.works-pagination > div { display: flex; gap: 10px; }
-@media (max-width: 1240px) {
-  .works-heading { align-items: flex-start; flex-direction: column; }
-  .works-tools { flex-basis: 100%; justify-content: flex-start; }
-  .search-field { max-width: none; }
-}
-@media (max-width: 600px) {
-  .works-toolbar { padding: 12px; }
-  .works-toolbar { flex-direction: column; align-items: stretch; min-width: 0; }
-  .works-type-tabs { width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
-  .works-type-tabs button { flex: 1; padding-inline: 10px; }
-  .works-tools { width: 100%; min-width: 0; flex: 0 1 auto; }
-  .search-field { flex-basis: 100%; min-width: 0; max-width: 100%; }
-  .works-view-toggle { margin-left: auto; }
-  .works-grid { grid-template-columns: 1fr; }
-  .filter-group { flex-direction: column; gap: 8px; }
-  .works-grid.list .work-tile { display: flex; }
-  .works-grid.list .work-tile-cover { width: 112px; flex-basis: 112px; }
-  .works-grid.list .work-tile-hover, .works-grid.list .work-metrics { display: none; }
-  .works-grid.list .work-tile-body { padding: 14px; }
-  .works-grid.list .work-tile h3 { white-space: normal; }
-  .works-grid.list .work-title-link { white-space: normal; text-align: left; }
-  .works-grid.list .recycle-actions { flex-direction: column; gap: 6px; padding: 6px; }
-  .works-grid.list .cover-action { font-size: var(--text-xs); }
-}
-</style>
+<style scoped src="./works/library.css"></style>

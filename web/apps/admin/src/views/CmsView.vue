@@ -2,6 +2,7 @@
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
 import {onBeforeRouteLeave} from 'vue-router';
 import {ApiError,formatApiError} from '@starpage/api-client';
+import AdminIcon from '../components/AdminIcon.vue';
 import AdminModal from '../components/AdminModal.vue';
 import CmsRichEditor from '../components/CmsRichEditor.vue';
 import ActivityRoster from './cms/ActivityRoster.vue';
@@ -19,6 +20,9 @@ type Mode='create'|'edit'|'detail'|'delete'|'review'|'reply'|'feedback-status';
 type Pending={tab:Tab;recordId:string;operation:Exclude<Mode,'detail'>};
 const session=useAdminSession();
 const active=ref<Tab>('articles'),query=ref(''),status=ref('all'),page=ref(1),message=ref('');
+const articleType = ref('all');
+const articleTypes = fields.articles.find(field => field.key === 'type')?.options || [];
+const errorNotice = ref<HTMLElement | null>(null);
 const rows=reactive<Record<Tab,Row[]>>({articles:[],activities:[],series:[],topics:[],tags:[],banners:[],notices:[],faqs:[],feedback:[]});
 const loading=reactive<Record<string,boolean>>({}),errors=reactive<Record<string,string>>({}),loaded=reactive<Record<string,boolean>>({});
 const modalOpen=ref(false),mode=ref<Mode>('detail'),source=ref<Tab>('articles'),target=ref<Row|null>(null);
@@ -47,14 +51,56 @@ const stateOptions=computed(()=>{
   if(active.value==='feedback')return ['pending','processing','resolved','rejected'].map(value=>({value,label:label(value)}));
   return fields[active.value].find(field=>field.key==='status')?.options||[];
 });
-const filtered=computed(()=>rows[active.value].filter(row=>`${row.name} ${row.id} ${summary(row)}`.toLowerCase().includes(query.value.toLowerCase().trim())&&(
-  status.value==='all'||row.data.status===status.value||status.value==='enabled'&&row.data.enabled===true||status.value==='disabled'&&row.data.enabled===false)));
+const hasFilters = computed(() => !!query.value.trim() || status.value !== 'all' || articleType.value !== 'all');
+const filtered = computed(() => {
+  const keyword = query.value.trim().toLowerCase();
+  return rows[active.value].filter(row => {
+    if (status.value !== 'all' && rowState(row) !== status.value) return false;
+    if (active.value === 'articles' && articleType.value !== 'all' && row.data.type !== articleType.value) return false;
+    return !keyword || `${row.name} ${row.id} ${summary(row)}`.toLowerCase().includes(keyword);
+  });
+});
 const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/20)));
 const visible=computed(()=>filtered.value.slice((page.value-1)*20,page.value*20));
 const snapshot=computed(()=>JSON.stringify({form,content:content.value,selectedWorks:selectedWorks.value}));
 const dirty=computed(()=>mode.value!=='detail'&&snapshot.value!==original.value);
 const modalTitle=computed(()=>needsCheck.value?`核对${sourceTab.value.label}操作结果`:mode.value==='review'?'文章审核':mode.value==='reply'?'回复用户反馈':mode.value==='feedback-status'?'变更反馈状态':`${mode.value==='create'?'新建':mode.value==='edit'?'编辑':mode.value==='delete'?'删除':'查看'}${sourceTab.value.label}`);
-const editorFields=computed<Field[]>(()=>mode.value==='review'?[{key:'action',label:'审核决定',type:'select',options:[{value:'',label:'请选择'},{value:'approve',label:'通过'},{value:'reject',label:'驳回'}]},{key:'note',label:'审核说明',required:true,type:'textarea',max:200}]:mode.value==='reply'?[{key:'reply',label:'本次回复',required:true,type:'textarea',max:2000}]:mode.value==='feedback-status'?[{key:'status',label:'处理状态',type:'select',options:['pending','processing','resolved','rejected'].map(value=>({value,label:label(value)}))}]:fields[source.value]);
+const editorFields = computed<Field[]>(() => {
+  if (mode.value === 'review') return [
+    { key: 'action', label: '审核决定', required: true, type: 'select', options: [{ value: '', label: '请选择' }, { value: 'approve', label: '通过' }, { value: 'reject', label: '驳回' }] },
+    { key: 'note', label: '审核说明', required: true, type: 'textarea', max: 200 },
+  ];
+  if (mode.value === 'reply') return [{ key: 'reply', label: '本次回复', required: true, type: 'textarea', max: 2000 }];
+  if (mode.value === 'feedback-status') return [
+    { key: 'status', label: '处理状态', type: 'select', options: ['pending', 'processing', 'resolved', 'rejected'].map(value => ({ value, label: label(value) })) },
+  ];
+  return fields[source.value];
+});
+const editing = computed(() => mode.value === 'create' || mode.value === 'edit');
+const inputLocked = computed(() => source.value === 'series' ? seriesInputLocked.value : locked.value);
+const editorGroups = computed(() => {
+  const items = editorFields.value;
+  if (!editing.value || !['articles', 'activities'].includes(source.value)) {
+    return [{ key: 'form', title: '', fields: items }];
+  }
+  const article = source.value === 'articles';
+  const settings = article ? ['status', 'scheduledAt'] : ['location', 'startAt', 'endAt', 'capacity', 'status', 'featured'];
+  const extras = article ? ['slug', 'coverUrl', 'seoKeywords', 'tags'] : ['allowSubmissions', 'judgingCriteria'];
+  return [
+    { key: 'main', title: article ? '文章信息' : '活动介绍', fields: items.filter(field => !settings.includes(field.key) && !extras.includes(field.key)) },
+    { key: 'settings', title: article ? '发布设置' : '时间与报名', fields: items.filter(field => settings.includes(field.key)) },
+    { key: 'extras', title: article ? '封面与搜索' : '赛事投稿', fields: items.filter(field => extras.includes(field.key)) },
+  ];
+});
+const modalWidth = computed(() => {
+  if (needsCheck.value || seriesOriginal.value) return '720px';
+  if (mode.value === 'delete' || source.value === 'feedback' && mode.value !== 'detail') return '580px';
+  if (editing.value && editorGroups.value.length > 1) return '1160px';
+  if (source.value === 'articles' || source.value === 'topics') return '980px';
+  return '780px';
+});
+const articlePreview = computed(() => source.value === 'articles' && (mode.value === 'detail' || mode.value === 'review'));
+const previewFailed = ref(false);
 const availableWorks=computed(()=>works.value.filter(row=>`${row.title} ${row.ownerName} ${row.id}`.toLowerCase().includes(workQuery.value.trim().toLowerCase())));
 const inspectionRows=computed(()=>inspected.value.filter(row=>`${row.name} ${row.id}`.toLowerCase().includes(inspectionQuery.value.trim().toLowerCase())));
 const mediaBase=(()=>{const pageURL=window.location?.href||'https://admin.example.invalid/';try{const url=new URL(API_BASE_URL||'/',pageURL);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)return url.href;}catch{}return new URL('/',pageURL).href;})();
@@ -105,7 +151,7 @@ function open(nextMode:Mode,row?:Row){
   invalidateCatalog();editorVersion++;source.value=active.value;mode.value=nextMode;
   target.value=row?{...row,data:JSON.parse(JSON.stringify(row.data))}:null;resetForm(row);
   confirmed.value=false;deleteName.value='';actionError.value='';checked.value=false;inspected.value=[];inspectionQuery.value='';
-  previewVersion.value++;attachmentErrors.value=[];modalOpen.value=true;
+  reloadPreview();attachmentErrors.value=[];modalOpen.value=true;
   if(source.value==='topics'&&['create','edit'].includes(nextMode)){workQuery.value='';tagID.value='';works.value=[];topicTags.value=[];suggestionError.value='';void loadTopicCatalog();}
 }
 function close(){if(busy.value)return;if(seriesAction.needsCheck.value){seriesEditing.value=false;return;}if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
@@ -139,7 +185,9 @@ function prepareBody():Data{
   if(mode.value==='delete')return {};
   const body:Data={};
   for(const field of editorFields.value){
-    const value=String(form[field.key]??'').trim();if(field.required&&!value||field.max&&Array.from(value).length>field.max)throw new Error(`${field.label}为空或超过长度限制。`);
+    const value = String(form[field.key] ?? '').trim();
+    if (field.required && !value) throw new Error(`请${field.type === 'select' ? '选择' : '填写'}${field.label}。`);
+    if (field.max && Array.from(value).length > field.max) throw new Error(`${field.label}最多 ${field.max} 个字符。`);
     if(field.boolean&&!['true','false'].includes(value))throw new Error(`请选择${field.label}。`);
     if(field.type==='select'&&!options(field).some(option=>option.value===value))throw new Error(`请选择有效的${field.label}。`);
     body[field.key]=field.type==='number'?integer(value,0,field.key==='capacity'?1000000:9999):field.type==='datetime-local'?(target.value&&value===localDate(target.value.data[field.key])?target.value.data[field.key]||null:isoDate(value)):field.boolean?value==='true':value;
@@ -247,18 +295,87 @@ async function exportFeedback(kind:'zip'|'csv'){
   catch(failure){if(!disposed)downloadError.value=formatApiError(failure);}finally{downloading.value=false;}
 }
 function summary(row:Row){const value=row.data;return String(value.summary||value.description||value.subtitle||value.body||value.answer||value.content||'');}
+function rowState(row: Row): string {
+  if (row.data.status) return row.data.status;
+  if (typeof row.data.enabled === 'boolean') return row.data.enabled ? 'enabled' : 'disabled';
+  return '';
+}
+function stateLabel(state: string) {
+  if (state === 'enabled') return '启用';
+  if (state === 'disabled') return '停用';
+  return label(state);
+}
+function optionLabel(tab: Tab, key: string, value: string) {
+  return fields[tab].find(field => field.key === key)?.options?.find(option => option.value === value)?.label || value;
+}
+function rowType(row: Row) {
+  const data = row.data;
+  if (data.placement) return optionLabel('banners', 'placement', data.placement);
+  if (active.value === 'notices') return optionLabel('notices', 'level', data.level);
+  return label(data.type || data.category || data.kind || '');
+}
+function clearFilters() {
+  query.value = '';
+  status.value = 'all';
+  articleType.value = 'all';
+  page.value = 1;
+}
+function reloadPreview() {
+  previewFailed.value = false;
+  previewVersion.value++;
+}
+function retryCover(url: string) {
+  coverErrors.value = coverErrors.value.filter(value => value !== url);
+}
 function assetURL(value:unknown){return typeof value==='string'&&safeURL(value,true)?new URL(value,mediaBase).href:'';}
 function cover(row:Row){return assetURL(row.data.coverUrl||row.data.imageUrl);}
 function lastReply(row:Row){return row.data.replies?.at(-1)?.body||row.data.reply||'';}
 function openTagToggle(row:Row){open('edit',row);if(target.value?.id===row.id&&modalOpen.value&&!locked.value)form.enabled=String(!row.data.enabled);}
 function publicArticleURL(slug:string){try{const url=new URL('/blog/'+encodeURIComponent(slug),SITE_BASE_URL);return safeURL(url.href)?url.href:'';}catch{return '';}}
 function retryAttachment(url:string){attachmentErrors.value=attachmentErrors.value.filter(value=>value!==url);attachmentVersion.value++;}
-const detailFields:Record<string,string>={status:'状态',type:'类型',slug:'短链接',summary:'摘要',description:'说明',startAt:'开始时间',endAt:'结束时间',scheduledAt:'计划发布',updatedAt:'更新时间',createdAt:'创建时间',publishedAt:'发布时间',capacity:'名额',signupCount:'占用人数',authorName:'作者',reviewedBy:'审核人',reviewNote:'审核意见',judgingCriteria:'评审规则',allowSubmissions:'开放赛事投稿',enabled:'已启用',featured:'推荐',sort:'排序',link:'跳转路径',level:'级别',placement:'位置',category:'分类',question:'问题',answer:'答案',body:'正文',content:'内容',contact:'联系方式',userName:'提交人',reply:'最近回复',published:'已发布作品',drafts:'草稿作品',seoKeywords:'SEO 关键词',tags:'标签'};
-function detailValue(key:string,value:unknown){return key.endsWith('At')?(typeof value==='string'&&value.startsWith('0001-')?'—':date(value)):typeof value==='boolean'?(value?'是':'否'):Array.isArray(value)?value.join('、'):key==='status'||key==='type'?label(value):String(value??'—');}
-const seoSummary=computed(()=>form.summary||new DOMParser().parseFromString(content.value,'text/html').body.textContent?.trim().slice(0,160)||'尚未填写摘要或正文。');
+const detailFields: Record<string, string> = {
+  status: '状态', type: '类型', authorName: '作者', slug: '短链接', category: '分类', color: '标签颜色', usageCount: '引用作品',
+  subtitle: '副标题', summary: '摘要', description: '说明', level: '级别', kind: '活动类型', location: '活动地点',
+  startAt: '开始时间', endAt: '结束时间', capacity: '名额', signupCount: '占用人数', allowSubmissions: '开放赛事投稿',
+  judgingCriteria: '评审规则', enabled: '已启用', featured: '推荐', sort: '排序', link: '跳转路径', placement: '位置',
+  question: '问题', answer: '答案', body: '正文', content: '内容', contact: '联系方式', userName: '提交人', reply: '最近回复',
+  published: '已发布作品', drafts: '草稿作品', seoKeywords: 'SEO 关键词', tags: '标签', reviewNote: '审核意见', reviewedBy: '审核人',
+  submittedAt: '提交时间', reviewedAt: '审核时间', scheduledAt: '计划发布', publishedAt: '发布时间', createdAt: '创建时间', updatedAt: '更新时间',
+};
+const details = computed(() => {
+  const data = target.value?.data;
+  if (!data) return [];
+  return Object.keys(detailFields).filter(key => key in data && !(source.value === 'articles' && key === 'content'));
+});
+function detailValue(key: string, value: unknown) {
+  if (key.endsWith('At')) return typeof value === 'string' && value.startsWith('0001-') ? '—' : date(value);
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (Array.isArray(value)) return value.join('、') || '—';
+  if (key === 'capacity' && value === 0) return '不限';
+  if (key === 'status' || key === 'type') return label(value);
+  return optionLabel(source.value, key, String(value ?? '')) || '—';
+}
+function plainExcerpt(html: string) {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const node of doc.body.querySelectorAll('script, style, template')) node.remove();
+  return doc.body.textContent?.trim().slice(0, 160) || '';
+}
+const seoSummary = computed(() => form.summary?.trim() || plainExcerpt(content.value) || '尚未填写摘要或正文。');
+const excerpts = computed(() => visible.value.map(row => {
+  if (active.value === 'articles' && !row.data.summary) return plainExcerpt(row.data.content || '');
+  return summary(row).slice(0, 120);
+}));
 function beforeUnload(event:BeforeUnloadEvent){if(busy.value||needsCheck.value||seriesAction.blocked.value||modalOpen.value&&dirty.value){event.preventDefault();event.returnValue='';}}
-watch(active,()=>{query.value='';status.value='all';page.value=1;downloadError.value='';void load();});
-watch([query,status],()=>page.value=1);watch(snapshot,()=>confirmed.value=false,{flush:'sync'});
+watch(active, () => {
+  clearFilters();
+  message.value = '';
+  downloadError.value = '';
+  void load();
+});
+watch([query, status, articleType], () => page.value = 1);
+watch(actionError, value => { if (value) errorNotice.value?.focus(); }, { flush: 'post' });
+watch(snapshot,()=>confirmed.value=false,{flush:'sync'});
 watch(tagID,()=>{suggestionVersion++;suggesting.value=false;suggestionError.value='';},{flush:'sync'});
 watch(modalOpen,open=>{if(!open){editorVersion++;invalidateCatalog();}});
 watch(()=>availableTabs.value.map(tab=>tab.key).join(','),()=>{
@@ -274,117 +391,421 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
 <template>
   <div class="cms-console">
     <header class="admin-page-head">
-      <div><p class="admin-eyebrow">CONTENT OPERATIONS</p><h2>内容运营</h2><p>管理文章、活动、专题和运营内容，查看用户反馈。</p></div>
-      <div class="admin-head-actions">
-        <button class="admin-secondary" :disabled="loading[active]||locked||!availableTabs.length" @click="load()">刷新当前分区</button>
-        <button v-if="currentTab.create&&session.can(currentTab.write)&&canRead(active)" class="admin-primary" :disabled="locked||rosterOpen" @click="open('create')">新建{{ currentTab.label }}</button>
+      <h2>内容运营</h2>
+      <div v-if="availableTabs.length" class="admin-head-actions">
+        <button class="admin-secondary" :disabled="loading[active] || locked" @click="load()">
+          <AdminIcon name="refresh" :size="17" />刷新当前分区
+        </button>
+        <button
+          v-if="currentTab.create && session.can(currentTab.write) && canRead(active)"
+          class="admin-primary" :disabled="locked || rosterOpen" @click="open('create')"
+        >
+          <AdminIcon name="plus" :size="17" />新建{{ currentTab.label }}
+        </button>
       </div>
     </header>
-    <nav class="cms-tabs" aria-label="CMS 分区"><button v-for="tab in availableTabs" :key="tab.key" :aria-pressed="active===tab.key" :disabled="locked||modalOpen||rosterOpen" @click="active=tab.key">{{ tab.label }}</button></nav>
-    <p v-if="!availableTabs.length" class="console-empty">当前账号没有内容分区的读取权限。</p>
-    <template v-else>
-      <form class="console-filters" @submit.prevent>
-        <label>搜索当前内容<input v-model="query" type="search" placeholder="标题、正文摘要或 ID" :disabled="busy" /></label>
-        <label v-if="stateOptions.length">内容状态<select v-model="status" :disabled="busy"><option value="all">全部</option><option v-for="option in stateOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-        <span>{{ filtered.length }} 条结果，每页 20 条</span>
-      </form>
-      <div v-if="active==='feedback'" class="cms-downloads">
-        <button v-if="session.can('cms.write')" class="admin-secondary" :disabled="downloading||locked" @click="exportFeedback('zip')">下载当前状态反馈归档</button>
-        <button v-if="session.can('data.export')" class="admin-secondary" :disabled="downloading||locked" @click="exportFeedback('csv')">导出全部反馈 CSV</button>
-        <span class="cms-secondary-text">ZIP 按状态归档；CSV 导出全部反馈，均不应用当前搜索词。</span>
-      </div>
-      <div v-if="errors[active]" class="console-error" role="alert">{{ errors[active] }}<button :disabled="locked" @click="load()">重新读取内容</button></div>
-      <div v-if="downloadError" class="console-error" role="alert">{{ downloadError }}<button :disabled="downloading||locked" @click="exportFeedback(downloadKind)">重试下载</button></div>
-      <div v-if="message" class="console-message" role="status">{{ message }}</div>
-      <div v-if="needsCheck" class="console-error" role="alert">有内容操作结果待核对。<button @click="modalOpen=true">查询操作结果</button></div>
-      <p class="cms-table-hint">列表可左右滚动查看摘要和操作，点击内容名称可查看详情。</p>
-      <section class="admin-panel">
-        <p v-if="loading[active]&&!loaded[active]" class="console-empty" role="status">读取内容…</p>
-        <div v-else-if="visible.length" class="console-table-wrap" tabindex="0" role="region" aria-label="CMS 内容列表">
-          <table class="admin-table cms-table"><thead><tr><th>内容</th><th>状态 / 类型</th><th>摘要 / 说明</th><th>操作</th></tr></thead><tbody>
-            <tr v-for="row in visible" :key="row.id">
-              <td><div class="cms-row-title"><img v-if="cover(row)&&!coverErrors.includes(cover(row))" v-media-src="cover(row)" :alt="`${row.name}封面`" loading="lazy" @error="coverErrors.push(cover(row))" /><div><strong><button class="cms-title-button" :disabled="locked||rosterOpen" @click="open('detail',row)">{{ row.name }}</button></strong><code>{{ row.id }}</code><small>{{ date(row.data.updatedAt||row.data.createdAt) }}</small><small v-if="coverErrors.includes(cover(row))">封面读取失败<button class="admin-text-btn" @click="coverErrors=coverErrors.filter(url=>url!==cover(row))">重试封面</button></small></div></div></td>
-              <td>{{ row.data.status?label(row.data.status):row.data.enabled===undefined?'—':row.data.enabled?'启用':'停用' }}<small>{{ label(row.data.type||row.data.category||row.data.placement||'') }}</small><small v-if="active==='activities'">{{ row.data.signupCount }} / {{ row.data.capacity||'不限' }} 人</small><small v-if="active==='series'">{{ row.data.published }} 已发布 / {{ row.data.drafts }} 草稿</small><small v-if="active==='topics'">{{ (row.data.workIds||[]).length }} 个作品</small><small v-if="active==='tags'">引用 {{ row.data.usageCount??0 }} 个作品</small><small v-if="row.data.featured">推荐展示</small><small v-if="row.data.sort!==undefined">排序 {{ row.data.sort }}</small></td>
-              <td>{{ summary(row).slice(0,120) }}</td>
-              <td><div class="cms-actions">
-                <button class="admin-text-btn" :disabled="locked||rosterOpen" @click="open('detail',row)">查看详情</button>
-                <button v-if="active!=='feedback'&&session.can(currentTab.write)" class="admin-text-btn" :disabled="locked||rosterOpen" @click="open('edit',row)">编辑内容</button>
-                <button v-if="active==='articles'&&row.data.status==='review'&&session.can('cms.review')" class="admin-text-btn" :disabled="locked" @click="open('review',row)">审核文章</button>
-                <button v-if="currentTab.remove&&session.can(currentTab.write)" class="admin-text-btn danger" :disabled="locked" @click="open('delete',row)">删除</button>
-                <button v-if="active==='tags'&&session.can('cms.write')" class="admin-text-btn" :disabled="locked" @click="openTagToggle(row)">{{ row.data.enabled?'停用':'启用' }}</button>
-                <template v-if="active==='activities'"><button class="admin-text-btn" :disabled="locked||modalOpen" @click="openRoster(row,'signups')">报名名单</button><button v-if="session.can('activities.read')" class="admin-text-btn" :disabled="locked||modalOpen" @click="openRoster(row,'submissions')">赛事评审</button></template>
-                <template v-if="active==='feedback'&&session.can('cms.write')"><button class="admin-text-btn" :disabled="locked" @click="open('reply',row)">回复</button><button class="admin-text-btn" :disabled="locked" @click="open('feedback-status',row)">变更状态</button></template>
-              </div></td>
-            </tr>
-          </tbody></table>
-        </div>
-        <p v-else-if="!errors[active]" class="console-empty">当前条件下没有内容。</p>
-      </section>
-      <nav v-if="pages>1" class="console-pagination"><button class="admin-secondary" :disabled="page<=1||busy" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button class="admin-secondary" :disabled="page>=pages||busy" @click="page++">下一页</button></nav>
-    </template>
 
-    <AdminModal :open="modalOpen&&(!seriesAction.needsCheck.value||seriesEditing||needsCheck)" :title="seriesEditing?'重新填写原系列资料':modalTitle" width="1000px" :busy="busy" @close="close">
-      <div class="cms-detail">
-        <h3 v-if="target">{{ target.name }}</h3><p v-if="pending?.recordId" class="cms-secondary-text">记录 ID：{{ pending.recordId }}</p>
-        <div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div>
-        <div v-if="seriesEditing" class="cms-note" role="status"><p>请填写上次修改的系列资料，再主动重试原操作。仍使用原操作标识和原版本；输入不同可能提示冲突。</p><button class="admin-secondary" :disabled="busy" @click="inspectSeries">查询原内容操作</button><button class="admin-secondary" :disabled="busy" @click="seriesEditing=false">返回操作核对</button><button v-if="seriesAction.canAbandon.value" class="admin-secondary" :disabled="busy" @click="abandonSeries">放弃本地恢复</button></div>
-        <template v-if="needsCheck">
-          <p v-if="!pending?.recordId" class="cms-note">本次创建未确认新记录 ID。请读取当前分区，对照内容、时间和审计核对；刷新后只恢复查询，不保存草稿。</p>
-          <button class="admin-secondary" :disabled="checking" @click="inspect">读取服务器最新内容</button>
-          <label v-if="checked&&!pending?.recordId" class="admin-field"><span>搜索核对结果</span><input v-model="inspectionQuery" type="search" /></label>
-          <p v-if="checked">{{ inspectionRows.length }} 条匹配记录，最多展示前 20 条。</p>
-          <article v-for="row in inspectionRows.slice(0,20)" :key="row.id" class="cms-history"><strong>{{ row.name }} · {{ row.id }}</strong><p>{{ label(row.data.status) }} · {{ date(row.data.updatedAt) }}</p><p>{{ row.data.reviewNote||lastReply(row)||row.data.summary }}</p></article>
-          <p v-if="checked&&!inspectionRows.length">本次未查到匹配内容，请核对审计后再决定后续操作。</p>
-          <button class="admin-primary" :disabled="!checked||checking" @click="accept">已核对，关闭本次操作</button>
-          <button v-if="source==='series'&&checked&&seriesCurrent" class="admin-secondary" :disabled="busy" @click="continueSeriesDraft">保留本页资料继续编辑</button>
-        </template>
-        <template v-else-if="seriesOriginal"><p class="cms-note" role="status">原系列操作已确认，提交时间 {{ date(seriesOriginal.updatedAt) }}。本页输入仍然保留；继续修改需要核对当前版本并明确提交。</p><dl v-if="seriesOriginal.series" class="cms-dl"><dt>原系列标题</dt><dd>{{ seriesOriginal.series.title }}</dd><dt>原说明</dt><dd>{{ seriesOriginal.series.description||'无说明' }}</dd><dt>原状态</dt><dd>{{ label(seriesOriginal.series.status) }}</dd></dl><p v-if="seriesCurrent">服务器当前：{{ seriesCurrent.name }} · {{ date(seriesCurrent.data.updatedAt) }}</p></template>
-        <template v-else-if="mode==='detail'&&target">
-          <dl class="cms-dl"><template v-for="(value,key) in target.data" :key="key"><template v-if="detailFields[key]&&!(source==='articles'&&key==='content')"><dt>{{ detailFields[key] }}</dt><dd>{{ detailValue(key,value) }}</dd></template></template></dl>
-          <img v-if="cover(target)&&!coverErrors.includes(cover(target))" class="cms-cover-preview" v-media-src="cover(target)" :alt="`${target.name}封面`" @error="coverErrors.push(cover(target))" />
-          <template v-if="source==='articles'"><button class="admin-secondary" @click="previewVersion++">重新载入文章预览</button><iframe :key="previewVersion" v-media-srcdoc="previewHTML(content,mediaBase)" sandbox="" title="文章详情预览" class="cms-preview-frame" /></template>
-          <a v-if="source==='articles'&&target.data.status==='published'&&publicArticleURL(target.data.slug)" :href="publicArticleURL(target.data.slug)" target="_blank" rel="noopener">查看公开文章</a>
-          <div v-if="source==='feedback'" class="cms-detail">
-            <div class="cms-attachments"><figure v-for="attachment in feedbackAttachments" :key="attachment.index">
-              <template v-if="attachment.url"><a v-media-href="attachment.url" target="_blank" rel="noopener"><img v-if="!attachmentErrors.includes(attachment.url)" :key="attachmentVersion" v-media-src="attachment.url" alt="用户反馈附件" @error="attachmentErrors.push(attachment.url)" /></a><p v-if="attachmentErrors.includes(attachment.url)">附件读取失败。<button @click="retryAttachment(attachment.url)">重试附件</button></p></template><p v-else>附件地址无效。</p>
-            </figure></div>
-            <h4>回复历史</h4><article v-for="(reply,index) in target.data.replies||[]" :key="index" class="cms-history"><p>{{ reply.actorName }} · {{ date(reply.createdAt) }}</p><p>{{ reply.body }}</p></article><p v-if="!(target.data.replies||[]).length">暂无回复历史。</p>
+    <div v-if="needsCheck" class="console-error" role="alert">
+      有内容操作结果待核对。<button @click="modalOpen = true">查询操作结果</button>
+    </div>
+    <div v-if="message" class="console-message" role="status">{{ message }}</div>
+    <p v-if="!availableTabs.length" class="admin-panel console-empty">当前账号没有内容分区的读取权限。</p>
+    <section v-else class="admin-panel cms-catalog" :aria-label="currentTab.label">
+      <nav class="cms-tabs" aria-label="CMS 分区">
+        <button
+          v-for="tab in availableTabs" :key="tab.key" :aria-pressed="active === tab.key"
+          :disabled="locked || modalOpen || rosterOpen" @click="active = tab.key"
+        >{{ tab.label }}</button>
+      </nav>
+      <form class="console-filters cms-filters" role="search" aria-label="筛选当前内容" @submit.prevent>
+        <label class="cms-query">
+          搜索当前内容
+          <AdminIcon name="search" :size="17" />
+          <input v-model="query" type="search" placeholder="标题、正文摘要或 ID" :disabled="busy" />
+        </label>
+        <label v-if="active === 'articles'">
+          内容类型
+          <select v-model="articleType" aria-label="筛选内容类型" :disabled="busy">
+            <option value="all">全部类型</option>
+            <option v-for="option in articleTypes" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+        <label v-if="stateOptions.length">
+          内容状态
+          <select v-model="status" :disabled="busy">
+            <option value="all">全部</option>
+            <option v-for="option in stateOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+        </label>
+        <button type="button" class="admin-text-btn" :disabled="!hasFilters || busy" @click="clearFilters">清空筛选</button>
+        <span role="status">
+          <template v-if="loading[active]">{{ loaded[active] ? '正在刷新…' : '正在读取…' }}</template>
+          <template v-else-if="loaded[active]">{{ filtered.length }} 条结果，每页 20 条</template>
+        </span>
+      </form>
+      <div v-if="active === 'feedback' && (session.can('cms.write') || session.can('data.export'))" class="cms-downloads">
+        <button v-if="session.can('cms.write')" class="admin-secondary small" :disabled="downloading || locked" @click="exportFeedback('zip')">
+          <AdminIcon name="download" :size="16" />{{ downloading && downloadKind === 'zip' ? '归档中…' : '下载当前状态反馈归档' }}
+        </button>
+        <button v-if="session.can('data.export')" class="admin-secondary small" :disabled="downloading || locked" @click="exportFeedback('csv')">
+          <AdminIcon name="download" :size="16" />{{ downloading && downloadKind === 'csv' ? '导出中…' : '导出全部反馈 CSV' }}
+        </button>
+        <span class="cms-secondary-text">ZIP 按状态归档，CSV 包含全部反馈。搜索词仅影响列表。</span>
+      </div>
+      <div v-if="downloadError && active === 'feedback'" class="console-error" role="alert">
+        {{ downloadError }}<button :disabled="downloading || locked" @click="exportFeedback(downloadKind)">重试下载</button>
+      </div>
+      <div v-if="errors[active]" class="console-error" role="alert">
+        <span>{{ errors[active] }}{{ loaded[active] ? ' 列表显示上次读取的内容。' : '' }}</span>
+        <button :disabled="locked" @click="load()">重新读取内容</button>
+      </div>
+      <p v-if="loading[active] && !loaded[active]" class="console-loading" role="status">读取内容…</p>
+      <div v-else-if="visible.length" class="console-table-wrap cms-list" tabindex="0" role="region" aria-label="CMS 内容列表" :aria-busy="loading[active]">
+        <table class="admin-table cms-table">
+          <thead>
+            <tr>
+              <th scope="col">内容</th>
+              <th scope="col">状态 / 类型</th>
+              <th scope="col">{{ active === 'tags' ? '标签颜色' : '摘要 / 说明' }}</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, index) in visible" :key="row.id">
+              <td>
+                <div class="cms-row-title">
+                  <img
+                    v-if="cover(row) && !coverErrors.includes(cover(row))" v-media-src="cover(row)"
+                    :alt="`${row.name}封面`" loading="lazy" @error="coverErrors.push(cover(row))"
+                  />
+                  <div>
+                    <button class="cms-title-button" :disabled="locked || rosterOpen" @click="open('detail', row)">{{ row.name }}</button>
+                    <code>{{ row.id }}</code>
+                    <small v-if="row.data.updatedAt || row.data.createdAt">{{ date(row.data.updatedAt || row.data.createdAt) }}</small>
+                    <small v-if="coverErrors.includes(cover(row))">
+                      封面读取失败 <button class="admin-text-btn" @click="retryCover(cover(row))">重试封面</button>
+                    </small>
+                  </div>
+                </div>
+              </td>
+              <td class="cms-state-cell">
+                <span v-if="rowState(row)" class="admin-status cms-status" :data-state="rowState(row)">{{ stateLabel(rowState(row)) }}</span>
+                <small v-if="rowType(row)">{{ rowType(row) }}</small>
+                <small v-if="active === 'activities'">{{ row.data.signupCount ?? '—' }} / {{ row.data.capacity === 0 ? '不限' : row.data.capacity ?? '—' }} 人</small>
+                <small v-if="active === 'series'">{{ row.data.published ?? '—' }} 已发布 / {{ row.data.drafts ?? '—' }} 草稿</small>
+                <small v-if="active === 'topics'">{{ (row.data.workIds || []).length }} 个作品</small>
+                <small v-if="active === 'tags' && row.data.usageCount != null">引用 {{ row.data.usageCount }} 个作品</small>
+                <small v-if="row.data.featured">推荐展示</small>
+                <small v-if="row.data.sort !== undefined">排序 {{ row.data.sort }}</small>
+              </td>
+              <td class="cms-summary-cell">
+                <div v-if="active === 'tags'" class="cms-color">
+                  <i v-if="/^#[0-9a-f]{6}$/i.test(row.data.color)" :style="{ backgroundColor: row.data.color }" aria-hidden="true" />
+                  {{ row.data.color || '—' }}
+                </div>
+                <div v-else class="cms-excerpt">{{ excerpts[index] || '—' }}</div>
+                <small v-if="active === 'articles' && row.data.scheduledAt">计划发布 {{ date(row.data.scheduledAt) }}</small>
+                <small v-if="active === 'activities' && row.data.startAt">开始时间 {{ date(row.data.startAt) }}</small>
+                <small v-if="active === 'feedback' && row.data.replies?.length">{{ row.data.replies.length }} 条回复</small>
+              </td>
+              <td>
+                <div class="cms-actions">
+                  <button class="admin-text-btn" :disabled="locked || rosterOpen" @click="open('detail', row)">查看详情</button>
+                  <button v-if="active !== 'feedback' && session.can(currentTab.write)" class="admin-text-btn" :disabled="locked || rosterOpen" @click="open('edit', row)">编辑内容</button>
+                  <button v-if="active === 'articles' && row.data.status === 'review' && session.can('cms.review')" class="admin-text-btn" :disabled="locked" @click="open('review', row)">审核文章</button>
+                  <button v-if="active === 'tags' && session.can('cms.write')" class="admin-text-btn" :disabled="locked" @click="openTagToggle(row)">{{ row.data.enabled ? '停用' : '启用' }}</button>
+                  <button v-if="currentTab.remove && session.can(currentTab.write)" class="admin-text-btn danger" :disabled="locked" @click="open('delete', row)">删除</button>
+                  <template v-if="active === 'activities'">
+                    <button class="admin-text-btn" :disabled="locked || modalOpen" @click="openRoster(row, 'signups')">报名名单</button>
+                    <button v-if="session.can('activities.read')" class="admin-text-btn" :disabled="locked || modalOpen" @click="openRoster(row, 'submissions')">赛事评审</button>
+                  </template>
+                  <template v-if="active === 'feedback' && session.can('cms.write')">
+                    <button class="admin-text-btn" :disabled="locked" @click="open('reply', row)">回复</button>
+                    <button class="admin-text-btn" :disabled="locked" @click="open('feedback-status', row)">变更状态</button>
+                  </template>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else-if="!errors[active]" class="console-empty cms-empty" role="status">
+        <AdminIcon :name="hasFilters ? 'search' : 'file'" :size="26" />
+        <p>{{ hasFilters ? '当前条件下没有内容。' : `“${currentTab.label}”分区暂无内容。` }}</p>
+        <button v-if="hasFilters" class="admin-secondary small" :disabled="busy" @click="clearFilters">查看全部内容</button>
+      </div>
+      <nav v-if="pages > 1" class="console-pagination" aria-label="内容分页">
+        <button class="admin-secondary small" :disabled="page <= 1 || busy" @click="page--"><AdminIcon name="chevron-left" :size="15" />上一页</button>
+        <span>{{ page }} / {{ pages }}</span>
+        <button class="admin-secondary small" :disabled="page >= pages || busy" @click="page++">下一页<AdminIcon name="chevron-right" :size="15" /></button>
+      </nav>
+    </section>
+
+    <AdminModal
+      :open="modalOpen && (!seriesAction.needsCheck.value || seriesEditing || needsCheck)"
+      :title="seriesEditing ? '重新填写原系列资料' : modalTitle" :width="modalWidth" :busy="busy" @close="close"
+    >
+      <div v-if="modalOpen" class="cms-detail">
+        <header v-if="target || pending?.recordId" class="cms-record">
+          <h3 v-if="target">{{ target.name }}</h3>
+          <p class="cms-secondary-text">记录 ID：{{ pending?.recordId || target?.id }}</p>
+        </header>
+        <div v-if="actionError" ref="errorNotice" class="console-error" role="alert" tabindex="-1">{{ actionError }}</div>
+        <div v-if="seriesEditing" class="console-reconcile" role="status">
+          <p>请填写上次修改的系列资料，再主动重试原操作。仍使用原操作标识和原版本，输入不同可能提示冲突。</p>
+          <div class="cms-actions">
+            <button class="admin-secondary small" :disabled="busy" @click="inspectSeries">查询原内容操作</button>
+            <button class="admin-secondary small" :disabled="busy" @click="seriesEditing = false">返回操作核对</button>
+            <button v-if="seriesAction.canAbandon.value" class="admin-secondary small danger" :disabled="busy" @click="abandonSeries">放弃本地恢复</button>
           </div>
-          <ol v-if="source==='topics'"><li v-for="id in target.data.workIds" :key="id">{{ id }}</li></ol>
+        </div>
+        <template v-if="needsCheck">
+          <p v-if="!pending?.recordId" class="cms-note">本次创建未确认新记录 ID。请读取当前分区，对照内容、时间和审计核对。刷新后只恢复查询，不保存草稿。</p>
+          <button class="admin-secondary" :disabled="checking" @click="inspect">
+            <AdminIcon name="refresh" :size="16" />{{ checking ? '查询中…' : '读取服务器最新内容' }}
+          </button>
+          <label v-if="checked && !pending?.recordId" class="admin-field">
+            <span>搜索核对结果</span><input v-model="inspectionQuery" type="search" />
+          </label>
+          <p v-if="checked" class="cms-secondary-text" role="status">{{ inspectionRows.length }} 条匹配记录，最多展示前 20 条。</p>
+          <div v-if="inspectionRows.length" class="cms-history">
+            <article v-for="row in inspectionRows.slice(0, 20)" :key="row.id">
+              <strong>{{ row.name }} · {{ row.id }}</strong>
+              <p class="cms-secondary-text">{{ stateLabel(rowState(row)) || '—' }} · {{ date(row.data.updatedAt) }}</p>
+              <p>{{ row.data.reviewNote || lastReply(row) || row.data.summary }}</p>
+            </article>
+          </div>
+          <p v-if="checked && !inspectionRows.length">本次未查到匹配内容，请核对审计后再决定后续操作。</p>
+          <button class="admin-primary" :disabled="!checked || checking" @click="accept">已核对，关闭本次操作</button>
+          <button v-if="source === 'series' && checked && seriesCurrent" class="admin-secondary" :disabled="busy" @click="continueSeriesDraft">保留本页资料继续编辑</button>
+        </template>
+        <template v-else-if="seriesOriginal">
+          <p class="cms-note" role="status">原系列操作已确认，提交时间 {{ date(seriesOriginal.updatedAt) }}。本页输入仍然保留，继续修改需要核对当前版本并明确提交。</p>
+          <dl v-if="seriesOriginal.series" class="cms-dl">
+            <div><dt>原系列标题</dt><dd>{{ seriesOriginal.series.title }}</dd></div>
+            <div><dt>原状态</dt><dd>{{ label(seriesOriginal.series.status) }}</dd></div>
+            <div class="wide"><dt>原说明</dt><dd>{{ seriesOriginal.series.description || '无说明' }}</dd></div>
+          </dl>
+          <p v-if="seriesCurrent">服务器当前：{{ seriesCurrent.name }} · {{ date(seriesCurrent.data.updatedAt) }}</p>
         </template>
         <template v-else>
-          <template v-if="mode==='delete'"><p class="cms-note">确认删除此{{ sourceTab.label }}；作品本身不会被删除，有引用限制时服务端会拒绝。</p><label class="admin-field"><span>输入完整内容名称确认删除</span><input v-model="deleteName" :disabled="busy" /></label></template>
-          <template v-else>
-            <template v-if="mode==='review'"><button class="admin-secondary" :disabled="busy" @click="previewVersion++">重新载入审核预览</button><iframe :key="previewVersion" v-media-srcdoc="previewHTML(content,mediaBase)" sandbox="" title="审核文章预览" class="cms-preview-frame" /></template>
-            <fieldset class="cms-fields" :disabled="source==='series'?seriesInputLocked:locked"><div class="cms-editor-grid">
-              <label v-for="field in editorFields" :key="field.key" class="admin-field" :class="{wide:field.type==='textarea'}"><span>{{ field.label }}</span>
-                <select v-if="field.type==='select'" v-model="form[field.key]" :aria-label="field.label"><option v-for="option in options(field)" :key="option.value" :value="option.value">{{ option.label }}</option></select>
-                <textarea v-else-if="field.type==='textarea'" v-model="form[field.key]" :maxlength="field.max" rows="4" />
-                <input v-else v-model="form[field.key]" :type="field.type==='datetime-local'?'datetime-local':field.type==='number'?'number':'text'" :maxlength="field.max" :min="field.type==='number'?0:undefined" :max="source==='series'&&field.key==='sort'?9999:undefined" :disabled="source==='articles'&&field.key==='scheduledAt'&&!['review','scheduled'].includes(form.status)" /><small v-if="source==='series'&&field.key==='sort'" class="cms-secondary-text">0–9999，数值越小越靠前。</small>
-              </label>
-            </div></fieldset>
-            <CmsRichEditor v-if="source==='articles'&&['create','edit'].includes(mode)" :key="target?.id||'new'" v-model="content" :disabled="locked" />
-            <template v-if="source==='articles'">
-              <p class="cms-note">{{ form.status==='review'?'审核通过前仅后台可见；可设置未来发布时间，审核通过后按排期发布。正文修改后需重新核对版本。':'定时发布按浏览器本地时区填写；改回草稿或驳回状态会取消排期。' }}</p>
-              <section v-if="['create','edit'].includes(mode)" class="cms-search-preview" aria-label="搜索结果摘要预览"><h4>搜索结果摘要预览</h4><p class="cms-secondary-text">{{ form.slug?publicArticleURL(form.slug):'保存后生成文章短链接' }}</p><strong>{{ form.title||'尚未填写文章标题' }}</strong><p>{{ seoSummary }}</p></section>
+          <template v-if="mode === 'detail' && target">
+            <dl class="cms-dl">
+              <div v-for="key in details" :key="key" :class="{ wide: ['summary', 'description', 'body', 'content', 'answer', 'reply', 'reviewNote', 'judgingCriteria'].includes(key) }">
+                <dt>{{ detailFields[key] }}</dt>
+                <dd>{{ detailValue(key, target.data[key]) }}</dd>
+              </div>
+            </dl>
+            <template v-if="source === 'feedback'">
+              <div v-if="feedbackAttachments.length" class="cms-attachments">
+                <figure v-for="attachment in feedbackAttachments" :key="attachment.index">
+                  <template v-if="attachment.url">
+                    <p v-if="attachmentErrors.includes(attachment.url)" class="console-error" role="alert">
+                      附件读取失败。<button @click="retryAttachment(attachment.url)">重试附件</button>
+                    </p>
+                    <a v-else v-media-href="attachment.url" target="_blank" rel="noopener">
+                      <img :key="attachmentVersion" v-media-src="attachment.url" alt="用户反馈附件" @error="attachmentErrors.push(attachment.url)" />
+                    </a>
+                  </template>
+                  <p v-else class="console-error">附件地址无效。</p>
+                </figure>
+              </div>
+              <section class="cms-history">
+                <h4>回复历史</h4>
+                <article v-for="(reply, index) in target.data.replies || []" :key="index">
+                  <p class="cms-secondary-text">{{ reply.actorName }} · {{ date(reply.createdAt) }}</p>
+                  <p>{{ reply.body }}</p>
+                </article>
+                <p v-if="!target.data.replies?.length" class="cms-secondary-text">暂无回复历史。</p>
+              </section>
             </template>
-            <div v-if="source==='topics'&&['create','edit'].includes(mode)" class="cms-detail">
-              <p class="cms-note">选中作品按下方顺序显示；公开专题只展示可读的发布快照。标签推荐追加到当前选择，不清空已有编排。</p>
-              <div v-if="catalogError" class="console-error" role="alert">{{ catalogError }}<button :disabled="locked" @click="loadTopicCatalog">重试作品目录</button></div><p v-if="catalogLoading" role="status">读取专题作品与标签…</p>
-              <div v-if="suggestionError" class="console-error" role="alert">{{ suggestionError }}<button :disabled="suggesting||locked" @click="suggest">重试标签推荐</button></div>
-              <label class="admin-field"><span>搜索专题作品</span><input v-model="workQuery" type="search" :disabled="locked" /></label>
-              <div class="cms-actions"><select v-model="tagID" aria-label="推荐标签" :disabled="locked||catalogLoading||!!catalogError"><option value="">选择标签</option><option v-for="tag in topicTags" :key="tag.id" :value="tag.id">{{ tag.name }}</option></select><button class="admin-secondary" :disabled="suggesting||!tagID||locked||catalogLoading||!!catalogError" @click="suggest">{{ suggesting?'读取推荐…':'追加标签推荐' }}</button></div>
-              <ol class="cms-work-order"><li v-for="(id,index) in selectedWorks" :key="id"><div><span>{{ works.find(work=>work.id===id)?.title||id }}</span><span><button :disabled="index===0||locked" @click="moveWork(index,-1)">上移</button><button :disabled="index===selectedWorks.length-1||locked" @click="moveWork(index,1)">下移</button><button :disabled="locked" @click="toggleWork(id)">移除</button></span></div></li></ol>
-              <div class="cms-work-list"><label v-for="work in availableWorks" :key="work.id"><input type="checkbox" :disabled="locked" :checked="selectedWorks.includes(work.id)" @change="toggleWork(work.id)" /><span>{{ work.title }} · {{ work.ownerName }} · {{ label(work.status) }}</span></label></div>
-            </div>
+            <section v-if="source === 'topics'">
+              <h4>作品顺序</h4>
+              <ol class="cms-work-order"><li v-for="id in target.data.workIds" :key="id">{{ id }}</li></ol>
+            </section>
           </template>
-          <label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="source==='series'?seriesInputLocked:locked" /><span>已核对内容、状态及操作影响，确认提交。</span></label>
+          <div v-else-if="mode === 'review' && target" class="cms-note">
+            <p>{{ label(target.data.type) }} · {{ target.data.authorName || '未标注作者' }} · 更新于 {{ date(target.data.updatedAt) }}</p>
+            <p v-if="target.data.summary">{{ target.data.summary }}</p>
+            <p>{{ target.data.scheduledAt ? '计划发布 ' + date(target.data.scheduledAt) + '，审核时已过排期则立即发布。' : '审核通过后立即发布。' }}驳回将取消排期。</p>
+          </div>
+          <template v-if="(mode === 'detail' || mode === 'review') && target && cover(target)">
+            <div v-if="coverErrors.includes(cover(target))" class="console-error" role="alert">
+              封面读取失败<button @click="retryCover(cover(target))">重试封面</button>
+            </div>
+            <img v-else v-media-src="cover(target)" class="cms-cover-preview" :alt="`${target.name}封面`" @error="coverErrors.push(cover(target))" />
+          </template>
+          <section v-if="articlePreview && target" class="cms-preview">
+            <div class="cms-section-head">
+              <h4>文章正文</h4>
+              <div class="cms-actions">
+                <a
+                  v-if="target.data.status === 'published' && publicArticleURL(target.data.slug)"
+                  class="admin-text-btn" :href="publicArticleURL(target.data.slug)" target="_blank" rel="noopener"
+                >查看公开文章<AdminIcon name="external" :size="15" /></a>
+                <button class="admin-secondary small" :disabled="busy" @click="reloadPreview">
+                  <AdminIcon name="refresh" :size="15" />{{ mode === 'review' ? '重新载入审核预览' : '重新载入文章预览' }}
+                </button>
+              </div>
+            </div>
+            <p v-if="previewFailed" class="console-error" role="alert">部分正文媒体读取失败，请核对资源权限后重新载入预览。</p>
+            <iframe
+              :key="previewVersion" v-media-srcdoc="previewHTML(content, mediaBase)" sandbox="" referrerpolicy="no-referrer"
+              :title="mode === 'review' ? '审核文章预览' : '文章详情预览'" class="cms-preview-frame" @error="previewFailed = true"
+            />
+          </section>
+
+          <template v-if="mode === 'delete'">
+            <p class="console-reconcile">确认删除此{{ sourceTab.label }}。作品本身不会被删除，有引用限制时服务端会拒绝。</p>
+            <label class="admin-field"><span>输入完整内容名称确认删除</span><input v-model="deleteName" :disabled="busy" /></label>
+          </template>
+          <template v-else-if="mode !== 'detail'">
+            <div v-if="source === 'feedback' && target" class="cms-history">
+              <div class="cms-section-head">
+                <h4>用户反馈</h4>
+                <span class="admin-status cms-status" :data-state="target.data.status">{{ label(target.data.status) }}</span>
+              </div>
+              <p>{{ target.data.content }}</p>
+              <p v-if="lastReply(target)" class="cms-secondary-text">最近回复：{{ lastReply(target) }}</p>
+              <p class="cms-note">{{ mode === 'reply' ? '回复将通知提交人，并将反馈标记为已解决。' : '变更状态后将通知提交人。' }}</p>
+            </div>
+            <div class="cms-form-layout" :class="{ 'cms-split': editorGroups.length > 1 }" :data-source="source">
+              <section v-for="group in editorGroups" :key="group.key" class="cms-form-section" :data-group="group.key">
+                <h4 v-if="group.title">{{ group.title }}</h4>
+                <fieldset class="cms-fields cms-editor-grid" :aria-label="group.title || modalTitle" :disabled="inputLocked">
+                  <label
+                    v-for="field in group.fields" :key="field.key" class="admin-field"
+                    :class="{ wide: field.type === 'textarea' || ['coverUrl', 'imageUrl', 'link', 'location', 'question'].includes(field.key) || group.fields.length === 1 }"
+                  >
+                    <span>
+                      <b>{{ field.label }}<i v-if="field.required || field.key === 'scheduledAt' && form.status === 'scheduled'" aria-hidden="true"> *</i></b>
+                      <small v-if="field.type === 'textarea' && field.max" aria-hidden="true">{{ (form[field.key] || '').length }} / {{ field.max }}</small>
+                    </span>
+                    <select v-if="field.type === 'select'" v-model="form[field.key]" :aria-label="field.label" :required="field.required">
+                      <option v-for="option in options(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
+                    </select>
+                    <textarea
+                      v-else-if="field.type === 'textarea'" v-model="form[field.key]" :aria-label="field.label" :required="field.required"
+                      :maxlength="field.max" :rows="field.key === 'content' ? 8 : 3"
+                    />
+                    <input
+                      v-else v-model="form[field.key]" :aria-label="field.label" :type="field.type || 'text'" :maxlength="field.max"
+                      :min="field.type === 'number' ? 0 : undefined" :max="field.type === 'number' ? (field.key === 'capacity' ? 1000000 : 9999) : undefined"
+                      :required="field.required || field.key === 'scheduledAt' && form.status === 'scheduled'"
+                      :disabled="field.key === 'scheduledAt' && !['review', 'scheduled'].includes(form.status)"
+                    />
+                    <small v-if="source === 'series' && field.key === 'sort'">0–9999，数值越小越靠前。</small>
+                    <small v-if="field.key === 'slug'">可用字母、数字、连字符和下划线。留空自动生成。</small>
+                    <small v-if="field.key === 'capacity' && target?.data.signupCount">已占用 {{ target.data.signupCount }} 个名额。</small>
+                  </label>
+                </fieldset>
+                <CmsRichEditor v-if="source === 'articles' && group.key === 'main'" :key="target?.id || 'new'" v-model="content" :disabled="locked" />
+                <p v-if="source === 'articles' && group.key === 'settings'" class="cms-note">
+                  {{ form.status === 'review' ? '审核通过前仅后台可见。可设置未来发布时间，留空则在审核通过时发布。' : '定时发布按浏览器本地时区填写。改回草稿或驳回状态会取消排期。' }}
+                </p>
+                <section v-if="source === 'articles' && group.key === 'extras'" class="cms-search-preview" aria-label="搜索结果摘要预览">
+                  <h4>搜索结果摘要预览</h4>
+                  <p class="cms-secondary-text">{{ form.slug ? publicArticleURL(form.slug) : '保存后生成文章短链接' }}</p>
+                  <strong>{{ form.title || '尚未填写文章标题' }}</strong>
+                  <p>{{ seoSummary }}</p>
+                </section>
+              </section>
+            </div>
+            <section v-if="source === 'topics' && editing" class="cms-topic">
+              <div class="cms-section-head">
+                <h4>作品编排</h4>
+                <span class="cms-secondary-text" role="status">已选 {{ selectedWorks.length }} / 100</span>
+              </div>
+              <p class="cms-secondary-text">公开专题按编排顺序展示可读的发布快照。标签推荐会追加到已选作品末尾。</p>
+              <div v-if="catalogError" class="console-error" role="alert">
+                {{ catalogError }}<button :disabled="locked" @click="loadTopicCatalog">重试作品目录</button>
+              </div>
+              <p v-if="catalogLoading" role="status">读取专题作品与标签…</p>
+              <div v-if="suggestionError" class="console-error" role="alert">
+                {{ suggestionError }}<button v-if="tagID" :disabled="suggesting || locked" @click="suggest">重试标签推荐</button>
+              </div>
+              <div class="cms-topic-columns">
+                <section>
+                  <label class="admin-field">
+                    <span>搜索专题作品</span>
+                    <input v-model="workQuery" type="search" placeholder="作品名称、作者或 ID" :disabled="locked" />
+                  </label>
+                  <div class="cms-work-list">
+                    <label v-for="work in availableWorks" :key="work.id">
+                      <input type="checkbox" :disabled="locked" :checked="selectedWorks.includes(work.id)" @change="toggleWork(work.id)" />
+                      <span>{{ work.title }}<small>{{ work.ownerName }} · {{ label(work.status) }}</small></span>
+                    </label>
+                    <p v-if="!catalogLoading && !catalogError && !availableWorks.length" class="cms-secondary-text">
+                      {{ workQuery.trim() ? '没有匹配的作品。' : '当前目录暂无作品。' }}
+                    </p>
+                  </div>
+                </section>
+                <section>
+                  <div class="cms-work-suggest">
+                    <label class="admin-field">
+                      <span>推荐标签</span>
+                      <select v-model="tagID" aria-label="推荐标签" :disabled="locked || catalogLoading || !!catalogError">
+                        <option value="">选择标签</option>
+                        <option v-for="tag in topicTags" :key="tag.id" :value="tag.id">{{ tag.name }}</option>
+                      </select>
+                    </label>
+                    <button class="admin-secondary" :disabled="suggesting || !tagID || locked || catalogLoading || !!catalogError" @click="suggest">
+                      {{ suggesting ? '读取推荐…' : '追加标签推荐' }}
+                    </button>
+                  </div>
+                  <ol v-if="selectedWorks.length" class="cms-work-order" aria-label="已选作品顺序">
+                    <li v-for="(id, index) in selectedWorks" :key="id">
+                      <div>
+                        <span>{{ works.find(work => work.id === id)?.title || id }}</span>
+                        <div class="cms-actions">
+                          <button class="admin-text-btn" :disabled="index === 0 || locked" @click="moveWork(index, -1)">上移</button>
+                          <button class="admin-text-btn" :disabled="index === selectedWorks.length - 1 || locked" @click="moveWork(index, 1)">下移</button>
+                          <button class="admin-text-btn danger" :disabled="locked" @click="toggleWork(id)">移除</button>
+                        </div>
+                      </div>
+                    </li>
+                  </ol>
+                  <p v-else class="cms-secondary-text">从作品目录选择，或按标签追加推荐作品。</p>
+                </section>
+              </div>
+            </section>
+          </template>
         </template>
       </div>
-      <template #footer><button class="admin-secondary" :disabled="busy" @click="close">关闭</button><template v-if="seriesOriginal"><button class="admin-secondary" :disabled="busy||!seriesCurrent" @click="continueSeriesDraft">保留本页资料继续编辑</button><button class="admin-primary" :disabled="busy" @click="finishSeries">已核对，结束操作</button></template><button v-else-if="mode!=='detail'&&!needsCheck&&session.can(writePermission())" class="admin-primary" :disabled="(source==='series'?seriesInputLocked:locked)||!confirmed||seriesEditing&&!seriesAction.canRetry.value||suggesting||catalogLoading||mode==='delete'&&deleteName!==target?.name" @click="save">{{ saving||busy?'提交中…':seriesEditing?'使用重填资料重试原操作':'确认提交' }}</button></template>
+      <template #footer>
+        <label v-if="mode !== 'detail' && !needsCheck && !seriesOriginal" class="console-check cms-confirm">
+          <input v-model="confirmed" type="checkbox" :disabled="inputLocked" />
+          <span>已核对内容、状态及操作影响，确认提交。</span>
+        </label>
+        <button class="admin-secondary" :disabled="busy" @click="close">关闭</button>
+        <template v-if="seriesOriginal">
+          <button class="admin-secondary" :disabled="busy || !seriesCurrent" @click="continueSeriesDraft">保留本页资料继续编辑</button>
+          <button class="admin-primary" :disabled="busy" @click="finishSeries">已核对，结束操作</button>
+        </template>
+        <button
+          v-else-if="mode !== 'detail' && !needsCheck && session.can(writePermission())"
+          class="admin-primary" :class="{ danger: mode === 'delete' }"
+          :disabled="inputLocked || !confirmed || seriesEditing && !seriesAction.canRetry.value || suggesting || catalogLoading || mode === 'delete' && deleteName !== target?.name"
+          @click="save"
+        >{{ saving || busy ? '提交中…' : seriesEditing ? '使用重填资料重试原操作' : '确认提交' }}</button>
+      </template>
     </AdminModal>
-    <ContentRecovery :open="seriesRecoveryOpen" :busy="busy" :error="seriesAction.error.value" :can-retry="seriesAction.canRetry.value" :needs-input="seriesAction.needsInput.value" :can-abandon="seriesAction.canAbandon.value" :target-missing="seriesAction.targetMissing.value" :target="target?.name||seriesAction.pending.value?.seriesId" title="系列整理核对" @inspect="inspectSeries" @retry="retrySeries" @edit="editSeries" @abandon="abandonSeries" />
-    <AdminModal :open="discardOpen" title="放弃未保存内容？" width="440px" :busy="busy" @close="discardOpen=false"><p class="cms-note">本次编辑尚未提交，放弃后服务器内容不会改变。</p><template #footer><button class="admin-secondary" @click="discardOpen=false">继续编辑</button><button class="admin-primary" :disabled="locked" @click="discard">放弃修改</button></template></AdminModal>
-    <ActivityRoster :open="rosterOpen" :activity="rosterActivity" :kind="rosterKind" @busy="rosterBusy=$event" @close="closeRoster" @changed="load('activities')" />
+    <ContentRecovery
+      :open="seriesRecoveryOpen" :busy="busy" :error="seriesAction.error.value" :can-retry="seriesAction.canRetry.value"
+      :needs-input="seriesAction.needsInput.value" :can-abandon="seriesAction.canAbandon.value" :target-missing="seriesAction.targetMissing.value"
+      :target="target?.name || seriesAction.pending.value?.seriesId" title="系列整理核对"
+      @inspect="inspectSeries" @retry="retrySeries" @edit="editSeries" @abandon="abandonSeries"
+    />
+    <AdminModal :open="discardOpen" title="放弃未保存内容？" width="440px" :busy="busy" @close="discardOpen = false">
+      <p class="cms-note">本次编辑尚未提交，放弃后服务器内容不会改变。</p>
+      <template #footer>
+        <button class="admin-secondary" @click="discardOpen = false">继续编辑</button>
+        <button class="admin-primary danger" :disabled="locked" @click="discard">放弃修改</button>
+      </template>
+    </AdminModal>
+    <ActivityRoster
+      :open="rosterOpen" :activity="rosterActivity" :kind="rosterKind"
+      @busy="rosterBusy = $event" @close="closeRoster" @changed="load('activities')"
+    />
   </div>
 </template>

@@ -167,70 +167,6 @@ func (s *Service) CreateVideoCoverJob(userID, workID, prompt string, requestIDs 
 	})
 }
 
-func (s *Service) VideoExportTicket(userID, workID string) (*video.ExportTicket, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	project, appErr := s.videoProjectLocked(userID, workID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	if err := videoAgreementError(project); err != nil {
-		return nil, err
-	}
-	readyShots := make([]video.ExportShot, 0, len(project.Shots))
-	for _, shot := range project.Shots {
-		if strings.TrimSpace(shot.ImageURL) == "" {
-			return nil, apperr.BadRequest("仍有镜头缺少画面，请补齐后再导出，避免遗漏内容")
-		}
-		readyShots = append(readyShots, video.ExportShot{
-			ID:                 shot.ID,
-			ImageURL:           shot.ImageURL,
-			Narration:          shot.Narration,
-			Subtitle:           firstNonEmpty(shot.Subtitle, shot.Narration),
-			Duration:           shot.Duration,
-			Transition:         shot.Transition,
-			TransitionDuration: shot.TransitionDuration,
-		})
-	}
-	if len(readyShots) == 0 {
-		return nil, apperr.BadRequest("请先生成至少一个镜头画面")
-	}
-	now := time.Now().UTC()
-	_, plan := s.activeSubscriptionLocked(userID)
-	level := 0
-	if plan != nil {
-		level = plan.Level
-	}
-	remaining := -1
-	if level == 0 {
-		recent := make([]time.Time, 0, len(s.videoExports[userID])+1)
-		for _, exportedAt := range s.videoExports[userID] {
-			if exportedAt.After(now.Add(-24 * time.Hour)) {
-				recent = append(recent, exportedAt)
-			}
-		}
-		s.videoExports[userID] = recent
-		if len(recent) >= 1 {
-			return nil, apperr.Forbidden("免费账户每 24 小时可导出 1 次视频，开通会员后可无限导出")
-		}
-		remaining = 0
-		s.videoExports[userID] = append(s.videoExports[userID], now)
-	}
-	width, height := videoDimensions(project.Ratio)
-	projectCopy := copyValue(*project)
-	return &video.ExportTicket{
-		Allowed:   true,
-		Format:    "webm/mp4",
-		Width:     width,
-		Height:    height,
-		Watermark: level == 0,
-		Remaining: remaining,
-		ExpiresAt: now.Add(15 * time.Minute),
-		Project:   projectCopy,
-		Shots:     readyShots,
-	}, nil
-}
-
 func (s *Service) videoProjectLocked(userID, workID string) (*video.Project, *apperr.Error) {
 	work, appErr := s.currentWorkLocked(userID, workID)
 	if appErr != nil {
@@ -253,86 +189,6 @@ func videoAgreementError(project *video.Project) error {
 	return nil
 }
 
-func sanitizeVideoShots(shots []video.Shot) []video.Shot {
-	result := make([]video.Shot, 0, len(shots))
-	for index, shot := range shots {
-		shot.ID = strings.TrimSpace(shot.ID)
-		if shot.ID == "" {
-			shot.ID = idgen.New("vsh")
-		}
-		shot.Index = index + 1
-		shot.Title = firstNonEmpty(strings.TrimSpace(shot.Title), fmt.Sprintf("镜头 %02d", index+1))
-		shot.Narration = strings.TrimSpace(shot.Narration)
-		shot.Visual = strings.TrimSpace(shot.Visual)
-		shot.Prompt = strings.TrimSpace(shot.Prompt)
-		shot.Subtitle = firstNonEmpty(strings.TrimSpace(shot.Subtitle), shot.Narration)
-		if shot.Duration <= 0 {
-			shot.Duration = 4
-		} else {
-			shot.Duration = clampFloat(shot.Duration, 1, 30)
-		}
-		shot.Transition = normalizeTransition(shot.Transition)
-		if shot.TransitionDuration <= 0 {
-			shot.TransitionDuration = video.DefaultTransitionDuration
-		} else {
-			shot.TransitionDuration = clampFloat(shot.TransitionDuration, video.MinTransitionDuration, video.MaxTransitionDuration)
-		}
-		shot.Status = firstNonEmpty(shot.Status, video.ShotDraft)
-		if strings.TrimSpace(shot.ImageURL) != "" {
-			shot.Status = video.ShotReady
-		}
-		result = append(result, shot)
-	}
-	return result
-}
-
-func normalizeVideoRatio(ratio string) string {
-	switch ratio {
-	case content.RatioLandscape, content.RatioPortrait, content.RatioSquare:
-		return ratio
-	default:
-		return content.RatioLandscape
-	}
-}
-
-func normalizeTransition(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "slide", "zoom", "none", video.TransitionFade:
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return video.TransitionFade
-	}
-}
-
-func normalizeSubtitleStyle(value string) string {
-	switch strings.TrimSpace(value) {
-	case "minimal", "storybook", "candy":
-		return strings.TrimSpace(value)
-	default:
-		return "candy"
-	}
-}
-
-func normalizeSubtitlePosition(value string) string {
-	switch strings.TrimSpace(value) {
-	case "top", "middle", "bottom":
-		return strings.TrimSpace(value)
-	default:
-		return "bottom"
-	}
-}
-
-func videoDimensions(ratio string) (int, int) {
-	switch normalizeVideoRatio(ratio) {
-	case content.RatioPortrait:
-		return 1080, 1920
-	case content.RatioSquare:
-		return 1080, 1080
-	default:
-		return 1920, 1080
-	}
-}
-
 func videoPublicationPages(project *video.Project) []editor.Page {
 	pages := make([]editor.Page, 0, len(project.Shots))
 	for index, shot := range project.Shots {
@@ -349,33 +205,6 @@ func videoPublicationPages(project *video.Project) []editor.Page {
 		})
 	}
 	return pages
-}
-
-func clampInt(value, minValue, maxValue int) int {
-	if value < minValue {
-		return minValue
-	}
-	if value > maxValue {
-		return maxValue
-	}
-	return value
-}
-
-func clampFloat(value, minValue, maxValue float64) float64 {
-	if value < minValue {
-		return minValue
-	}
-	if value > maxValue {
-		return maxValue
-	}
-	return value
-}
-
-func valueOr(value *string, fallback string) string {
-	if value == nil {
-		return fallback
-	}
-	return *value
 }
 
 func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
@@ -509,7 +338,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 			return nil, fmt.Errorf("视频镜头不存在")
 		}
 		style := firstNonEmpty(stringParameter(parameters, "style", ""), project.Style)
-		ratio := normalizeVideoRatio(firstNonEmpty(stringParameter(parameters, "ratio", ""), project.Ratio))
+		ratio := video.NormalizeProjectRatio(firstNonEmpty(stringParameter(parameters, "ratio", ""), project.Ratio))
 		imagePrompt := firstNonEmpty(prompt, target.Prompt, target.Visual, target.Narration)
 		imageURL := ""
 		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
@@ -567,9 +396,8 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 }
 
 func (s *Service) generateStandaloneVideoImages(ownerID, prompt string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
-	count := intParameter(parameters, "count", 1)
-	count = clampInt(count, 1, 4)
-	ratio := normalizeVideoRatio(stringParameter(parameters, "ratio", content.RatioLandscape))
+	count := max(1, min(4, intParameter(parameters, "count", 1)))
+	ratio := video.NormalizeProjectRatio(stringParameter(parameters, "ratio", content.RatioLandscape))
 	style := stringParameter(parameters, "style", "治愈手绘")
 	images := []string{}
 	if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {

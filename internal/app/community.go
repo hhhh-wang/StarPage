@@ -327,72 +327,6 @@ func (s *Service) RecordView(publicationID string) error {
 	return nil
 }
 
-func (s *Service) ToggleLike(userID, publicationID string) (*community.ToggleResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.currentUserLocked(userID); err != nil {
-		return nil, err
-	}
-	publication, appErr := s.publishedLocked(publicationID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	if s.likes[publicationID] == nil {
-		s.likes[publicationID] = map[string]time.Time{}
-	}
-	active := false
-	if _, exists := s.likes[publicationID][userID]; exists {
-		delete(s.likes[publicationID], userID)
-		publication.LikeCount--
-		if publication.LikeCount < 0 {
-			publication.LikeCount = 0
-		}
-	} else {
-		s.likes[publicationID][userID] = time.Now().UTC()
-		publication.LikeCount++
-		active = true
-	}
-	if work := s.works[publication.WorkID]; work != nil {
-		work.LikeCount = publication.LikeCount
-	}
-	s.recordUserEventLocked(userID, "like", publicationID)
-	s.markDirtyLocked()
-	return &community.ToggleResult{Active: active, Count: publication.LikeCount}, nil
-}
-
-func (s *Service) ToggleFavorite(userID, publicationID string) (*community.ToggleResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.currentUserLocked(userID); err != nil {
-		return nil, err
-	}
-	publication, appErr := s.publishedLocked(publicationID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	if s.favorites[publicationID] == nil {
-		s.favorites[publicationID] = map[string]time.Time{}
-	}
-	active := false
-	if _, exists := s.favorites[publicationID][userID]; exists {
-		delete(s.favorites[publicationID], userID)
-		publication.FavoriteCount--
-		if publication.FavoriteCount < 0 {
-			publication.FavoriteCount = 0
-		}
-	} else {
-		s.favorites[publicationID][userID] = time.Now().UTC()
-		publication.FavoriteCount++
-		active = true
-	}
-	if work := s.works[publication.WorkID]; work != nil {
-		work.FavoriteCount = publication.FavoriteCount
-	}
-	s.recordUserEventLocked(userID, "favorite", publicationID)
-	s.markDirtyLocked()
-	return &community.ToggleResult{Active: active, Count: publication.FavoriteCount}, nil
-}
-
 func (s *Service) FavoritePublications(userID string) []PublicationCard {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -487,41 +421,6 @@ func (s *Service) MyReports(userID, publicationID string) []community.Report {
 		return result[i].CreatedAt.After(result[j].CreatedAt)
 	})
 	return result
-}
-
-func (s *Service) AddComment(userID, publicationID string, input CommentInput) (*community.Comment, error) {
-	contentText := strings.TrimSpace(input.Content)
-	if len([]rune(contentText)) < 2 || len([]rune(contentText)) > 300 {
-		return nil, apperr.BadRequest("评论长度需在 2-300 个字符之间")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	user, appErr := s.currentUserLocked(userID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	if _, appErr := s.publishedLocked(publicationID); appErr != nil {
-		return nil, appErr
-	}
-	risk, _ := assessRiskForUser(user, contentText)
-	status := "visible"
-	if risk == "high" {
-		status = "pending"
-	}
-	comment := &community.Comment{
-		ID:            idgen.New("cmt"),
-		PublicationID: publicationID,
-		UserID:        userID,
-		UserName:      user.Nickname,
-		UserAvatar:    user.AvatarURL,
-		Content:       contentText,
-		Status:        status,
-		CreatedAt:     time.Now().UTC(),
-	}
-	s.comments[publicationID] = append(s.comments[publicationID], comment)
-	s.markDirtyLocked()
-	result := copyValue(*comment)
-	return &result, nil
 }
 
 func (s *Service) SeriesPage(seriesID string) (map[string]any, error) {

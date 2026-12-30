@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, formatApiError } from "@starpage/api-client";
 
@@ -15,40 +15,100 @@ const session = useSessionStore();
 const toast = useToastStore();
 
 const mode = ref<"password" | "sms">("password");
-const phone = ref("");
 const password = ref("");
+const passwordInput = ref<HTMLInputElement | null>(null);
 const agree = ref(false);
-const smsCode = ref("");
 const showPassword = ref(false);
 const loading = ref(false);
-const sending = ref(false);
-const countdown = ref(0);
 const errorMessage = ref("");
+const loginNotice = ref("");
 const resetMode = ref(false);
-const resetPhone = ref("");
-const resetCode = ref("");
 const resetPassword = ref("");
-const resetSending = ref(false);
+const showResetPassword = ref(false);
 const resetSubmitting = ref(false);
-const resetCountdown = ref(0);
 const resetError = ref("");
 const resetUnconfirmed = ref(false);
-const smsMessage = ref("");
-const resetSMSMessage = ref("");
-let countdownTimer: number | undefined;
-let resetTimer: number | undefined;
 let disposed = false;
 
-const validPhone = computed(() => /^1[0-9]{10}$/.test(phone.value.trim()));
-const validResetPhone = computed(() => /^1[0-9]{10}$/.test(resetPhone.value.trim()));
+const { phone, validPhone, code: smsCode, sending, countdown, message: smsMessage, send: sendSMSCode } =
+  useSMSCode("login", loading, errorMessage);
+const {
+  phone: resetPhone, validPhone: validResetPhone, code: resetCode, sending: resetSending,
+  countdown: resetCountdown, message: resetSMSMessage, send: sendResetCode,
+} = useSMSCode("reset", computed(() => resetSubmitting.value || resetUnconfirmed.value), resetError);
 
+const busy = computed(() => loading.value || sending.value);
+const resetBusy = computed(() => resetSubmitting.value || resetSending.value);
+const validPassword = computed(() => [...password.value].length >= 8);
+const validCode = computed(() => /^[0-9]{6}$/.test(smsCode.value.trim()));
 const canSubmit = computed(() => {
   if (!validPhone.value || !agree.value) return false;
-  return mode.value === "password" ? [...password.value].length >= 8 : /^[0-9]{6}$/.test(smsCode.value.trim());
+  return mode.value === "password" ? validPassword.value : validCode.value;
 });
 
+function useSMSCode(purpose: "login" | "reset", blocked: Ref<boolean>, error: Ref<string>) {
+  const phone = ref("");
+  const validPhone = computed(() => /^1[0-9]{10}$/.test(phone.value.trim()));
+  const code = ref("");
+  const sending = ref(false);
+  const message = ref("");
+  const countdown = ref(0);
+  let timer: number | undefined;
+
+  watch(phone, () => {
+    code.value = "";
+    message.value = "";
+  }, { flush: "sync" });
+
+  async function send() {
+    if (!validPhone.value || blocked.value || sending.value || countdown.value > 0) return;
+    sending.value = true;
+    error.value = "";
+    message.value = "";
+    const sentPhone = phone.value.trim();
+    try {
+      const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", {
+        phone: sentPhone,
+        purpose,
+      });
+      if (disposed || phone.value.trim() !== sentPhone) return;
+      code.value = response.devCode ?? "";
+      message.value = response.devCode ? "当前为开发环境，测试验证码已填入。" : "验证码已发送，5 分钟内有效。";
+      countdown.value = 60;
+      timer = window.setInterval(() => {
+        countdown.value--;
+        if (countdown.value <= 0) window.clearInterval(timer);
+      }, 1000);
+    } catch (reason) {
+      if (!disposed && phone.value.trim() === sentPhone) error.value = formatApiError(reason);
+    } finally {
+      sending.value = false;
+    }
+  }
+
+  onBeforeUnmount(() => window.clearInterval(timer));
+  return { phone, validPhone, code, sending, countdown, message, send };
+}
+
+function switchMode(next: "password" | "sms") {
+  if (busy.value || mode.value === next) return;
+  mode.value = next;
+  showPassword.value = false;
+  errorMessage.value = "";
+  loginNotice.value = "";
+}
+
+async function returnToPassword() {
+  switchMode("password");
+  await nextTick();
+  passwordInput.value?.focus();
+}
+
 async function submit() {
-  if (!canSubmit.value || loading.value) return;
+  if (!canSubmit.value || busy.value) return;
+  showPassword.value = false;
+  loginNotice.value = "";
+  smsMessage.value = "";
   loading.value = true;
   errorMessage.value = "";
   try {
@@ -63,92 +123,46 @@ async function submit() {
     const redirect = typeof candidate === "string" && /^\/(?!\/)/.test(candidate) && !/[\\\u0000-\u001f]/.test(candidate) && !/^\/(login|register)([/?#]|$)/.test(candidate) ? candidate : "/";
     await router.replace(redirect);
   } catch (error) {
-    if (!disposed) errorMessage.value = error instanceof ApiError && error.commitUnconfirmed ? "登录结果暂未确认，请稍后重新登录。" : formatApiError(error);
+    if (disposed) return;
+    errorMessage.value = error instanceof ApiError && error.commitUnconfirmed
+      ? "登录结果暂未确认，请稍后重新登录。"
+      : formatApiError(error);
   } finally {
     loading.value = false;
   }
 }
 
-async function sendSMSCode() {
-  if (!validPhone.value || sending.value || loading.value || countdown.value > 0) return;
-  sending.value = true;
-  errorMessage.value = "";
-  const sentPhone = phone.value.trim();
-  try {
-    const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", {
-      phone: sentPhone,
-      purpose: "login",
-    });
-    if (disposed) return;
-    if (response.devCode && phone.value.trim() === sentPhone) {
-      smsCode.value = response.devCode;
-      smsMessage.value = "当前为开发环境，测试验证码已填入。";
-    } else {
-      smsMessage.value = "验证码已发送，5 分钟内有效。";
-    }
-    countdown.value = 60;
-    countdownTimer = window.setInterval(() => {
-      countdown.value -= 1;
-      if (countdown.value <= 0 && countdownTimer) {
-        window.clearInterval(countdownTimer);
-        countdownTimer = undefined;
-      }
-    }, 1000);
-  } catch (error) {
-    if (!disposed) errorMessage.value = formatApiError(error);
-  } finally {
-    sending.value = false;
-  }
-}
-
 function openReset() {
-  if (loading.value) return;
-  resetPhone.value = phone.value;
-  resetCode.value = "";
-  resetPassword.value = "";
-  if (!resetUnconfirmed.value) resetError.value = "";
+  if (busy.value) return;
+  showPassword.value = false;
+  loginNotice.value = "";
+  if (!resetUnconfirmed.value) {
+    resetPhone.value = phone.value;
+    resetError.value = "";
+  }
   resetMode.value = true;
 }
 
-async function sendResetCode() {
-  if (!validResetPhone.value || resetSending.value || resetSubmitting.value || resetUnconfirmed.value || resetCountdown.value > 0) return;
-  resetSending.value = true;
-  resetError.value = "";
-  const sentPhone = resetPhone.value.trim();
-  try {
-    const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", {
-      phone: sentPhone,
-      purpose: "reset",
-    });
-    if (disposed) return;
-    if (response.devCode && resetPhone.value.trim() === sentPhone) {
-      resetCode.value = response.devCode;
-      resetSMSMessage.value = "当前为开发环境，测试验证码已填入。";
-    } else {
-      resetSMSMessage.value = "验证码已发送，5 分钟内有效。";
-    }
-    resetCountdown.value = 60;
-    resetTimer = window.setInterval(() => {
-      resetCountdown.value--;
-      if (resetCountdown.value <= 0 && resetTimer) {
-        window.clearInterval(resetTimer);
-        resetTimer = undefined;
-      }
-    }, 1000);
-  } catch (error) {
-    if (!disposed) resetError.value = formatApiError(error);
-  } finally {
-    resetSending.value = false;
+function closeReset() {
+  resetMode.value = false;
+  resetPassword.value = "";
+  showResetPassword.value = false;
+  if (resetUnconfirmed.value) {
+    phone.value = resetPhone.value.trim();
+    password.value = "";
+    errorMessage.value = "重置结果暂未确认，请先尝试使用新密码登录。";
   }
 }
 
 async function submitReset() {
-  if (resetSubmitting.value || resetUnconfirmed.value || resetSending.value) return;
+  if (resetBusy.value || resetUnconfirmed.value) return;
   if (!validResetPhone.value || !/^[0-9]{6}$/.test(resetCode.value.trim()) || [...resetPassword.value].length < 8) {
     resetError.value = "请输入有效手机号、6 位数字验证码和至少 8 个字符的新密码";
     return;
   }
   resetSubmitting.value = true;
+  showResetPassword.value = false;
+  resetSMSMessage.value = "";
   resetError.value = "";
   try {
     await api.post("/api/v1/auth/password/reset", {
@@ -157,150 +171,232 @@ async function submitReset() {
       newPassword: resetPassword.value,
     });
     if (disposed) return;
-    toast.success("密码已重置，旧设备已退出，请使用新密码登录");
-    resetMode.value = false;
+    closeReset();
+    errorMessage.value = "";
+    loginNotice.value = "密码已重置，旧设备已退出，请使用新密码登录。";
     phone.value = resetPhone.value.trim();
     password.value = "";
-    resetPassword.value = "";
     resetCode.value = "";
     mode.value = "password";
   } catch (error) {
     if (disposed) return;
     resetUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
-    resetError.value = resetUnconfirmed.value ? "重置结果暂未确认。请关闭弹窗，先尝试使用新密码登录，避免重复重置。" : formatApiError(error);
+    resetError.value = resetUnconfirmed.value
+      ? "重置结果暂未确认。请关闭弹窗，先尝试使用新密码登录，避免重复重置。"
+      : formatApiError(error);
   } finally {
     resetSubmitting.value = false;
   }
 }
 
-onBeforeUnmount(() => {
-  disposed = true;
-  if (countdownTimer) window.clearInterval(countdownTimer);
-  if (resetTimer) window.clearInterval(resetTimer);
-});
+onBeforeUnmount(() => { disposed = true; });
 </script>
 
 <template>
   <main class="auth-page studio-auth">
-    <section class="auth-art">
-      <div class="auth-art-top">
-        <RouterLink to="/" class="brand-lockup">
-          <span class="brand-mark">星</span>
-          <span>StarPage Studio</span>
-        </RouterLink>
-        <a :href="SITE_BASE_URL" class="back-site">返回公共站 <AppIcon name="external" :size="14" /></a>
-      </div>
-      <div class="auth-quote">
-        <span class="quote-mark">“</span>
-        <p>故事不是从完美的第一句话开始的，而是从你愿意写下的第一个念头开始。</p>
-        <span class="quote-author">星页创作手记 · 01</span>
-      </div>
-      <div class="auth-art-card auth-art-card-one">
-        <span>今天</span>
-        <strong>把一个小小的心愿<br />变成一本会发光的书。</strong>
-        <small>AI 故事 · 角色 · 分镜 · 画布 · 朗读</small>
-      </div>
-      <div class="auth-art-card auth-art-card-two">
-        <span class="mini-orbit">✦</span>
-        <div><strong>从一个灵感开始</strong><small>写故事 · 创作角色 · 编排星页</small></div>
-      </div>
-    </section>
+    <header class="auth-header">
+      <RouterLink to="/" class="brand-lockup">
+        <span class="starpage-mark" aria-hidden="true"></span>
+        <strong class="quote-author">星页 <span>Studio</span></strong>
+      </RouterLink>
+      <a :href="SITE_BASE_URL" class="back-site">返回公共站 <AppIcon name="external" :size="15" /></a>
+    </header>
+    <div class="auth-art" aria-hidden="true"></div>
 
-    <section class="auth-panel">
+    <section class="auth-panel" aria-labelledby="login-title">
       <div class="auth-form-wrap">
-        <p class="eyebrow">WELCOME BACK</p>
-        <h1>继续你的<br /><em>创作旅程</em></h1>
-        <p class="auth-lead">登录后，从上次停下的那一页继续。</p>
+        <h1 id="login-title">欢迎回来</h1>
+        <p class="auth-lead">登录星页工作台，继续上次的创作。</p>
 
-        <div class="segmented auth-tabs">
-          <button :class="{ active: mode === 'password' }" :aria-pressed="mode === 'password'" :disabled="loading" @click="mode = 'password'; errorMessage = ''">密码登录</button>
-          <button :class="{ active: mode === 'sms' }" :aria-pressed="mode === 'sms'" :disabled="loading" @click="mode = 'sms'; errorMessage = ''">验证码登录</button>
+        <div class="segmented auth-tabs" role="group" aria-label="登录方式">
+          <button
+            type="button"
+            :class="{ active: mode === 'password' }"
+            :aria-pressed="mode === 'password'"
+            :disabled="busy"
+            @click="switchMode('password')"
+          >
+            密码登录
+          </button>
+          <button
+            type="button"
+            :class="{ active: mode === 'sms' }"
+            :aria-pressed="mode === 'sms'"
+            :disabled="busy"
+            @click="switchMode('sms')"
+          >
+            验证码登录
+          </button>
         </div>
 
-        <form :aria-busy="loading" @submit.prevent="submit">
-          <fieldset class="auth-fields" :disabled="loading">
-          <label class="field">
-            <span>手机号</span>
-            <div class="input-with-prefix">
-              <span>+86</span>
-              <input v-model="phone" :disabled="sending" inputmode="numeric" maxlength="11" autocomplete="tel" required pattern="1[0-9]{10}" placeholder="请输入 11 位手机号" />
+        <form class="auth-form" :aria-busy="busy" @input="errorMessage = ''" @submit.prevent="submit">
+          <p v-if="loginNotice" class="auth-message" role="status">{{ loginNotice }}</p>
+          <fieldset class="auth-fields" :disabled="busy">
+            <div class="field">
+              <div class="auth-field-head">
+                <label for="login-phone">手机号</label>
+                <small v-if="phone && !validPhone" id="login-phone-hint" class="field-hint">请输入有效的 11 位手机号</small>
+              </div>
+              <div class="input-with-prefix">
+                <span aria-hidden="true">+86</span>
+                <input
+                  id="login-phone"
+                  v-model="phone"
+                  :aria-describedby="phone && !validPhone ? 'login-phone-hint' : undefined"
+                  type="tel"
+                  inputmode="numeric"
+                  maxlength="11"
+                  autocomplete="tel"
+                  required
+                  pattern="1[0-9]{10}"
+                  placeholder="请输入 11 位手机号"
+                  @input="loginNotice = ''"
+                />
+              </div>
             </div>
-          </label>
 
-          <label v-if="mode === 'password'" class="field">
-            <span>密码 <button type="button" class="text-button" @click="openReset">忘记密码？</button></span>
-            <div class="input-with-action">
-              <input
-                v-model="password"
-                :type="showPassword ? 'text' : 'password'"
-                autocomplete="current-password"
-                placeholder="请输入密码"
-              />
-              <button type="button" class="input-action" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword">
-                <AppIcon :name="showPassword ? 'eye-off' : 'eye'" :size="18" />
-              </button>
+            <div v-if="mode === 'password'" class="field">
+              <div class="auth-field-head">
+                <label for="login-password">密码</label>
+                <small v-if="password && !validPassword" id="login-password-hint" class="field-hint">至少 8 个字符</small>
+                <button type="button" class="text-button" @click="openReset">忘记密码？</button>
+              </div>
+              <div class="input-with-action">
+                <input
+                  id="login-password"
+                    ref="passwordInput"
+                  v-model="password"
+                  :type="showPassword ? 'text' : 'password'"
+                  :aria-describedby="password && !validPassword ? 'login-password-hint' : undefined"
+                  autocomplete="current-password"
+                  required
+                  placeholder="请输入密码"
+                />
+                <button
+                  type="button"
+                  class="input-action"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  :aria-pressed="showPassword"
+                  @click="showPassword = !showPassword"
+                >
+                  <AppIcon :name="showPassword ? 'eye-off' : 'eye'" :size="19" />
+                </button>
+              </div>
             </div>
-          </label>
 
-          <label v-else class="field">
-            <span>短信验证码</span>
-            <div class="input-with-action">
-              <input v-model="smsCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />
-              <button type="button" class="sms-button" :disabled="!validPhone || countdown > 0 || sending" @click="sendSMSCode">
-                {{ countdown > 0 ? `${countdown}s 后重发` : sending ? "发送中…" : "发送验证码" }}
-              </button>
+            <div v-else class="field">
+              <div class="auth-field-head">
+                <label for="login-code">短信验证码</label>
+                <small v-if="smsCode && !validCode" id="login-code-hint" class="field-hint">请输入 6 位数字</small>
+              </div>
+              <div class="input-with-action">
+                <input
+                  id="login-code"
+                  v-model="smsCode"
+                  :aria-describedby="smsCode && !validCode ? 'login-code-hint' : undefined"
+                  inputmode="numeric"
+                  maxlength="6"
+                  pattern="[0-9]{6}"
+                  autocomplete="one-time-code"
+                  required
+                  placeholder="6 位验证码"
+                  @input="smsMessage = ''"
+                />
+                <button type="button" class="sms-button" :disabled="!validPhone || countdown > 0 || sending" @click="sendSMSCode">
+                  {{ countdown > 0 ? countdown + "s 后重发" : sending ? "发送中…" : "发送验证码" }}
+                </button>
+              </div>
+              <p v-if="smsMessage && !errorMessage" class="auth-message" role="status">{{ smsMessage }}</p>
             </div>
-          </label>
 
-          <p v-if="smsMessage && mode === 'sms'" class="auth-message" role="status">{{ smsMessage }}</p>
-          <label class="check-row"><input v-model="agree" type="checkbox" /><span>我已阅读并同意 <a :href="`${SITE_BASE_URL}/terms`" target="_blank" rel="noopener">用户协议</a> 与 <a :href="`${SITE_BASE_URL}/privacy`" target="_blank" rel="noopener">隐私政策</a></span></label>
-          <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
+            <label class="check-row">
+              <input v-model="agree" type="checkbox" required />
+              <span>
+                我已阅读并同意
+                <a :href="`${SITE_BASE_URL}/terms`" target="_blank" rel="noopener">用户协议</a> 与
+                <a :href="`${SITE_BASE_URL}/privacy`" target="_blank" rel="noopener">隐私政策</a>
+              </span>
+            </label>
+          </fieldset>
 
-          <button class="auth-submit" type="submit" :disabled="!canSubmit || loading">
+          <div v-if="errorMessage" class="form-error" role="alert">
+            <span>{{ errorMessage }}</span>
+            <button v-if="mode === 'sms'" type="button" class="text-button" @click="returnToPassword">切换到密码登录</button>
+          </div>
+          <button class="auth-submit" type="submit" :disabled="!canSubmit || busy">
             <span>{{ loading ? "正在进入…" : "进入创作台" }}</span>
             <AppIcon v-if="!loading" name="chevron-right" :size="18" />
           </button>
-          </fieldset>
         </form>
 
-        <p class="auth-switch">
-          还没有账号？<RouterLink to="/register">创建一个免费账号</RouterLink>
-        </p>
-        <p class="auth-legal">
-          账号与创作内容将按隐私政策受到保护。
-        </p>
+        <p class="auth-switch">还没有账号？<RouterLink to="/register">创建一个免费账号</RouterLink></p>
       </div>
     </section>
 
-    <AppModal :open="resetMode" :closable="!resetSubmitting && !resetSending" :busy="resetSubmitting" title="重置密码" subtitle="ACCOUNT RECOVERY" width="480px" @close="resetMode = false">
-      <fieldset class="auth-fields" :disabled="resetSubmitting || resetSending || resetUnconfirmed">
-      <label class="field">
-        <span>手机号</span>
-        <input v-model="resetPhone" inputmode="numeric" maxlength="11" placeholder="请输入注册手机号" />
-      </label>
-      <label class="field">
-        <span>短信验证码</span>
-        <div class="input-with-action">
-          <input v-model="resetCode" inputmode="numeric" maxlength="6" placeholder="6 位验证码" />
-          <button type="button" class="sms-button" :disabled="!validResetPhone || resetSending || resetCountdown > 0" @click="sendResetCode">
-            {{ resetCountdown > 0 ? `${resetCountdown}s` : resetSending ? "发送中…" : "发送验证码" }}
-          </button>
-        </div>
-      </label>
-      <label class="field">
-        <span>新密码</span>
-        <input v-model="resetPassword" type="password" autocomplete="new-password" placeholder="至少 8 个字符" />
-      </label>
-      </fieldset>
-      <p v-if="resetSMSMessage" class="auth-message" role="status">{{ resetSMSMessage }}</p>
-      <p v-if="resetError" class="form-error" role="alert">{{ resetError }}</p>
-      <div class="assistant-tip">
-        <AppIcon name="shield" :size="15" />
-        <p>重置成功后，所有旧登录设备将退出，需要使用新密码重新登录。</p>
-      </div>
+    <AppModal :open="resetMode" :closable="!resetBusy" title="重置密码" width="460px" @close="closeReset">
+      <form id="studio-reset-form" class="auth-form auth-reset" :aria-busy="resetBusy" @input="resetError = ''" @submit.prevent="submitReset">
+        <fieldset class="auth-fields" :disabled="resetBusy || resetUnconfirmed">
+          <div class="field">
+            <label for="reset-phone">手机号</label>
+            <input
+              id="reset-phone"
+              v-model="resetPhone"
+              type="tel"
+              inputmode="numeric"
+              maxlength="11"
+              autocomplete="tel"
+              placeholder="请输入注册手机号"
+            />
+          </div>
+          <div class="field">
+            <label for="reset-code">短信验证码</label>
+            <div class="input-with-action">
+              <input
+                id="reset-code"
+                v-model="resetCode"
+                inputmode="numeric"
+                maxlength="6"
+                autocomplete="one-time-code"
+                placeholder="6 位验证码"
+                @input="resetSMSMessage = ''"
+              />
+              <button type="button" class="sms-button" :disabled="!validResetPhone || resetSending || resetCountdown > 0" @click="sendResetCode">
+                {{ resetCountdown > 0 ? resetCountdown + "s 后重发" : resetSending ? "发送中…" : "发送验证码" }}
+              </button>
+            </div>
+            <p v-if="resetSMSMessage && !resetError" class="auth-message" role="status">{{ resetSMSMessage }}</p>
+          </div>
+          <div class="field">
+            <label for="reset-password">新密码</label>
+            <div class="input-with-action">
+              <input
+                id="reset-password"
+                v-model="resetPassword"
+                :type="showResetPassword ? 'text' : 'password'"
+                autocomplete="new-password"
+                placeholder="至少 8 个字符"
+              />
+              <button
+                type="button"
+                class="input-action"
+                :aria-label="showResetPassword ? '隐藏密码' : '显示密码'"
+                :aria-pressed="showResetPassword"
+                @click="showResetPassword = !showResetPassword"
+              >
+                <AppIcon :name="showResetPassword ? 'eye-off' : 'eye'" :size="19" />
+              </button>
+            </div>
+          </div>
+        </fieldset>
+        <p v-if="resetError" class="form-error" role="alert">{{ resetError }}</p>
+        <p class="auth-reset-tip">
+          <AppIcon name="shield" :size="17" />
+          重置成功后，所有旧登录设备将退出，需要使用新密码重新登录。
+        </p>
+      </form>
       <template #footer>
-        <button class="secondary-button" :disabled="resetSubmitting || resetSending" @click="resetMode = false">关闭</button>
-        <button class="primary-button" :disabled="resetSubmitting || resetSending || resetUnconfirmed" @click="submitReset">
+        <button type="button" class="secondary-button" :disabled="resetBusy" @click="closeReset">关闭</button>
+        <button type="submit" form="studio-reset-form" class="primary-button" :disabled="resetBusy || resetUnconfirmed">
           {{ resetSubmitting ? "正在重置…" : "确认重置密码" }}
         </button>
       </template>

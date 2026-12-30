@@ -8,14 +8,17 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/hhhh-wang/starpage/internal/platform/upstream"
 )
 
 func (s *Service) archiveExport(ctx context.Context, jobID, table, filename string, body []byte) (string, error) {
 	endpoint := strings.TrimSpace(s.cfg.ExportArchiveURL)
 	if endpoint == "" {
-		return "", nil
+		return "", fmt.Errorf("export archive is not configured")
 	}
 	var payload bytes.Buffer
 	writer := multipart.NewWriter(&payload)
@@ -41,17 +44,20 @@ func (s *Service) archiveExport(ctx context.Context, jobID, table, filename stri
 	}
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Idempotency-Key", jobID)
+	request.Header.Set("X-Request-ID", jobID)
 	if token := strings.TrimSpace(s.cfg.ExportArchiveToken); token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := (&http.Client{Timeout: 60 * time.Second}).Do(request)
+	client := upstream.NewClient(s.cfg.NotificationPrivateHosts, 60*time.Second)
+	defer client.CloseIdleConnections()
+	response, err := client.Do(request)
 	if err != nil {
 		return "", err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return "", fmt.Errorf("export archive returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+		return "", fmt.Errorf("export archive returned %d", response.StatusCode)
 	}
 	archiveURL := strings.TrimSpace(response.Header.Get("Location"))
 	var decoded struct {
@@ -60,8 +66,10 @@ func (s *Service) archiveExport(ctx context.Context, jobID, table, filename stri
 	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&decoded); err == nil && decoded.URL != "" {
 		archiveURL = decoded.URL
 	}
-	if archiveURL == "" {
-		return "", fmt.Errorf("export archive did not return an object URL")
+	target, err := url.Parse(strings.TrimSpace(archiveURL))
+	if err != nil || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" ||
+		(target.Scheme != "https" && (target.Scheme != "http" || s.cfg.Environment == "production")) {
+		return "", fmt.Errorf("invalid export archive receipt URL")
 	}
-	return archiveURL, nil
+	return target.String(), nil
 }

@@ -25,12 +25,15 @@ const unconfirmed = ref(false);
 let disposed = false;
 
 const strength = computed(() => {
-  let score = 0;
-  if (password.value.length >= 8) score++;
+  const length = [...password.value].length;
+  if (length < 8) return 0;
+  let score = 1;
   if (/[A-Za-z]/.test(password.value) && /\d/.test(password.value)) score++;
-  if (password.value.length >= 12) score++;
+  if (length >= 12) score++;
   return score;
 });
+
+const strengthHint = computed(() => ["至少 8 个字符", "密码强度较弱", "密码强度中等", "密码强度较强"][strength.value]);
 
 async function submit() {
   if (loading.value || unconfirmed.value) return;
@@ -50,6 +53,7 @@ async function submit() {
     errorMessage.value = "请先阅读并同意用户协议与隐私政策";
     return;
   }
+  showPassword.value = false;
   loading.value = true;
   errorMessage.value = "";
   try {
@@ -68,7 +72,9 @@ async function submit() {
   } catch (error) {
     if (disposed) return;
     unconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
-    errorMessage.value = unconfirmed.value ? "账号创建结果暂未确认。请先前往登录页尝试登录，避免重复注册。" : formatApiError(error);
+    errorMessage.value = unconfirmed.value
+      ? "账号创建结果暂未确认。请先前往登录页尝试登录，避免重复注册。"
+      : formatApiError(error);
   } finally {
     loading.value = false;
   }
@@ -78,68 +84,115 @@ onBeforeUnmount(() => { disposed = true; });
 
 <template>
   <main class="auth-page studio-auth register-page">
-    <section class="auth-art">
-      <div class="auth-art-top">
-        <RouterLink to="/" class="brand-lockup">
-          <span class="brand-mark">星</span>
-          <span>StarPage Studio</span>
-        </RouterLink>
-        <a :href="SITE_BASE_URL" class="back-site">返回公共站 <AppIcon name="external" :size="14" /></a>
-      </div>
-      <div class="auth-quote">
-        <span class="quote-mark">“</span>
-        <p>每一个孩子都有一本属于自己的书，只是它还在等待被打开。</p>
-        <span class="quote-author">星页创作手记 · 02</span>
-      </div>
-      <div class="auth-steps-card">
-        <div><span>01</span><strong>写下灵感</strong><small>一句话也可以</small></div>
-        <div><span>02</span><strong>长出角色</strong><small>让他们有自己的样子</small></div>
-        <div><span>03</span><strong>变成一本书</strong><small>翻页、朗读、分享</small></div>
-      </div>
-    </section>
-    <section class="auth-panel">
+    <header class="auth-header">
+      <RouterLink to="/" class="brand-lockup">
+        <span class="starpage-mark" aria-hidden="true"></span>
+        <strong class="quote-author">星页 <span>Studio</span></strong>
+      </RouterLink>
+      <a :href="SITE_BASE_URL" class="back-site">返回公共站 <AppIcon name="external" :size="15" /></a>
+    </header>
+    <div class="auth-art" aria-hidden="true"></div>
+
+    <section class="auth-panel" aria-labelledby="register-title">
       <div class="auth-form-wrap">
-        <p class="eyebrow">CREATE YOUR SPACE</p>
-        <h1>开始你的<br /><em>第一本星页</em></h1>
-        <p class="auth-lead">创建账号，保存作品，开始你的星页创作。</p>
-        <form :aria-busy="loading" @submit.prevent="submit">
+        <h1 id="register-title">创建星页账号</h1>
+        <p class="auth-lead">用手机号注册，开始创作你的第一个故事。</p>
+
+        <form class="auth-form" novalidate :aria-busy="loading" @input="errorMessage = ''" @submit.prevent="submit">
           <fieldset class="auth-fields" :disabled="loading || unconfirmed">
-          <label class="field">
-            <span>你的称呼</span>
-            <input v-model="nickname" maxlength="24" autocomplete="nickname" placeholder="例如：小满" />
-          </label>
-          <label class="field">
-            <span>手机号</span>
-            <div class="input-with-prefix">
-              <span>+86</span>
-              <input v-model="phone" inputmode="numeric" maxlength="11" autocomplete="tel" required pattern="1[0-9]{10}" placeholder="请输入 11 位手机号" />
+            <div class="field">
+              <label for="register-phone">手机号</label>
+              <div class="input-with-prefix">
+                <span aria-hidden="true">+86</span>
+                <input
+                  id="register-phone"
+                  v-model="phone"
+                  type="tel"
+                  inputmode="numeric"
+                  maxlength="11"
+                  autocomplete="tel"
+                  required
+                  pattern="1[0-9]{10}"
+                  placeholder="请输入 11 位手机号"
+                />
+              </div>
             </div>
-          </label>
-          <label class="field">
-            <span>设置密码 <small class="field-hint">至少 8 个字符</small></span>
-            <div class="input-with-action"><input v-model="password" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" required placeholder="建议字母与数字组合" /><button type="button" class="input-action" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword"><AppIcon :name="showPassword ? 'eye-off' : 'eye'" :size="18" /></button></div>
-            <span class="strength-meter"><i :style="{ width: `${strength * 33.3}%` }" /></span>
-          </label>
-          <label class="field">
-            <span>邀请码 <small class="field-hint">选填</small></span>
-            <input v-model="inviteCode" placeholder="如果有朋友邀请你" />
-          </label>
-          <label class="field">
-            <span>渠道码 <small class="field-hint">选填</small></span>
-            <input v-model="channelCode" placeholder="合作伙伴渠道码" />
-          </label>
-          <label class="check-row">
-            <input v-model="agree" type="checkbox" />
-            <span>我已阅读并同意 <a :href="`${SITE_BASE_URL}/terms`" target="_blank" rel="noopener">用户协议与 AIGC 内容规范</a>、<a :href="`${SITE_BASE_URL}/privacy`" target="_blank" rel="noopener">隐私政策</a></span>
-          </label>
+
+            <div class="field">
+              <div class="auth-field-head">
+                <label for="register-password">设置密码</label>
+                <small id="register-password-hint" class="field-hint">{{ strengthHint }}</small>
+                <span v-if="password" class="strength-meter" :data-strength="strength" aria-hidden="true">
+                  <i v-for="level in 3" :key="level" :class="{ active: level <= strength }"></i>
+                </span>
+              </div>
+              <div class="input-with-action">
+                <input
+                  id="register-password"
+                  v-model="password"
+                  :type="showPassword ? 'text' : 'password'"
+                  aria-describedby="register-password-hint"
+                  autocomplete="new-password"
+                  required
+                  placeholder="建议字母与数字组合"
+                />
+                <button
+                  type="button"
+                  class="input-action"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  :aria-pressed="showPassword"
+                  @click="showPassword = !showPassword"
+                >
+                  <AppIcon :name="showPassword ? 'eye-off' : 'eye'" :size="19" />
+                </button>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="auth-field-head">
+                <label for="register-nickname">你的称呼</label>
+                <small class="field-hint">选填</small>
+              </div>
+              <input id="register-nickname" v-model="nickname" maxlength="24" autocomplete="nickname" placeholder="例如：小满" />
+            </div>
+
+            <div class="auth-codes">
+              <div class="field">
+                <div class="auth-field-head">
+                  <label for="register-invite">邀请码</label>
+                  <small class="field-hint">选填</small>
+                </div>
+                <input id="register-invite" v-model="inviteCode" placeholder="如果有朋友邀请你" />
+              </div>
+              <div class="field">
+                <div class="auth-field-head">
+                  <label for="register-channel">渠道码</label>
+                  <small class="field-hint">选填</small>
+                </div>
+                <input id="register-channel" v-model="channelCode" placeholder="合作伙伴渠道码" />
+              </div>
+            </div>
+
+            <label class="check-row">
+              <input v-model="agree" type="checkbox" required />
+              <span>
+                我已阅读并同意
+                <a :href="`${SITE_BASE_URL}/terms`" target="_blank" rel="noopener">用户协议与 AIGC 内容规范</a>、
+                <a :href="`${SITE_BASE_URL}/privacy`" target="_blank" rel="noopener">隐私政策</a>
+              </span>
+            </label>
           </fieldset>
+
           <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
-          <button class="auth-submit" type="submit" :disabled="loading || unconfirmed">
+          <RouterLink v-if="unconfirmed" class="auth-submit" to="/login">
+            直接登录 <AppIcon name="chevron-right" :size="18" />
+          </RouterLink>
+          <button v-else class="auth-submit" type="submit" :disabled="loading">
             <span>{{ loading ? "正在创建…" : "创建账号，开始创作" }}</span>
             <AppIcon v-if="!loading" name="sparkles" :size="18" />
           </button>
         </form>
-        <p class="auth-switch">已经有账号？<RouterLink to="/login">直接登录</RouterLink></p>
+        <p v-if="!unconfirmed" class="auth-switch">已经有账号？<RouterLink to="/login">直接登录</RouterLink></p>
       </div>
     </section>
   </main>

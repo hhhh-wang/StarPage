@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type CSSProperties } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 import { loadDocumentFonts } from "@starpage/ui/document-fonts";
+import { canvasFontFamily, canvasGlyphStyle, canvasImageFit, canvasObjectStyle, canvasShapeStyle, canvasTextStyle, observeCanvasWidth, usesDocumentFonts } from "@starpage/ui/canvas";
 import {
   RATIO_SIZES,
   createEmptyPage,
@@ -20,10 +21,11 @@ import AppModal from "../components/AppModal.vue";
 import PublicationRecovery from "../components/PublicationRecovery.vue";
 import { api, downloadPrivateFile } from "../lib/api";
 import { watchJob, type JobWatcher } from "../lib/jobs";
+import { mediaAvailable, mediaSize } from "../lib/media-library";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { usePublicationActions } from "../lib/publication";
-import type { Artifact, Job, JobEstimate, JobList, Music, Voice, WorkDetail } from "../types";
+import type { Artifact, Asset, Job, JobEstimate, JobList, Music, Voice, WorkDetail } from "../types";
 
 type SaveStatus = "saved" | "dirty" | "saving" | "conflict";
 type Gesture = {
@@ -50,7 +52,10 @@ const loading = ref(true);
 const loadError = ref("");
 const saveError = ref("");
 const saveUnconfirmed = ref(false);
+const cloudLoading = ref(false);
+const recoveryError = ref("");
 const catalogError = ref("");
+const catalogLoading = ref(false);
 const exportError = ref("");
 const aiError = ref("");
 const actionError = ref("");
@@ -75,9 +80,15 @@ const viewportWidth = ref(900);
 const viewportHeight = ref(680);
 const windowWidth = ref(window.innerWidth);
 const windowHeight = ref(window.innerHeight);
-const narrowEditor = computed(() => windowWidth.value <= 1120);
+const narrowEditor = computed(() => windowWidth.value <= 940);
 const pagesPanelOpen = ref(true);
 const propertiesPanelOpen = ref(true);
+const pageList = ref<HTMLElement | null>(null);
+const propertiesPanel = ref<HTMLElement | null>(null);
+const aiDrawer = ref<HTMLElement | null>(null);
+const textInput = ref<HTMLTextAreaElement | null>(null);
+const widthInput = ref<HTMLInputElement | null>(null);
+let panelTrigger: HTMLElement | null = null;
 const uploadInput = ref<HTMLInputElement | null>(null);
 const backgroundInput = ref<HTMLInputElement | null>(null);
 const replaceInput = ref<HTMLInputElement | null>(null);
@@ -99,6 +110,7 @@ const currentServerRevision = ref(0);
 let saveRetryTimer: number | undefined;
 let saveAttempts = 0;
 const aiPanelOpen = ref(false);
+const panelOverlay = computed(() => narrowEditor.value && (propertiesPanelOpen.value || aiPanelOpen.value));
 const aiPrompt = ref("");
 const aiStyle = ref("");
 const aiJob = ref<Job | null>(null);
@@ -140,12 +152,13 @@ const versionDiff = ref<{
 } | null>(null);
 const versionDiffLoading = ref(false);
 const voices = ref<Voice[]>([]);
+const voiceCatalogReady = ref(false);
 const music = ref<Music[]>([]);
 const narrating = ref(false);
 const filesUploading = ref(false);
 const assetPickerOpen = ref(false);
 const assetPickerTarget = ref<"object" | "background">("object");
-const pickerAssets = ref<Array<{ id: string; name: string; url: string; thumbUrl?: string; status: string }>>([]);
+const pickerAssets = ref<Asset[]>([]);
 const pickerLoading = ref(false);
 
 let saveTimer: number | undefined;
@@ -168,7 +181,14 @@ const work = computed(() => workDetail.value?.work);
 const pages = computed(() => doc.value?.pages ?? []);
 const activePage = computed<BookPage | undefined>(() => pages.value[selectedPageIndex.value]);
 const pageSize = computed(() => RATIO_SIZES[activePage.value?.ratio ?? "4:3"]);
-const fitScale = computed(() => Math.max(0.05, Math.min(1, (viewportWidth.value - 80) / pageSize.value.width, (viewportHeight.value - 96) / pageSize.value.height)));
+const stageGutter = computed(() => windowWidth.value <= 720 || windowHeight.value <= 540
+  ? { x: 28, y: 36 }
+  : { x: 80, y: 96 });
+const fitScale = computed(() => Math.max(0.05, Math.min(
+  1,
+  (viewportWidth.value - stageGutter.value.x) / pageSize.value.width,
+  (viewportHeight.value - stageGutter.value.y) / pageSize.value.height,
+)));
 const displayScale = computed(() => fitScale.value * (zoomPercent.value / 100));
 const canvasWidth = computed(() => pageSize.value.width * displayScale.value);
 const canvasHeight = computed(() => pageSize.value.height * displayScale.value);
@@ -181,17 +201,69 @@ const sortedObjects = computed(() =>
 const layerObjects = computed(() =>
   [...(activePage.value?.objects ?? [])].sort((a, b) => b.zIndex - a.zIndex),
 );
+const objectKinds = {
+  text: { label: "文字", icon: "type" },
+  image: { label: "图片", icon: "image" },
+  shape: { label: "色块", icon: "square" },
+  icon: { label: "图标", icon: "star" },
+  sticker: { label: "贴纸", icon: "star" },
+};
+const fontChoices = [
+  { value: "Noto Serif SC", label: "思源宋体" },
+  { value: "Noto Sans SC", label: "思源黑体" },
+  { value: "KaiTi", label: "楷体" },
+  { value: "SimSun", label: "宋体" },
+  { value: "Microsoft YaHei", label: "微软雅黑" },
+];
+const selectedFont = computed(() => selectedObject.value ? canvasFontFamily(selectedObject.value.props.fontFamily) : "");
+const pageThumbnails = computed(() => pages.value.map((page) => {
+  const { width, height } = RATIO_SIZES[page.ratio];
+  const scale = Math.min(96 / width, 56 / height);
+  return { page, scale, width: width * scale, height: height * scale };
+}));
+// 只为可见页和相邻页挂载缩略图媒体，长篇作品滚动时由媒体指令释放旧地址。
+const visibleThumbnails = reactive(new Set<string>());
+let thumbnailObserver: IntersectionObserver | undefined;
+const vPageThumbnail = {
+  mounted(element: HTMLElement) {
+    if (typeof IntersectionObserver === "undefined") {
+      visibleThumbnails.add(element.dataset.pageId!);
+      return;
+    }
+    thumbnailObserver ??= new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.pageId!;
+        if (entry.isIntersecting) visibleThumbnails.add(id);
+        else visibleThumbnails.delete(id);
+      }
+    }, { root: element.parentElement, rootMargin: "0px 140px" });
+    thumbnailObserver.observe(element);
+  },
+  beforeUnmount(element: HTMLElement) {
+    thumbnailObserver?.unobserve(element);
+    visibleThumbnails.delete(element.dataset.pageId!);
+  },
+};
 const canUndo = computed(() => historyIndex.value > 0);
 const canRedo = computed(() => historyIndex.value < history.value.length - 1);
 const saveLabel = computed(() => {
   if (saveStatus.value === "saving") return "保存中…";
   if (saveError.value && saveStatus.value !== "conflict") return "保存失败，可重试";
   if (saveStatus.value === "dirty") return "有未保存的修改";
-  if (saveStatus.value === "conflict") return "版本冲突";
+  if (saveStatus.value === "conflict") return saveUnconfirmed.value ? "保存结果尚未确认" : "版本冲突";
   if (!lastSavedAt.value) return "已保存";
   return `已保存 ${new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(lastSavedAt.value)}`;
 });
-const currentVoice = computed(() => voices.value.find((voice) => voice.id === activePage.value?.audioVoiceId));
+const narrationVoiceId = computed({
+  get: () => activePage.value?.audioVoiceId || "",
+  set(value: string) {
+    if (activePage.value) activePage.value.audioVoiceId = value;
+  },
+});
+const narrationURL = computed(() => activePage.value?.audioUrl?.trim());
+const narrationLoadFailed = ref(false);
+const currentVoice = computed(() => voices.value.find((voice) => voice.id === narrationVoiceId.value));
+const missingVoice = computed(() => Boolean(narrationVoiceId.value && !currentVoice.value));
 const currentMusic = computed(() => music.value.find((item) => item.id === (activePage.value?.musicId || doc.value?.musicId)));
 const pageProgress = computed(() => `${selectedPageIndex.value + 1} / ${pages.value.length}`);
 const pageLimit = computed(() => {
@@ -208,7 +280,12 @@ const previewRatio = ref<PageRatio | "">("");
 const activePreviewRatio = computed<PageRatio>(() => previewRatio.value || previewPageData.value?.ratio || "4:3");
 const previewPageSize = computed(() => RATIO_SIZES[activePreviewRatio.value]);
 const previewRatioChanged = computed(() => Boolean(previewRatio.value && previewPageData.value && previewRatio.value !== previewPageData.value.ratio));
-const previewWidth = computed(() => Math.max(80, Math.min(1100, windowWidth.value - (windowWidth.value < 600 ? 88 : 180), (windowHeight.value - 250) * previewPageSize.value.width / previewPageSize.value.height)));
+const previewPageElement = ref<HTMLElement | null>(null);
+const previewWidth = ref(0);
+watch(previewPageElement, (element, _, onCleanup) => {
+  if (element) onCleanup(observeCanvasWidth(element, previewWidth));
+}, { flush: "post" });
+const previewScale = computed(() => previewWidth.value / previewPageSize.value.width);
 const previewObjects = computed(() => previewPageData.value?.objects.filter((object) => object.visible) ?? []);
 const exportFormats = [
   { value: "pdf", label: "PDF 星页", detail: "保留排版，适合阅读与打印", icon: "book", level: 0 },
@@ -239,6 +316,8 @@ function applyHistorySnapshot(value: string) {
   suppressed = true;
   doc.value.meta = parsed.meta;
   doc.value.pages = parsed.pages;
+  selectedPageIndex.value = Math.min(selectedPageIndex.value, parsed.pages.length - 1);
+  if (!selectedObject.value) selectedObjectID.value = "";
   doc.value.musicId = parsed.musicId;
   doc.value.musicTitle = parsed.musicTitle;
   lastSnapshot.value = snapshot();
@@ -458,7 +537,7 @@ async function loadEditor() {
   try {
     const detail = await api.get<WorkDetail>(`/api/v1/works/${workID}`);
     if (disposed || version !== loadVersion) return;
-    if (!detail.document) throw new Error("这本作品还没有可编辑的文档");
+    if (!detail.document?.pages?.length) throw new Error("这本作品还没有可编辑的文档");
     workDetail.value = detail;
     void loadAudioCatalog();
     suppressed = true;
@@ -469,17 +548,20 @@ async function loadEditor() {
     currentServerRevision.value = doc.value.revision;
     aiStyle.value = detail.work.style || "柔光水彩";
     selectedPageIndex.value = 0;
+    selectedObjectID.value = "";
     rightTab.value = "page";
+    restoreExport();
+    restorePendingVersion();
+    publicationAction.restore();
     nextTick(() => {
+      if (disposed || version !== loadVersion) return;
       suppressed = false;
       loadHistory();
       saveStatus.value = "saved";
       lastSavedAt.value = new Date(detail.document?.updatedAt ?? Date.now());
       const draft = readOfflineDraft();
-      if (draft) {
-        offlineDraftAt.value = draft.savedAt;
-        offlineDraftReady.value = true;
-      }
+      offlineDraftAt.value = draft?.savedAt ?? null;
+      offlineDraftReady.value = Boolean(draft);
     });
   } catch (error) {
     if (!disposed && version === loadVersion) loadError.value = formatApiError(error);
@@ -489,12 +571,25 @@ async function loadEditor() {
 }
 
 async function loadAudioCatalog() {
+  const version = loadVersion;
+  catalogLoading.value = true;
+  voiceCatalogReady.value = false;
   catalogError.value = "";
-  const [voiceResult, musicResult] = await Promise.allSettled([api.get<Voice[]>("/api/v1/catalog/voices"), api.get<Music[]>("/api/v1/catalog/music")]);
-  if (disposed) return;
-  if (voiceResult.status === "fulfilled") voices.value = voiceResult.value;
+  const [voiceResult, musicResult] = await Promise.allSettled([
+    api.get<Array<Voice & { enabled?: boolean }>>("/api/v1/catalog/voices"),
+    api.get<Music[]>("/api/v1/catalog/music"),
+  ]);
+  if (disposed || version !== loadVersion) return;
+  catalogLoading.value = false;
+  if (voiceResult.status === "fulfilled" && Array.isArray(voiceResult.value)) {
+    voices.value = voiceResult.value.filter((voice) => voice.enabled !== false);
+    voiceCatalogReady.value = true;
+  } else {
+    voices.value = [];
+    catalogError.value = "音色列表加载失败，请重试后再生成旁白。";
+  }
   if (musicResult.status === "fulfilled") music.value = musicResult.value;
-  if (voiceResult.status === "rejected" || musicResult.status === "rejected") catalogError.value = "部分音色或音乐暂未加载，可继续编辑画布，稍后重试声音列表。";
+  else catalogError.value += "背景音乐列表加载失败。";
 }
 
 function updateViewport() {
@@ -509,17 +604,36 @@ function updateViewport() {
 function togglePanel(panel: "pages" | "properties") {
   if (panel === "pages") {
     pagesPanelOpen.value = !pagesPanelOpen.value;
-    if (narrowEditor.value && pagesPanelOpen.value) propertiesPanelOpen.value = false;
+  } else if (aiPanelOpen.value) {
+    showProperties(rightTab.value);
   } else {
     propertiesPanelOpen.value = !propertiesPanelOpen.value;
-    if (narrowEditor.value && propertiesPanelOpen.value) pagesPanelOpen.value = false;
   }
 }
 
 function showProperties(tab: typeof rightTab.value) {
+  aiPanelOpen.value = false;
   rightTab.value = tab;
   propertiesPanelOpen.value = true;
-  if (narrowEditor.value) pagesPanelOpen.value = false;
+}
+
+function closePanel() {
+  if (busy.value) return;
+  if (aiPanelOpen.value) aiPanelOpen.value = false;
+  else propertiesPanelOpen.value = false;
+}
+
+function onPageKeydown(event: KeyboardEvent) {
+  const index = selectedPageIndex.value;
+  const targets: Record<string, number> = {
+    ArrowLeft: index - 1, ArrowUp: index - 1,
+    ArrowRight: index + 1, ArrowDown: index + 1,
+    Home: 0, End: pages.value.length - 1,
+  };
+  if (!(event.key in targets) || busy.value) return;
+  event.preventDefault();
+  selectPage(targets[event.key]);
+  nextTick(() => pageList.value?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus());
 }
 
 function setZoom(value: number) { zoomPercent.value = Math.max(25, Math.min(250, value)); }
@@ -529,7 +643,6 @@ function selectPage(index: number) {
   endGesture();
   selectedPageIndex.value = Math.max(0, Math.min(pages.value.length - 1, index));
   selectedObjectID.value = "";
-  if (narrowEditor.value) pagesPanelOpen.value = false;
   if (saveStatus.value !== "saved" && saveStatus.value !== "saving") persistOfflineDraft();
 }
 
@@ -537,91 +650,59 @@ function selectObject(object: CanvasObject) {
   if (object.locked || busy.value) return;
   selectedObjectID.value = object.id;
   showProperties("style");
+  if (object.type === "text") nextTick(() => textInput.value?.focus());
+}
+
+function focusObjectSize() {
+  showProperties("style");
+  nextTick(() => widthInput.value?.focus());
 }
 
 function clearSelection() {
   selectedObjectID.value = "";
 }
 
-function objectStyle(object: CanvasObject) {
-  return {
-    left: `${object.x * displayScale.value}px`,
-    top: `${object.y * displayScale.value}px`,
-    width: `${object.width * displayScale.value}px`,
-    height: `${object.height * displayScale.value}px`,
-    transform: `rotate(${object.rotation}deg)`,
-    zIndex: object.zIndex + 2,
-    opacity: object.visible ? 1 : 0,
-  };
-}
-
 function objectText(object: CanvasObject) {
   return typeof object.props.text === "string" ? object.props.text : "";
 }
 
-function objectFontSize(object: CanvasObject) {
-  const value = Number(object.props.fontSize ?? 36);
-  return Math.max(8, value * displayScale.value);
-}
-
 function objectColor(object: CanvasObject) {
-  return typeof object.props.color === "string" ? object.props.color : "#2B1E3E";
-}
-
-function objectFontFamily(object: CanvasObject) {
-  return typeof object.props.fontFamily === "string" ? object.props.fontFamily : "Noto Serif SC";
+  if (typeof object.props.color === "string") return object.props.color;
+  return object.type === "text" ? "#2B1E3E" : "#F5B84B";
 }
 
 function objectAlign(object: CanvasObject) {
   return typeof object.props.align === "string" ? object.props.align : "left";
 }
 
-function textObjectStyle(object: CanvasObject): CSSProperties {
-  return {
-    color: objectColor(object),
-    fontSize: `${objectFontSize(object)}px`,
-    fontFamily: objectFontFamily(object),
-    fontWeight: String(object.props.fontWeight ?? 400),
-    letterSpacing: `${Number(object.props.letterSpacing ?? 0) * displayScale.value}px`,
-    writingMode: object.props.vertical ? "vertical-rl" : "horizontal-tb",
-    textAlign: objectAlign(object) as CSSProperties["textAlign"],
-    lineHeight: String(object.props.lineHeight ?? 1.35),
-    whiteSpace: "pre-wrap",
-  };
-}
-
-function previewTextObjectStyle(object: CanvasObject): CSSProperties {
-  return {
-    color: objectColor(object),
-    fontSize: previewFontSize(object),
-    fontFamily: objectFontFamily(object),
-    fontWeight: String(object.props.fontWeight ?? 400),
-    letterSpacing: `${Number(object.props.letterSpacing ?? 0) * previewWidth.value / previewPageSize.value.width}px`,
-    writingMode: object.props.vertical ? "vertical-rl" : "horizontal-tb",
-    textAlign: objectAlign(object) as CSSProperties["textAlign"],
-    lineHeight: String(object.props.lineHeight ?? 1.35),
-    whiteSpace: "pre-wrap",
-  };
-}
-
-function objectShapeStyle(object: CanvasObject) {
-  return {
-    background: typeof object.props.fill === "string" ? object.props.fill : "#F3C9A7",
-    borderRadius: `${Number(object.props.borderRadius ?? 22) * displayScale.value}px`,
-    border: object.props.border ? `${Number(object.props.borderWidth ?? 2) * displayScale.value}px solid ${String(object.props.border)}` : undefined,
-  };
-}
-
 function objectImageURL(object: CanvasObject) {
   return typeof object.props.src === "string" ? object.props.src : "";
 }
 
+// 只重挂载对应页或素材的媒体指令，授权、取消与地址释放仍由指令处理。
+const mediaAttempts = reactive(new WeakMap<BookPage | Asset, number>());
+function retryMedia(item: BookPage | Asset) {
+  mediaAttempts.set(item, (mediaAttempts.get(item) ?? 0) + 1);
+}
+
+function selectThumbnail(index: number, event: MouseEvent) {
+  const thumbnail = event.currentTarget as HTMLButtonElement;
+  if (thumbnail.querySelector('[data-media-state="error"]')) {
+    if (gesture.value) return;
+    retryMedia(pages.value[index]);
+    if (index === selectedPageIndex.value) return;
+  }
+  selectPage(index);
+}
+
 function beginDrag(event: PointerEvent, object: CanvasObject) {
-  if (object.locked) return;
+  if (object.locked || busy.value || gesture.value || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
-  selectObject(object);
+  // 拖拽时保持舞台大小，收起的属性面板由双击或样式入口展开。
+  canvasViewport.value?.focus({ preventScroll: true });
   selectedObjectID.value = object.id;
+  rightTab.value = "style";
   const target = event.currentTarget as HTMLElement;
   target.setPointerCapture?.(event.pointerId);
   gesture.value = {
@@ -638,7 +719,7 @@ function beginDrag(event: PointerEvent, object: CanvasObject) {
 }
 
 function beginResize(event: PointerEvent, object: CanvasObject) {
-  if (object.locked) return;
+  if (object.locked || busy.value || gesture.value || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
   const target = event.currentTarget as HTMLElement;
@@ -674,7 +755,8 @@ function moveGesture(event: PointerEvent) {
   }
 }
 
-function endGesture() {
+function endGesture(event?: PointerEvent) {
+  if (event && gesture.value?.pointerId !== event.pointerId) return;
   if (gesture.value?.moved) {
     const state = snapshot();
     if (state && state !== lastSnapshot.value) {
@@ -691,7 +773,7 @@ function endGesture() {
 }
 
 function addTextObject() {
-  if (!activePage.value) return;
+  if (!activePage.value || busy.value) return;
   const object = createTextObject("写下正文", {
     x: Math.round(pageSize.value.width * 0.16),
     y: Math.round(pageSize.value.height * 0.68),
@@ -700,8 +782,8 @@ function addTextObject() {
     zIndex: Math.max(0, ...activePage.value.objects.map((item) => item.zIndex)) + 1,
   });
   activePage.value.objects.push(object);
-  selectedObjectID.value = object.id;
-  rightTab.value = "style";
+  selectObject(object);
+  nextTick(() => textInput.value?.select());
 }
 
 function addShapeObject() {
@@ -746,13 +828,32 @@ function addStickerObject() {
   rightTab.value = "style";
 }
 
+function addImageObject(page: BookPage, asset: { url: string; name: string }) {
+  const size = RATIO_SIZES[page.ratio];
+  const object: CanvasObject = {
+    id: createId("obj"),
+    type: "image",
+    x: Math.round(size.width * 0.14),
+    y: Math.round(size.height * 0.14),
+    width: Math.round(size.width * 0.4),
+    height: Math.round(size.height * 0.36),
+    rotation: 0,
+    zIndex: Math.max(0, ...page.objects.map(item => item.zIndex)) + 1,
+    visible: true,
+    locked: false,
+    name: asset.name || "图片",
+    props: { src: asset.url, alt: asset.name || "", objectFit: "contain" },
+  };
+  page.objects.push(object);
+  if (page === activePage.value) selectedObjectID.value = object.id;
+}
+
 async function uploadImage(file: File, target: "object" | "background" | "replace") {
   if (!file || !activePage.value) return;
   if (busy.value) return;
   const targetPage = activePage.value;
   const targetObject = target === "replace" ? selectedObject.value : undefined;
   if (target === "replace" && (!targetObject || targetObject.type !== "image" || targetObject.locked)) return;
-  const targetSize = RATIO_SIZES[targetPage.ratio];
   filesUploading.value = true;
   actionError.value = "";
   try {
@@ -764,22 +865,7 @@ async function uploadImage(file: File, target: "object" | "background" | "replac
       targetObject.props.src = asset.url;
       targetObject.props.alt = asset.name;
     } else {
-      const object: CanvasObject = {
-        id: createId("obj"),
-        type: "image",
-        x: Math.round(targetSize.width * 0.14),
-        y: Math.round(targetSize.height * 0.14),
-        width: Math.round(targetSize.width * 0.4),
-        height: Math.round(targetSize.height * 0.36),
-        rotation: 0,
-        zIndex: Math.max(0, ...activePage.value.objects.map((item) => item.zIndex)) + 1,
-        visible: true,
-        locked: false,
-        name: asset.name || "图片",
-        props: { src: asset.url, alt: asset.name || "" },
-      };
-      targetPage.objects.push(object);
-      selectedObjectID.value = object.id;
+      addImageObject(targetPage, asset);
     }
     toast.success(target === "background" ? "页面背景已替换" : targetObject ? "图片已替换，位置和大小保持不变" : "图片已加入画布");
   } catch (error) {
@@ -796,7 +882,8 @@ async function openAssetPicker(target: "object" | "background") {
   pickerLoading.value = true;
   pickerError.value = "";
   try {
-    pickerAssets.value = await api.get<typeof pickerAssets.value>("/api/v1/media/assets");
+    const assets = await api.get<Asset[]>("/api/v1/media/assets");
+    pickerAssets.value = assets.filter((asset) => !asset.kind || asset.kind === "image");
   } catch (error) {
     pickerError.value = formatApiError(error);
   } finally {
@@ -809,22 +896,7 @@ function applyPickedAsset(asset: { url: string; name: string }) {
   if (assetPickerTarget.value === "background") {
     activePage.value.background = asset.url;
   } else {
-    const object: CanvasObject = {
-      id: createId("obj"),
-      type: "image",
-      x: Math.round(pageSize.value.width * 0.14),
-      y: Math.round(pageSize.value.height * 0.14),
-      width: Math.round(pageSize.value.width * 0.4),
-      height: Math.round(pageSize.value.height * 0.36),
-      rotation: 0,
-      zIndex: Math.max(0, ...activePage.value.objects.map((item) => item.zIndex)) + 1,
-      visible: true,
-      locked: false,
-      name: asset.name || "图片",
-      props: { src: asset.url, alt: asset.name || "" },
-    };
-    activePage.value.objects.push(object);
-    selectedObjectID.value = object.id;
+    addImageObject(activePage.value, asset);
   }
   assetPickerOpen.value = false;
   toast.success(assetPickerTarget.value === "background" ? "页面背景已替换" : "图片已加入画布");
@@ -960,10 +1032,11 @@ function setSelectedNumber(key: "x" | "y" | "width" | "height" | "rotation" | "z
 }
 
 async function copyLocalDocument() {
+  recoveryError.value = "";
   try {
     await navigator.clipboard.writeText(JSON.stringify(doc.value, null, 2));
     toast.success("本地内容已复制到剪贴板");
-  } catch (error) { actionError.value = `复制失败：${formatApiError(error)}`; }
+  } catch (error) { recoveryError.value = `复制失败：${formatApiError(error)}`; }
 }
 
 function speak(text: string) {
@@ -1014,18 +1087,6 @@ function closePreview() {
   previewRatio.value = "";
 }
 
-function previewObjectStyle(object: CanvasObject) {
-  const scale = previewWidth.value / previewPageSize.value.width;
-  return {
-    left: `${object.x * scale}px`,
-    top: `${object.y * scale}px`,
-    width: `${object.width * scale}px`,
-    height: `${object.height * scale}px`,
-    transform: `rotate(${object.rotation}deg)`,
-    zIndex: object.zIndex + 1,
-  };
-}
-
 function turnPreview(direction: number) {
   stopSpeaking();
   previewIndex.value = Math.max(0, Math.min(pages.value.length - 1, previewIndex.value + direction));
@@ -1056,11 +1117,6 @@ async function refreshSceneEstimate() {
   } finally {
     if (!disposed && version === sceneEstimateVersion) sceneEstimateLoading.value = false;
   }
-}
-
-function previewFontSize(object: CanvasObject) {
-  const scale = previewWidth.value / previewPageSize.value.width;
-  return `${Number(object.props.fontSize ?? 36) * scale}px`;
 }
 
 async function generateScene() {
@@ -1204,9 +1260,10 @@ async function reloadDocument(expectedRestoreScope?: string) {
 }
 
 async function generateNarration() {
-  if (!work.value || !activePage.value || busy.value) return;
+  if (!work.value || !activePage.value || busy.value || !voiceCatalogReady.value || missingVoice.value) return;
   const page = activePage.value;
-  const text = activePage.value.narration.trim();
+  const text = page.narration.trim();
+  const voice = narrationVoiceId.value || "star-gentle";
   if (!text) {
     toast.info("先写下这一页的旁白");
     return;
@@ -1214,13 +1271,13 @@ async function generateNarration() {
   narrating.value = true;
   actionError.value = "";
   try {
-    const estimate = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "tts", prompt: text, parameters: { voice: page.audioVoiceId || "star-gentle", speed: 0.92 } });
+    const estimate = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "tts", prompt: text, parameters: { voice, speed: 0.92 } });
     if (!estimate.canRun) { actionError.value = estimate.blockedReason || "当前积分不足，无法生成旁白。"; return; }
     if (!window.confirm(`为当前页生成旁白，预计 ${estimate.cost} 积分，是否继续？`)) return;
     if (!await saveDocument()) { actionError.value = "保存失败，尚未提交旁白生成。"; return; }
-    const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${activePage.value.id}/tts`, {
+    const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${page.id}/tts`, {
       text,
-      voice: activePage.value.audioVoiceId || "star-gentle",
+      voice,
       speed: 0.92,
     });
     jobWatcher?.cancel();
@@ -1454,10 +1511,9 @@ async function inspectExport() {
 }
 
 async function startExport() {
-  if (!work.value || busy.value || exportNeedsCheck.value || exportChecking.value || exportEstimateLoading.value || !exportEstimate.value?.canRun) return;
+  if (!work.value || busy.value || exportArtifact.value || exportNeedsCheck.value || exportChecking.value || exportEstimateLoading.value || !exportEstimate.value?.canRun) return;
   const scope=exportScope();
   exportGenerating.value = true;
-  exportArtifact.value = null;
   exportJob.value = null;
   exportError.value = "";
   try {
@@ -1500,19 +1556,28 @@ async function downloadArtifact() {
 
 function openExport() {
   if (busy.value) return;
+  exportOpen.value = true;
+  if (exportArtifact.value || exportNeedsCheck.value) return;
   if (memberLevel.value < 2 && exportFormat.value !== "pdf" && exportFormat.value !== "png") {
     exportFormat.value = "pdf";
   }
-  exportWatermark.value = memberLevel.value < 2;
+  if (memberLevel.value < 2) exportWatermark.value = true;
   if (memberLevel.value < 3 && exportResolution.value === "4k") {
     exportResolution.value = "1080p";
   }
-  exportOpen.value = true;
   void refreshExportEstimate();
 }
 
+function prepareRegeneration() {
+  if (!exportArtifact.value || downloading.value || busy.value || exportChecking.value) return;
+  exportArtifact.value = null;
+  exportJob.value = null;
+  exportError.value = "";
+  openExport();
+}
+
 async function refreshExportEstimate() {
-  if (!work.value || !exportOpen.value || exportGenerating.value || exportNeedsCheck.value) return;
+  if (!work.value || !exportOpen.value || exportArtifact.value || exportGenerating.value || exportNeedsCheck.value) return;
   const version = ++exportEstimateVersion;
   exportEstimateLoading.value = true;
   exportEstimateError.value = "";
@@ -1528,27 +1593,37 @@ async function refreshExportEstimate() {
 }
 
 async function loadCloudVersion() {
-  if (busy.value) return;
+  if (busy.value || cloudLoading.value) return;
   if (!window.confirm("载入云端内容将替换当前未保存的编辑，请先复制需要保留的内容。继续载入？")) return;
+  recoveryError.value = "";
+  cloudLoading.value = true;
   try {
     await reloadDocument();
     clearOfflineDraft();
     conflictOpen.value = false;
-  } catch (error) { saveError.value = formatApiError(error); }
+  } catch (error) {
+    recoveryError.value = `载入失败：${formatApiError(error)}`;
+  } finally {
+    cloudLoading.value = false;
+  }
 }
 
 function chooseExportFormat(format: (typeof exportFormats)[number]) {
-  if(exportNeedsCheck.value||exportChecking.value||exportGenerating.value)return;
+  if (exportArtifact.value || exportNeedsCheck.value || exportChecking.value || exportGenerating.value) return;
   if (memberLevel.value < format.level) {
     toast.info(format.level >= 3 ? "剪映草稿需要全能版会员权益" : "该格式需要畅享版或更高会员权益");
     return;
   }
   exportFormat.value = format.value;
-  exportArtifact.value = null;
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || busy.value || hasDialog.value) return;
+  if (event.key === "Escape" && !event.isComposing && (panelOverlay.value || aiPanelOpen.value)) {
+    event.preventDefault();
+    closePanel();
+    return;
+  }
   const tag = (event.target as HTMLElement)?.tagName?.toLowerCase();
   const editing = ["input", "textarea", "select"].includes(tag) || (event.target as HTMLElement)?.isContentEditable;
   const command = event.ctrlKey || event.metaKey;
@@ -1590,8 +1665,7 @@ function onKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.key === "Escape") {
-    selectedObjectID.value = "";
-    aiPanelOpen.value = false;
+    clearSelection();
   }
   if (selectedObject.value && !selectedObject.value.locked && event.key.startsWith("Arrow")) {
     const step = event.shiftKey ? 10 : 1;
@@ -1619,17 +1693,53 @@ watch(canvasViewport, (element) => {
   resizeObserver = new ResizeObserver(updateViewport);
   resizeObserver.observe(element);
 });
-watch(narrowEditor, (narrow) => { pagesPanelOpen.value = !narrow; propertiesPanelOpen.value = !narrow; }, { immediate: true });
-watch([exportFormat, exportResolution], () => { if (exportOpen.value && !exportNeedsCheck.value && !exportGenerating.value) { exportArtifact.value = null; exportJob.value = null; void refreshExportEstimate(); } });
+watch(narrowEditor, (narrow) => { propertiesPanelOpen.value = !narrow; }, { immediate: true });
+watch([panelOverlay, aiPanelOpen], ([open], [wasOpen]) => {
+  if (open && !wasOpen) panelTrigger = document.activeElement as HTMLElement | null;
+  nextTick(() => {
+    if (hasDialog.value) return;
+    if (panelOverlay.value) {
+      const panel = aiPanelOpen.value ? aiDrawer.value : propertiesPanel.value;
+      if (!panel?.contains(document.activeElement)) panel?.focus({ preventScroll: true });
+    } else if (panelTrigger) {
+      panelTrigger.focus({ preventScroll: true });
+      panelTrigger = null;
+    }
+  });
+});
+watch(selectedObject, (object) => {
+  if (!object && rightTab.value === "style") rightTab.value = "page";
+});
+watch([() => activePage.value?.id, narrationURL], () => {
+  narrationLoadFailed.value = false;
+});
+watch([() => activePage.value?.id, pagesPanelOpen], () => {
+  if (!pagesPanelOpen.value) return;
+  pageList.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}, { flush: "post" });
+watch(pageList, (list) => {
+  if (!list) {
+    thumbnailObserver?.disconnect();
+    thumbnailObserver = undefined;
+    visibleThumbnails.clear();
+  }
+});
+watch(conflictOpen, () => { recoveryError.value = ""; });
+watch([exportFormat, exportResolution], () => {
+  if (!exportOpen.value || exportArtifact.value || exportNeedsCheck.value || exportGenerating.value) return;
+  exportJob.value = null;
+  void refreshExportEstimate();
+});
 watch([aiPanelOpen, aiStyle, () => activePage.value?.id, () => activePage.value?.ratio], () => void refreshSceneEstimate());
 
+watchEffect(() => {
+  if (pages.value.some(page => usesDocumentFonts(page.objects ?? []))) void loadDocumentFonts();
+});
+
 onMounted(async () => {
-  void loadDocumentFonts();
   await loadEditor();
-  restoreExport();
-  restorePendingVersion();
-  publicationAction.restore();
   await nextTick();
+  if (disposed) return;
   updateViewport();
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("resize", updateViewport);
@@ -1649,6 +1759,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", flushDraftBeforeExit);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   resizeObserver?.disconnect();
+  thumbnailObserver?.disconnect();
   jobWatcher?.cancel();
   batchWatchers.forEach((watcher) => watcher.cancel());
   batchWatchers.clear();
@@ -1664,168 +1775,349 @@ async function beforeNavigate() {
 }
 onBeforeRouteLeave(beforeNavigate);
 onBeforeRouteUpdate(beforeNavigate);
-watch(() => route.params.id, async () => { restoreEpoch++;jobWatcher?.cancel();restoreNeedsCheck.value=false;restoreRequest.value=null;await loadEditor();restoreExport();restorePendingVersion(); });
+watch(() => route.params.id, async () => {
+  restoreEpoch++;
+  jobWatcher?.cancel();
+  restoreNeedsCheck.value = false;
+  restoreRequest.value = null;
+  await loadEditor();
+});
 watch(() => session.generation, () => publicationAction.restore());
 watch([() => session.user?.id, () => session.generation], ([next], [previous]) => { if(!previous&&next===work.value?.ownerId)return;restoreEpoch++;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false;restoreNeedsCheck.value=false;restoreRequest.value=null;restoreChecking.value=false;versionRestoring.value=false;restoreCanRetry.value=false;restoreCanRefresh.value=false;versionsOpen.value=false;versionsLoading.value=false;versionsError.value='';if(next&&next===work.value?.ownerId)restorePendingVersion(); });
 </script>
 
 <template>
   <div v-if="loading" class="editor-loading" role="status" aria-label="正在加载编辑器" aria-busy="true">
-    <div class="skeleton editor-loading-head" />
-    <div class="editor-loading-body"><div class="skeleton" /><div class="skeleton" /><div class="skeleton" /></div>
+    <div class="editor-loading-head"><AppIcon class="spin" name="refresh" :size="18" />正在加载编辑器…</div>
+    <div class="editor-loading-body">
+      <div class="skeleton" /><div class="skeleton" /><div class="skeleton" />
+    </div>
   </div>
 
-  <div v-else-if="loadError" class="page-load-error" role="alert"><AppIcon name="book" :size="28" /><strong>编辑器暂时无法加载</strong><p>{{ loadError }}</p><button class="secondary-button" @click="loadEditor">重新加载</button><RouterLink class="ghost-button" to="/works">返回作品</RouterLink></div>
+  <div v-else-if="loadError" class="page-load-error" role="alert">
+    <AppIcon name="book" :size="30" />
+    <strong>编辑器暂时无法加载</strong>
+    <p>{{ loadError }}</p>
+    <div class="editor-restore-actions">
+      <button class="secondary-button" @click="loadEditor"><AppIcon name="refresh" :size="16" />重新加载</button>
+      <RouterLink class="ghost-button" to="/works">返回作品</RouterLink>
+    </div>
+  </div>
 
   <div v-else-if="doc && work" class="editor-shell">
     <header class="editor-topbar">
       <div class="editor-top-left">
-        <button class="editor-back" :disabled="busy" aria-label="保存并返回作品" @click="router.push('/works')"><AppIcon name="chevron-left" :size="19" /></button>
+        <button class="editor-back" :disabled="busy" aria-label="保存并返回作品" title="保存并返回作品" @click="router.push('/works')">
+          <AppIcon name="chevron-left" :size="20" />
+        </button>
         <div class="editor-title">
-          <input v-model="doc.meta.title" :disabled="busy" maxlength="60" aria-label="作品标题" />
-          <span class="save-state" :class="saveStatus" role="status">
-            <i v-if="saveStatus === 'saving'" class="spin">◌</i>
-            <i v-else-if="saveStatus === 'dirty'" />
+          <input v-model="doc.meta.title" :disabled="busy" maxlength="60" aria-label="作品标题" :title="doc.meta.title" placeholder="作品标题" />
+          <span class="save-state" :class="[saveStatus, { failed: saveError }]" role="status" aria-atomic="true">
+            <AppIcon v-if="saveStatus === 'saving'" class="spin" name="refresh" :size="14" />
+            <AppIcon v-else-if="saveStatus === 'saved'" name="check" :size="15" />
+            <i v-else aria-hidden="true" />
             {{ saveLabel }}
+            <span class="save-version">版本 {{ doc.revision }}</span>
           </span>
-          <button v-if="offlineDraftReady" class="offline-draft-chip" :disabled="busy" @click="restoreOfflineDraft">
-            <AppIcon name="refresh" :size="12" /> 发现本地草稿{{ offlineDraftAt ? `（${offlineDraftAt.toLocaleTimeString("zh-CN")}）` : "" }}，点击恢复
-          </button>
         </div>
       </div>
       <div class="editor-top-center" role="group" aria-label="历史和画布缩放">
         <button class="top-tool" :disabled="!canUndo || busy" aria-label="撤销" title="撤销 Ctrl/⌘ Z" @click="undo"><AppIcon name="undo" :size="18" /></button>
         <button class="top-tool" :disabled="!canRedo || busy" aria-label="重做" title="重做 Ctrl/⌘ Shift Z" @click="redo"><AppIcon name="redo" :size="18" /></button>
+        <button class="top-tool" :disabled="busy" title="版本历史" aria-label="版本历史" @click="openVersions"><AppIcon name="clock" :size="18" /></button>
         <span class="tool-separator" />
         <button class="zoom-button" :disabled="zoomPercent <= 25" aria-label="缩小画布" @click="setZoom(zoomPercent - 10)"><AppIcon name="minus" :size="16" /></button>
         <span class="zoom-value" :title="`实际缩放 ${Math.round(displayScale * 100)}%`">{{ zoomPercent === 100 ? "适应" : `${Math.round(displayScale * 100)}%` }}</span>
         <button class="zoom-button" :disabled="zoomPercent >= 250" aria-label="放大画布" @click="setZoom(zoomPercent + 10)"><AppIcon name="plus" :size="16" /></button>
         <button class="top-tool" title="适应画布 Ctrl/⌘ 0" aria-label="适应画布宽高" @click="setZoom(100)"><AppIcon name="maximize" :size="18" /></button>
       </div>
-      <div class="editor-top-right">
-        <button class="top-tool labeled" :disabled="busy || saveStatus === 'saving'" @click="saveDocument(true)"><AppIcon name="save" :size="16" /><span>保存</span></button>
-        <button class="top-tool labeled" @click="openPreview()"><AppIcon name="play" :size="16" /><span>预览</span></button>
-        <button class="top-tool labeled" :disabled="busy" @click="openExport"><AppIcon name="download" :size="16" /><span>导出</span></button>
+      <div class="editor-top-right" role="group" aria-label="保存和交付">
+        <button class="top-tool labeled" aria-label="保存" title="保存 Ctrl/⌘ S" :disabled="busy || saveStatus === 'saving'" @click="saveDocument(true)">
+          <AppIcon name="save" :size="17" /><span>保存</span>
+        </button>
+        <button class="top-tool labeled" aria-label="预览" title="预览" @click="openPreview()"><AppIcon name="play" :size="17" /><span>预览</span></button>
+        <button class="top-tool labeled" aria-label="导出" title="导出" :disabled="busy" @click="openExport"><AppIcon name="download" :size="17" /><span>导出</span></button>
         <button class="publish-button" :disabled="busy || work.status === 'pending'" @click="actionError = ''; publishOpen = true">
           <AppIcon name="upload" :size="16" /> {{ work.status === "published" ? "更新发布" : work.status === "pending" ? "审核中" : "发布" }}
         </button>
-        <button class="top-tool" :disabled="busy" title="版本历史" aria-label="版本历史" @click="openVersions"><AppIcon name="clock" :size="18" /></button>
       </div>
     </header>
 
-    <div class="editor-viewbar"><div><button class="top-tool labeled" :aria-pressed="pagesPanelOpen" @click="togglePanel('pages')"><AppIcon name="book" :size="17" /> 页面</button><button class="top-tool labeled" :aria-pressed="propertiesPanelOpen" @click="togglePanel('properties')"><AppIcon name="settings" :size="17" /> 属性与图层</button></div><span>第 {{ selectedPageIndex + 1 }} / {{ pages.length }} 页 · {{ pageSize.width }} × {{ pageSize.height }}</span><button class="top-tool labeled" :disabled="busy" @click="router.push(`/create/book/${work.id}`)">故事与分镜 <AppIcon name="chevron-right" :size="15" /></button></div>
-    <div v-if="saveError" class="editor-error-banner" role="alert"><span>{{ saveError }}。当前修改仍保留在编辑器中。</span><button class="text-button" :disabled="busy" @click="saveDocument(true)">{{ saveStatus === 'conflict' ? '处理冲突' : '重试保存' }}</button></div>
-    <div v-if="actionError" class="editor-error-banner" role="alert"><span>{{ actionError }}</span><button class="icon-button mini" aria-label="收起提示" @click="actionError = ''"><AppIcon name="close" :size="16" /></button></div>
-    <div v-if="busy" class="editor-busy-banner" role="status"><AppIcon class="spin" name="refresh" :size="17" />{{ busyLabel }}<span>完成前暂时锁定编辑，避免覆盖修改。</span></div>
+    <div v-if="saveError || actionError || busy || (offlineDraftReady && saveStatus === 'saved')" class="editor-feedback">
+      <div v-if="saveError" class="editor-error-banner" role="alert">
+        <span>{{ saveError }}。当前修改仍保留在编辑器中。</span>
+        <button class="text-button" :disabled="busy" @click="saveDocument(true)">{{ saveStatus === 'conflict' ? '处理冲突' : '重试保存' }}</button>
+      </div>
+      <div v-if="actionError" class="editor-error-banner" role="alert">
+        <span>{{ actionError }}</span>
+        <button class="icon-button mini" aria-label="收起提示" @click="actionError = ''"><AppIcon name="close" :size="16" /></button>
+      </div>
+      <div v-if="busy" class="editor-busy-banner" role="status">
+        <AppIcon class="spin" name="refresh" :size="17" />{{ busyLabel }}<span>完成前暂时锁定编辑，避免覆盖修改。</span>
+      </div>
+      <div v-else-if="offlineDraftReady && saveStatus === 'saved'" class="editor-draft-banner" role="status">
+        <span>发现本地草稿{{ offlineDraftAt ? `（${offlineDraftAt.toLocaleString("zh-CN")}）` : "" }}</span>
+        <button class="offline-draft-chip" @click="restoreOfflineDraft"><AppIcon name="refresh" :size="15" />恢复本地草稿</button>
+      </div>
+    </div>
 
-    <div class="editor-workspace" :class="{ 'hide-pages': !pagesPanelOpen, 'hide-properties': !propertiesPanelOpen }">
-      <aside v-show="pagesPanelOpen" class="pages-panel" :inert="busy">
-      <div class="panel-head"><span>页面</span><b>{{ pages.length }}/{{ pageLimit }}</b><button class="icon-button mini" :disabled="pageLimitReached" aria-label="添加页面" @click="addPage()"><AppIcon name="plus" :size="17" /></button><button class="icon-button mini panel-close" aria-label="关闭页面面板" @click="pagesPanelOpen = false"><AppIcon name="close" :size="16" /></button></div>
-        <div class="pages-list">
-          <button v-for="(page, index) in pages" :key="page.id" class="page-thumb" :aria-current="selectedPageIndex === index ? 'page' : undefined" :class="{ active: selectedPageIndex === index }" @click="selectPage(index)">
-            <span class="thumb-canvas" v-media-background="page.background" :style="{ background: page.backgroundColor, aspectRatio: `${RATIO_SIZES[page.ratio].width}/${RATIO_SIZES[page.ratio].height}` }">
-              <span v-for="object in page.objects.filter((item) => item.visible && item.type === 'text').slice(0, 1)" :key="object.id" class="thumb-text">{{ objectText(object) }}</span>
-            </span>
-            <span class="thumb-label"><strong>{{ pageLabel(page, index) }}</strong><small>{{ page.kind === "cover" ? "COVER" : String(index + 1).padStart(2, "0") }}</small></span>
+    <div class="editor-workspace" :class="{ 'hide-pages': !pagesPanelOpen, 'hide-properties': !propertiesPanelOpen && !aiPanelOpen }">
+      <section class="editor-main" aria-label="创作画布" :inert="busy || panelOverlay">
+        <div class="editor-tool-rail" role="group" aria-label="画布工具">
+          <button :class="{ active: propertiesPanelOpen && !aiPanelOpen && rightTab === 'page' }" title="页面设置" aria-label="页面设置" @click="showProperties('page')">
+            <AppIcon name="settings" :size="20" />设置
+          </button>
+          <span aria-hidden="true" />
+          <button title="添加文字" aria-label="添加文字" @click="addTextObject"><AppIcon name="type" :size="20" />文字</button>
+          <button class="rail-upload" title="从素材库选择" aria-label="从素材库选择图片" @click="openAssetPicker('object')"><AppIcon name="image" :size="20" />素材</button>
+          <button class="rail-upload" title="上传新图片" aria-label="上传新图片" @click="uploadInput?.click()"><AppIcon name="upload" :size="20" />上传</button>
+          <input ref="uploadInput" type="file" hidden accept="image/*" @change="onAddImage" />
+          <button title="添加色块" aria-label="添加色块" @click="addShapeObject(); showProperties('style')"><AppIcon name="square" :size="20" />色块</button>
+          <button title="添加贴纸" aria-label="添加贴纸" @click="addStickerObject(); showProperties('style')"><AppIcon name="star" :size="20" />贴纸</button>
+          <span aria-hidden="true" />
+          <button :class="{ active: propertiesPanelOpen && !aiPanelOpen && rightTab === 'layers' }" title="图层" aria-label="管理图层" @click="showProperties('layers')">
+            <AppIcon name="layers" :size="20" />图层
+          </button>
+          <button :class="{ active: aiPanelOpen }" class="ai-rail-button" title="AI 画面" aria-label="生成 AI 画面" :aria-expanded="aiPanelOpen" @click="aiPanelOpen = !aiPanelOpen">
+            <AppIcon name="sparkles" :size="20" />AI 画面
           </button>
         </div>
-        <div class="pages-panel-foot">
-          <button :disabled="pageLimitReached" @click="addPage()"><AppIcon name="plus" :size="14" /> 添加页</button>
-          <button :disabled="pageLimitReached" @click="duplicatePage"><AppIcon name="copy" :size="14" /> 复制页</button>
-        </div>
-      </aside>
 
-      <section class="editor-main" :inert="busy">
-        <div class="editor-tool-rail" role="group" aria-label="画布工具">
-          <button :class="{ active: rightTab === 'page' }" title="页面设置" aria-label="页面设置" @click="showProperties('page')"><AppIcon name="settings" :size="19" /></button>
-          <span />
-          <button title="添加文字" aria-label="添加文字" @click="addTextObject(); showProperties('style')"><AppIcon name="type" :size="19" /></button>
-          <button class="rail-upload" title="从素材库选择" aria-label="从素材库选择图片" @click="openAssetPicker('object')"><AppIcon name="image" :size="19" /></button><button class="rail-upload" title="上传新图片" aria-label="上传新图片" @click="uploadInput?.click()"><AppIcon name="upload" :size="19" /></button><input ref="uploadInput" type="file" hidden accept="image/*" @change="onAddImage" />
-          <button title="添加色块" aria-label="添加色块" @click="addShapeObject(); showProperties('style')"><AppIcon name="square" :size="19" /></button>
-          <button title="添加贴纸" aria-label="添加贴纸" @click="addStickerObject(); showProperties('style')"><AppIcon name="star" :size="19" /></button>
-          <span />
-          <button :class="{ active: rightTab === 'layers' }" title="图层" aria-label="管理图层" @click="showProperties('layers')"><AppIcon name="layers" :size="19" /></button>
-          <button :class="{ active: aiPanelOpen }" class="ai-rail-button" title="AI 画面" aria-label="生成 AI 画面" @click="aiPanelOpen = !aiPanelOpen"><AppIcon name="sparkles" :size="19" /></button>
-        </div>
-
-        <div ref="canvasViewport" class="canvas-viewport" @pointerdown.self="clearSelection" @pointermove="moveGesture" @pointerup="endGesture" @pointercancel="endGesture">
-          <span class="canvas-backdrop-grain" />
-          <div class="canvas-meta-top">
-            <span>{{ activePage ? pageLabel(activePage, selectedPageIndex) : "" }}</span>
+        <div class="editor-viewbar">
+          <button class="top-tool labeled" :aria-pressed="pagesPanelOpen" aria-controls="editor-pages" @click="togglePanel('pages')">
+            <AppIcon name="book" :size="17" />页面
+          </button>
+          <div v-if="activePage" class="canvas-meta-top">
+            <strong>{{ pageLabel(activePage, selectedPageIndex) }}</strong>
             <span>{{ pageSize.width }} × {{ pageSize.height }}</span>
+            <span>{{ activePage.ratio }}</span>
           </div>
-          <div class="canvas-stage" :style="{ minWidth: `${canvasWidth + 80}px`, minHeight: `${canvasHeight + 96}px` }" @pointerdown.self="clearSelection"><div
-            v-if="activePage"
-            class="page-surface"
-            v-media-background="activePage.background" :style="{
-              width: `${canvasWidth}px`,
-              height: `${canvasHeight}px`,
-              backgroundColor: activePage.backgroundColor}"
+          <span class="canvas-media-loading" role="status">素材加载中…</span>
+          <div v-if="activePage" class="canvas-media-error" role="alert">
+            <span>本页素材加载失败</span>
+            <button class="text-button" :disabled="!!gesture" @click="retryMedia(activePage)">重新加载</button>
+          </div>
+          <button class="top-tool labeled story-link" :disabled="busy" @click="router.push(`/create/book/${work.id}`)">
+            故事与分镜<AppIcon name="chevron-right" :size="15" />
+          </button>
+          <button class="top-tool labeled" :aria-pressed="propertiesPanelOpen && !aiPanelOpen" aria-controls="editor-properties" @click="togglePanel('properties')">
+            <AppIcon name="layers" :size="17" />属性与图层
+          </button>
+        </div>
+
+        <div
+          ref="canvasViewport" class="canvas-viewport" tabindex="0" role="region" aria-label="画布视口"
+          @pointerdown.self="clearSelection" @pointermove="moveGesture" @pointerup="endGesture"
+          @pointercancel="endGesture" @lostpointercapture="endGesture"
+        >
+          <div
+            class="canvas-stage"
+            :style="{ minWidth: `${canvasWidth + stageGutter.x}px`, minHeight: `${canvasHeight + stageGutter.y}px` }"
             @pointerdown.self="clearSelection"
           >
             <div
-              v-for="object in sortedObjects"
-              :key="object.id"
-              class="canvas-object"
-              :class="{ selected: selectedObjectID === object.id, locked: object.locked, [`is-${object.type}`]: true }"
-              :style="objectStyle(object)"
-              @pointerdown="beginDrag($event, object)"
-              @dblclick.stop="selectObject(object); rightTab = 'style'"
+              v-if="activePage"
+              :key="mediaAttempts.get(activePage)"
+              class="page-surface"
+              v-media-background="activePage.background"
+              :style="{ width: `${canvasWidth}px`, height: `${canvasHeight}px`, backgroundColor: activePage.backgroundColor }"
+              @pointerdown.self="clearSelection"
             >
-              <div v-if="object.type === 'text'" class="text-object" :style="textObjectStyle(object)">
-                {{ objectText(object) }}
+              <div
+                v-for="object in sortedObjects"
+                :key="object.id"
+                class="canvas-object"
+                :class="{ selected: selectedObjectID === object.id, locked: object.locked, [`is-${object.type}`]: true }"
+                :style="canvasObjectStyle(object, displayScale, 2)"
+                @pointerdown="beginDrag($event, object)"
+                @dblclick.stop="selectObject(object)"
+              >
+                <div v-if="object.type === 'text'" class="text-object" :style="canvasTextStyle(object.props, displayScale)">
+                  {{ objectText(object) }}
+                </div>
+                <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :style="{ objectFit: canvasImageFit(object.props.objectFit) }" :alt="object.name" draggable="false" />
+                <div v-else-if="object.type === 'shape'" class="shape-object" :style="canvasShapeStyle(object, displayScale)" />
+                <div v-else class="sticker-object" :style="canvasGlyphStyle(object.props, displayScale)">{{ object.props.glyph || "✦" }}</div>
+                <div v-if="selectedObjectID === object.id" class="selection-label">{{ object.name || objectKinds[object.type].label }}</div>
+                <button
+                  v-if="selectedObjectID === object.id && !object.locked"
+                  class="resize-handle" aria-label="调整大小" title="拖动调整大小，按回车编辑尺寸"
+                  @pointerdown.stop="beginResize($event, object)" @click.stop="!$event.detail && focusObjectSize()"
+                />
               </div>
-              <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :alt="object.name" draggable="false" />
-              <div v-else-if="object.type === 'shape'" class="shape-object" :style="objectShapeStyle(object)" />
-              <div v-else-if="object.type === 'sticker'" class="sticker-object" :style="{ color: objectColor(object), fontSize: `${Number(object.props.size ?? 64) * displayScale}px` }">{{ object.props.glyph || "✦" }}</div>
-              <div v-else class="sticker-object">✦</div>
-              <div v-if="selectedObjectID === object.id" class="selection-label">{{ object.name || object.type }}</div>
-              <button v-if="selectedObjectID === object.id && !object.locked" class="resize-handle" aria-label="调整大小" @pointerdown.stop="beginResize($event, object)" />
             </div>
-            <div v-if="!activePage.objects.length" class="canvas-empty-hint">
-              <span><AppIcon name="sparkles" :size="22" /></span>
-              <strong>这一页还很安静</strong>
-              <p>添加文字或图片，或者让 AI 为这一页画一幅场景。</p>
-              <button class="secondary-button" @click="openBatchPanel">一键生成全部页面</button>
-            </div>
-          </div>
-          </div>
-          <div class="canvas-bottom-meta">
-            <span>{{ activePage?.narration ? `${activePage.narration.length} 字旁白` : "还没有旁白" }}</span>
-            <span v-if="activePage?.audioStatus === 'ready'"><AppIcon name="mic" :size="12" /> 配音已准备</span>
-            <span v-if="activePage?.musicId"><AppIcon name="music" :size="12" /> 已选背景音乐</span>
           </div>
         </div>
+
+        <footer class="editor-footer">
+          <span class="page-progress">第 {{ pageProgress }} 页</span>
+          <div v-if="selectedObject" class="selection-info">
+            <strong :title="selectedObject.name">{{ selectedObject.name || objectKinds[selectedObject.type].label }}</strong>
+            <span>{{ Math.round(selectedObject.width) }} × {{ Math.round(selectedObject.height) }}</span>
+            <button v-if="!propertiesPanelOpen || aiPanelOpen || rightTab === 'page'" class="text-button" @click="showProperties('style')">编辑样式</button>
+          </div>
+          <div v-else-if="activePage && !activePage.objects.length && !activePage.background" class="canvas-empty-hint">
+            <span>空白页</span>
+            <button class="text-button" @click="openBatchPanel"><AppIcon name="sparkles" :size="15" />一键生成全部页面</button>
+          </div>
+          <div v-else class="canvas-bottom-meta">
+            <span>{{ activePage?.narration ? `${activePage.narration.length} 字旁白` : "还没有旁白" }}</span>
+            <span v-if="narrationURL && !narrationLoadFailed"><AppIcon name="mic" :size="14" />已配音</span>
+            <span v-if="activePage?.musicId"><AppIcon name="music" :size="14" />已选背景音乐</span>
+          </div>
+          <span v-if="doc.meta.style" class="editor-style-name" :title="doc.meta.style">{{ doc.meta.style }}</span>
+          <span v-if="selectedObject" class="editor-shortcuts">方向键微调 · Ctrl / ⌘ D 复制</span>
+        </footer>
       </section>
 
-      <aside v-show="propertiesPanelOpen" class="properties-panel" :inert="busy">
-        <div class="property-tabs">
-          <button :class="{ active: rightTab === 'page' }" @click="rightTab = 'page'">页面</button>
-          <button :class="{ active: rightTab === 'layers' }" @click="rightTab = 'layers'">图层</button>
-          <button :class="{ active: rightTab === 'style' }" :disabled="!selectedObject" @click="rightTab = 'style'">样式</button>
-          <button class="panel-close" aria-label="关闭属性面板" @click="propertiesPanelOpen = false"><AppIcon name="close" :size="16" /></button>
+      <aside id="editor-pages" v-show="pagesPanelOpen" class="pages-panel" aria-label="页面列表" :inert="busy || panelOverlay">
+        <div class="panel-head">
+          <span>页面</span>
+          <b :title="`当前权益最多支持 ${pageLimit} 页`">{{ pages.length }} / {{ pageLimit }}</b>
+          <button class="icon-button mini panel-close" aria-label="关闭页面面板" @click="pagesPanelOpen = false">
+            <AppIcon name="chevron-down" :size="16" />
+          </button>
+        </div>
+        <div ref="pageList" class="pages-list" role="group" aria-label="使用方向键切换页面"
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End" @keydown="onPageKeydown">
+          <button
+            v-for="({ page, scale, width, height }, index) in pageThumbnails" :key="page.id"
+            v-page-thumbnail :data-page-id="page.id" class="page-thumb"
+            :aria-current="selectedPageIndex === index ? 'page' : undefined"
+            :tabindex="selectedPageIndex === index ? 0 : -1" :class="{ active: selectedPageIndex === index }"
+            :aria-label="pageLabel(page, index)" @click="selectThumbnail(index, $event)"
+          >
+            <span class="thumb-frame media-frame" aria-hidden="true">
+              <span
+                v-if="selectedPageIndex === index || visibleThumbnails.has(page.id)"
+                :key="mediaAttempts.get(page)"
+                class="thumb-canvas" v-media-background="page.background"
+                :style="{ backgroundColor: page.backgroundColor, width: `${width}px`, height: `${height}px` }"
+              >
+                <span
+                  v-for="object in page.objects.filter((item) => item.visible)" :key="object.id"
+                  class="thumb-object" :style="canvasObjectStyle(object, scale)"
+                >
+                  <span v-if="object.type === 'text'" class="thumb-text" :style="canvasTextStyle(object.props, scale)">{{ objectText(object) }}</span>
+                  <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :style="{ objectFit: canvasImageFit(object.props.objectFit) }" alt="" draggable="false" />
+                  <span v-else-if="object.type === 'shape'" class="shape-object" :style="canvasShapeStyle(object, scale)" />
+                  <span v-else class="sticker-object" :style="canvasGlyphStyle(object.props, scale)">{{ object.props.glyph || "✦" }}</span>
+                </span>
+              </span>
+              <span class="media-failure">加载失败，重试</span>
+            </span>
+            <span class="thumb-label">
+              <strong>{{ pageLabel(page, index) }}</strong>
+              <AppIcon v-if="page.audioUrl?.trim()" name="mic" :size="13" />
+            </span>
+          </button>
+        </div>
+        <div class="pages-panel-foot">
+          <button :disabled="pageLimitReached" aria-label="添加页面" :title="pageLimitReached ? `已达 ${pageLimit} 页上限` : '添加页面'" @click="addPage()">
+            <AppIcon name="plus" :size="16" />添加页
+          </button>
+          <button :disabled="pageLimitReached" :title="pageLimitReached ? `已达 ${pageLimit} 页上限` : '复制当前页'" @click="duplicatePage">
+            <AppIcon name="copy" :size="16" />复制页
+          </button>
+        </div>
+      </aside>
+
+      <div v-if="panelOverlay" class="editor-panel-backdrop" aria-hidden="true" @click="closePanel" />
+      <aside
+        v-show="propertiesPanelOpen && !aiPanelOpen" id="editor-properties" ref="propertiesPanel"
+        class="properties-panel" tabindex="-1" aria-label="属性与图层" :inert="busy"
+      >
+        <div class="property-tabs" role="group" aria-label="属性分组">
+          <button :class="{ active: rightTab === 'page' }" :aria-pressed="rightTab === 'page'" @click="rightTab = 'page'">页面</button>
+          <button :class="{ active: rightTab === 'layers' }" :aria-pressed="rightTab === 'layers'" @click="rightTab = 'layers'">图层</button>
+          <button :class="{ active: rightTab === 'style' }" :aria-pressed="rightTab === 'style'" :disabled="!selectedObject" @click="rightTab = 'style'">样式</button>
+          <button class="panel-close" aria-label="关闭属性面板" @click="closePanel"><AppIcon name="close" :size="17" /></button>
         </div>
 
         <div v-if="rightTab === 'page' && activePage" class="property-content">
           <section class="property-section">
-            <div class="property-title"><h3>页面设置</h3><button class="icon-button mini" :disabled="pages.length <= 1" aria-label="删除当前页面" @click="deletePage"><AppIcon name="trash" :size="16" /></button></div>
-            <label class="field compact"><span>页面类型</span><select v-model="activePage.kind"><option value="cover">封面</option><option value="page">内页</option><option value="back-cover">封底</option></select></label>
-            <div class="field compact"><span>画面比例</span><div class="ratio-grid compact-ratios"><button v-for="ratio in editorRatios" :key="ratio" :class="{ active: activePage.ratio === ratio }" @click="changePageRatio(ratio)">{{ ratio }}</button></div></div>
-            <label class="field compact"><span>背景颜色</span><div class="color-field"><input v-model="activePage.backgroundColor" type="color" /><input v-model="activePage.backgroundColor" /></div></label>
-            <button class="property-upload" :disabled="filesUploading" @click="openAssetPicker('background')"><AppIcon name="image" :size="15" /> 从素材库选择背景</button><button class="property-upload" @click="backgroundInput?.click()"><AppIcon name="upload" :size="15" /> 替换页面背景</button><input ref="backgroundInput" type="file" hidden accept="image/*" @change="onBackgroundUpload" />
+            <div class="property-title">
+              <h3>页面设置</h3>
+              <button class="icon-button mini" :disabled="pages.length <= 1" aria-label="删除当前页面" title="删除当前页面" @click="deletePage">
+                <AppIcon name="trash" :size="16" />
+              </button>
+            </div>
+            <label class="field compact">
+              <span>页面类型</span>
+              <select v-model="activePage.kind"><option value="cover">封面</option><option value="page">内页</option><option value="back-cover">封底</option></select>
+            </label>
+            <div class="field compact">
+              <span>画面比例</span>
+              <div class="ratio-grid compact-ratios" role="group" aria-label="画面比例">
+                <button
+                  v-for="ratio in editorRatios" :key="ratio" :class="{ active: activePage.ratio === ratio }"
+                  :aria-pressed="activePage.ratio === ratio" :title="RATIO_SIZES[ratio].label" @click="changePageRatio(ratio)"
+                >
+                  <i aria-hidden="true" :style="{ width: `${RATIO_SIZES[ratio].width / 64}px`, height: `${RATIO_SIZES[ratio].height / 64}px` }" />
+                  {{ ratio }}
+                </button>
+              </div>
+            </div>
+            <div class="field compact">
+              <span>背景颜色</span>
+              <div class="color-field">
+                <input v-model="activePage.backgroundColor" type="color" aria-label="选择背景颜色" />
+                <input v-model="activePage.backgroundColor" aria-label="背景颜色" />
+              </div>
+            </div>
+            <div class="property-pair">
+              <button class="property-upload" :disabled="filesUploading" aria-label="从素材库选择背景" @click="openAssetPicker('background')">
+                <AppIcon name="image" :size="16" />素材库背景
+              </button>
+              <button class="property-upload" @click="backgroundInput?.click()"><AppIcon name="upload" :size="16" />替换页面背景</button>
+              <input ref="backgroundInput" type="file" hidden accept="image/*" @change="onBackgroundUpload" />
+            </div>
           </section>
           <section class="property-section">
-            <div class="property-title"><h3>旁白与声音</h3><span class="badge" :class="activePage.audioStatus === 'ready' ? 'success' : 'draft'">{{ activePage.audioStatus === "ready" ? "已准备" : "待生成" }}</span></div>
-            <div v-if="catalogError" class="editor-inline-error" role="alert"><p>{{ catalogError }}</p><button class="text-button" @click="loadAudioCatalog">重试声音列表</button></div>
-            <label class="field compact"><span>这一页的旁白 <b>{{ activePage.narration.length }}/300</b></span><textarea v-model="activePage.narration" maxlength="300" rows="4" placeholder="这一页想读出的话……" /></label>
-            <label class="field compact"><span>朗读音色</span><select v-model="activePage.audioVoiceId"><option value="">默认音色</option><option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }}</option></select></label>
-            <button class="voice-preview-button" :disabled="narrating || !activePage.narration" @click="generateNarration"><AppIcon :name="narrating ? 'refresh' : 'mic'" :size="16" :class="{ spin: narrating }" />{{ narrating ? "正在生成旁白…" : activePage.audioStatus === "ready" ? "重新生成旁白" : "生成旁白" }}</button>
-            <button class="voice-preview-button soft" :disabled="!activePage.narration" @click="speak(activePage.narration)"><AppIcon name="play" :size="15" /> 浏览器试听</button>
-            <audio v-if="activePage.audioUrl" class="editor-tts-audio" v-media-src="activePage.audioUrl" controls preload="metadata" />
+            <div class="property-title">
+              <h3>旁白与声音</h3>
+              <span v-if="narrationLoadFailed" class="badge draft">加载失败</span>
+              <span v-else class="badge" :class="narrationURL ? 'success' : 'draft'">{{ narrationURL ? "已配音" : "待生成" }}</span>
+            </div>
+            <div v-if="catalogLoading" class="editor-inline-note" role="status">正在加载音色与音乐…</div>
+            <div v-else-if="catalogError" class="editor-inline-error" role="alert">
+              <p>{{ catalogError }}</p><button class="text-button" @click="loadAudioCatalog">重试声音列表</button>
+            </div>
+            <label class="field compact">
+              <span>这一页的旁白 <b>{{ activePage.narration.length }}/300</b></span>
+              <textarea v-model="activePage.narration" maxlength="300" rows="3" placeholder="这一页想读出的话……" />
+            </label>
+            <label class="field compact">
+              <span>朗读音色</span>
+              <select v-model="narrationVoiceId" :disabled="!voiceCatalogReady" :aria-describedby="missingVoice && voiceCatalogReady ? 'voice-unavailable' : undefined">
+                <option value="">默认音色</option>
+                <option v-if="missingVoice" :value="narrationVoiceId" disabled>
+                  {{ catalogLoading ? "正在加载原音色…" : voiceCatalogReady ? "原音色不可用" : "原音色待确认" }}
+                </option>
+                <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }}</option>
+              </select>
+            </label>
+            <p v-if="missingVoice && voiceCatalogReady" id="voice-unavailable" class="editor-inline-error" role="alert">原音色不可用，请重新选择朗读音色。</p>
+            <div class="property-pair">
+              <button class="voice-preview-button" :disabled="narrating || !activePage.narration.trim() || !voiceCatalogReady || missingVoice" @click="generateNarration">
+                <AppIcon :name="narrating ? 'refresh' : 'mic'" :size="16" :class="{ spin: narrating }" />
+                {{ narrating ? "正在生成旁白…" : narrationURL ? "重新生成旁白" : "生成旁白" }}
+              </button>
+              <button class="voice-preview-button soft" :disabled="!activePage.narration" @click="speak(activePage.narration)">
+                <AppIcon name="play" :size="15" />浏览器试听
+              </button>
+            </div>
+            <div v-if="narrationLoadFailed" class="editor-inline-error" role="alert">
+              <p>本页旁白加载失败</p>
+              <button class="text-button" @click="narrationLoadFailed = false">重新加载旁白</button>
+            </div>
+            <audio v-else-if="narrationURL" :key="narrationURL" class="editor-tts-audio" v-media-src="narrationURL"
+              controls preload="metadata" aria-label="本页旁白" @error="narrationLoadFailed = true" />
           </section>
           <section class="property-section">
             <div class="property-title"><h3>背景音乐</h3><span class="muted-label">{{ currentMusic?.title || "未选择" }}</span></div>
-            <div class="music-mini-list">
+            <p v-if="!music.length && !catalogLoading && !catalogError" class="editor-inline-note">暂无可用的背景音乐</p>
+            <div v-else class="music-mini-list">
               <button v-for="item in music" :key="item.id" :aria-pressed="activePage.musicId === item.id" :class="{ active: activePage.musicId === item.id }" @click="selectMusic(item)">
                 <span class="music-icon"><AppIcon name="music" :size="15" /></span>
                 <span><strong>{{ item.title }}</strong><small>{{ item.mood }} · {{ Math.floor(item.durationSeconds / 60) }}:{{ String(item.durationSeconds % 60).padStart(2, "0") }}</small></span>
@@ -1842,69 +2134,162 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
           <section class="property-section">
             <div class="property-title"><h3>图层</h3><span class="muted-label">{{ layerObjects.length }} 个对象</span></div>
             <div v-if="layerObjects.length" class="layer-list">
-              <div v-for="object in layerObjects" :key="object.id" class="layer-row" :class="{ active: selectedObjectID === object.id, hidden: !object.visible }">
-                <button class="layer-select" :aria-pressed="selectedObjectID === object.id" @click="selectedObjectID = object.id"><AppIcon :name="object.type === 'text' ? 'type' : object.type === 'image' ? 'image' : object.type === 'shape' ? 'square' : 'star'" :size="17" /><span class="layer-name">{{ object.name || object.type }}</span></button>
-                <button class="layer-control" :aria-label="`${object.visible ? '隐藏' : '显示'}图层：${object.name}`" @click="toggleVisible(object)"><AppIcon :name="object.visible ? 'eye' : 'eye-off'" :size="16" /></button>
-                <button class="layer-control" :aria-label="`${object.locked ? '解锁' : '锁定'}图层：${object.name}`" @click="toggleLocked(object)"><AppIcon :name="object.locked ? 'lock' : 'unlock'" :size="16" /></button>
+              <div
+                v-for="object in layerObjects" :key="object.id" class="layer-row"
+                :class="{ active: selectedObjectID === object.id, hidden: !object.visible, locked: object.locked }"
+              >
+                <button class="layer-select" :title="object.name" :aria-pressed="selectedObjectID === object.id" @click="selectedObjectID = object.id">
+                  <AppIcon :name="objectKinds[object.type].icon" :size="18" />
+                  <span class="layer-name">{{ object.name || objectKinds[object.type].label }}</span>
+                </button>
+                <button
+                  class="layer-control" :aria-label="`${object.visible ? '隐藏' : '显示'}图层：${object.name || objectKinds[object.type].label}`"
+                  :title="object.visible ? '隐藏图层' : '显示图层'" @click="toggleVisible(object)"
+                >
+                  <AppIcon :name="object.visible ? 'eye' : 'eye-off'" :size="17" />
+                </button>
+                <button
+                  class="layer-control" :aria-label="`${object.locked ? '解锁' : '锁定'}图层：${object.name || objectKinds[object.type].label}`"
+                  :title="object.locked ? '解锁图层' : '锁定图层'" @click="toggleLocked(object)"
+                >
+                  <AppIcon :name="object.locked ? 'lock' : 'unlock'" :size="17" />
+                </button>
               </div>
             </div>
-            <div v-else class="small-empty">这一页还没有图层</div>
+            <div v-else class="small-empty">
+              <AppIcon name="layers" :size="24" />
+              <strong>这一页还没有图层</strong>
+              <button class="text-button" @click="addTextObject">添加文字</button>
+            </div>
           </section>
           <section v-if="selectedObject" class="property-section layer-order-section">
-            <div class="property-title"><h3>图层顺序</h3></div>
+            <div class="property-title"><h3>图层顺序</h3><span class="muted-label">层级 {{ selectedObject.zIndex }}</span></div>
             <label class="field compact"><span>图层名称</span><input v-model="selectedObject.name" maxlength="60" :disabled="selectedObject.locked" /></label>
-            <div class="layer-actions"><button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, 1)">上移一层</button><button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, -1)">下移一层</button><button :disabled="selectedObject.locked" class="danger-text" @click="deleteSelectedObject">删除对象</button><button @click="showProperties('style')">编辑样式</button></div>
+            <div class="layer-actions">
+              <button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, 1)"><AppIcon name="chevron-up" :size="16" />上移一层</button>
+              <button :disabled="selectedObject.locked || selectedObject.zIndex === 0" @click="moveLayer(selectedObject, -1)"><AppIcon name="chevron-down" :size="16" />下移一层</button>
+              <button @click="showProperties('style')"><AppIcon name="palette" :size="16" />编辑样式</button>
+              <button :disabled="selectedObject.locked" class="danger-text" @click="deleteSelectedObject"><AppIcon name="trash" :size="16" />删除对象</button>
+            </div>
           </section>
         </div>
 
         <div v-else-if="rightTab === 'style' && selectedObject" class="property-content">
           <section class="property-section">
-            <div class="property-title"><h3>{{ selectedObject.name || "对象样式" }}</h3><button class="icon-button mini" :aria-label="selectedObject.locked ? '解锁对象' : '锁定对象'" @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'lock' : 'unlock'" :size="16" /></button></div>
+            <div class="property-title">
+              <h3>{{ selectedObject.name || "对象样式" }}</h3>
+              <button class="icon-button mini" :aria-label="selectedObject.locked ? '解锁对象' : '锁定对象'" @click="toggleLocked(selectedObject)">
+                <AppIcon :name="selectedObject.locked ? 'lock' : 'unlock'" :size="16" />
+              </button>
+            </div>
             <p v-if="selectedObject.locked" class="editor-inline-note">图层已锁定，解锁后可修改样式或位置。</p>
-            <fieldset class="object-fields" :disabled="selectedObject.locked">
-            <template v-if="selectedObject.type === 'text'">
-              <label class="field compact"><span>文字内容</span><textarea :value="objectText(selectedObject)" rows="4" @input="updateObjectProp('text', inputValue($event))" /></label>
-              <div class="field compact"><span>字体</span><select :value="stringProp(selectedObject, 'fontFamily', 'Noto Serif SC')" @change="updateObjectProp('fontFamily', inputValue($event))"><option value="Noto Serif SC">思源宋体</option><option value="Noto Sans SC">思源黑体</option><option value="KaiTi">楷体</option><option value="SimSun">宋体</option><option value="Microsoft YaHei">微软雅黑</option></select></div>
-              <div class="field-row">
-                <label class="field compact"><span>字号</span><input :value="numberProp(selectedObject, 'fontSize', 42)" type="number" min="8" max="180" @input="updateObjectProp('fontSize', inputNumber($event))" /></label>
-                <label class="field compact"><span>颜色</span><div class="color-field"><input :value="objectColor(selectedObject)" type="color" @input="updateObjectProp('color', inputValue($event))" /><input :value="objectColor(selectedObject)" @input="updateObjectProp('color', inputValue($event))" /></div></label>
+            <p v-if="!selectedObject.visible" class="editor-inline-note">
+              此图层已隐藏。<button class="text-button" @click="toggleVisible(selectedObject)">显示图层</button>
+            </p>
+            <div v-if="activePage && selectedObject.visible && selectedObject.type === 'image'" class="selected-image-preview media-frame">
+              <img :key="mediaAttempts.get(activePage)" v-media-src="objectImageURL(selectedObject)" :alt="selectedObject.name" />
+              <div class="media-failure" role="status">
+                图片加载失败
+                <button class="text-button" :disabled="!!gesture" @click="retryMedia(activePage)">重试预览</button>
               </div>
-              <div class="field compact"><span>对齐</span><div class="segmented style-segmented"><button :class="{ active: objectAlign(selectedObject) === 'left' }" @click="updateObjectProp('align', 'left')">左</button><button :class="{ active: objectAlign(selectedObject) === 'center' }" @click="updateObjectProp('align', 'center')">中</button><button :class="{ active: objectAlign(selectedObject) === 'right' }" @click="updateObjectProp('align', 'right')">右</button></div></div>
-              <label class="field compact"><span>行高</span><input :value="numberProp(selectedObject, 'lineHeight', 1.35)" type="range" min="1" max="2.4" step="0.05" @input="updateObjectProp('lineHeight', inputNumber($event))" /></label>
-            </template>
-            <template v-else-if="selectedObject.type === 'shape'">
-              <label class="field compact"><span>填充颜色</span><div class="color-field"><input :value="stringProp(selectedObject, 'fill', '#F3C9A7')" type="color" @input="updateObjectProp('fill', inputValue($event))" /><input :value="stringProp(selectedObject, 'fill', '#F3C9A7')" @input="updateObjectProp('fill', inputValue($event))" /></div></label>
-              <label class="field compact"><span>圆角</span><input :value="numberProp(selectedObject, 'borderRadius', 22)" type="range" min="0" max="120" @input="updateObjectProp('borderRadius', inputNumber($event))" /></label>
-            </template>
-            <template v-else-if="selectedObject.type === 'image'">
-              <div class="selected-image-preview"><img v-media-src="objectImageURL(selectedObject)" :alt="selectedObject.name" /></div>
-              <button class="property-upload" @click="replaceInput?.click()"><AppIcon name="upload" :size="15" /> 替换图片</button><input ref="replaceInput" type="file" hidden accept="image/*" @change="onReplaceImage" />
-            </template>
-            <template v-else>
-              <label class="field compact"><span>贴纸字符</span><input :value="stringProp(selectedObject, 'glyph', '✦')" maxlength="4" @input="updateObjectProp('glyph', inputValue($event))" /></label>
-              <label class="field compact"><span>颜色</span><div class="color-field"><input :value="objectColor(selectedObject)" type="color" @input="updateObjectProp('color', inputValue($event))" /><input :value="objectColor(selectedObject)" @input="updateObjectProp('color', inputValue($event))" /></div></label>
-            </template>
-            <div class="field-row">
-              <label class="field compact"><span>X</span><input :value="Math.round(selectedObject.x)" type="number" @input="setSelectedNumber('x', $event)" /></label>
-              <label class="field compact"><span>Y</span><input :value="Math.round(selectedObject.y)" type="number" @input="setSelectedNumber('y', $event)" /></label>
             </div>
-            <div class="field-row">
-              <label class="field compact"><span>宽</span><input :value="Math.round(selectedObject.width)" type="number" @input="setSelectedNumber('width', $event)" /></label>
-              <label class="field compact"><span>高</span><input :value="Math.round(selectedObject.height)" type="number" @input="setSelectedNumber('height', $event)" /></label>
-            </div>
-            <div class="field-row">
-              <label class="field compact"><span>旋转</span><input :value="Math.round(selectedObject.rotation)" type="range" min="-180" max="180" @input="setSelectedNumber('rotation', $event)" /></label>
-              <label class="field compact"><span>层级</span><input :value="selectedObject.zIndex" type="number" min="0" @input="setSelectedNumber('zIndex', $event)" /></label>
-            </div>
+            <fieldset class="object-fields" :disabled="selectedObject.locked">
+              <template v-if="selectedObject.type === 'text'">
+                <label class="field compact">
+                  <span>文字内容</span>
+                  <textarea ref="textInput" :value="objectText(selectedObject)" rows="4" @input="updateObjectProp('text', inputValue($event))" />
+                </label>
+                <label class="field compact">
+                  <span>字体</span>
+                  <select :value="selectedFont" @change="updateObjectProp('fontFamily', inputValue($event))">
+                    <option v-if="!fontChoices.some((font) => font.value === selectedFont)" :value="selectedFont">{{ selectedFont }}</option>
+                    <option v-for="font in fontChoices" :key="font.value" :value="font.value">{{ font.label }}</option>
+                  </select>
+                </label>
+                <div class="field-row text-appearance">
+                  <label class="field compact">
+                    <span>字号</span>
+                    <input :value="numberProp(selectedObject, 'fontSize', 36)" type="number" min="8" max="180" @input="updateObjectProp('fontSize', inputNumber($event))" />
+                  </label>
+                  <div class="field compact">
+                    <span>颜色</span>
+                    <div class="color-field">
+                      <input :value="objectColor(selectedObject)" type="color" aria-label="选择文字颜色" @input="updateObjectProp('color', inputValue($event))" />
+                      <input :value="objectColor(selectedObject)" aria-label="文字颜色" @input="updateObjectProp('color', inputValue($event))" />
+                    </div>
+                  </div>
+                </div>
+                <div class="field compact">
+                  <span>对齐</span>
+                  <div class="segmented style-segmented" role="group" aria-label="对齐">
+                    <button
+                      v-for="(label, align) in { left: '左', center: '中', right: '右' }" :key="align"
+                      :class="{ active: objectAlign(selectedObject) === align }" :aria-pressed="objectAlign(selectedObject) === align"
+                      @click="updateObjectProp('align', align)"
+                    >{{ label }}</button>
+                  </div>
+                </div>
+                <label class="field compact">
+                  <span>行高 <b>{{ numberProp(selectedObject, 'lineHeight', 1.35) }}</b></span>
+                  <input :value="numberProp(selectedObject, 'lineHeight', 1.35)" type="range" min="1" max="2.4" step="0.05" @input="updateObjectProp('lineHeight', inputNumber($event))" />
+                </label>
+              </template>
+              <template v-else-if="selectedObject.type === 'shape'">
+                <div class="field compact">
+                  <span>填充颜色</span>
+                  <div class="color-field">
+                    <input :value="stringProp(selectedObject, 'fill', '#F3C9A7')" type="color" aria-label="选择填充颜色" @input="updateObjectProp('fill', inputValue($event))" />
+                    <input :value="stringProp(selectedObject, 'fill', '#F3C9A7')" aria-label="填充颜色" @input="updateObjectProp('fill', inputValue($event))" />
+                  </div>
+                </div>
+                <label class="field compact">
+                  <span>圆角 <b>{{ numberProp(selectedObject, 'borderRadius', 22) }} px</b></span>
+                  <input :value="numberProp(selectedObject, 'borderRadius', 22)" type="range" min="0" max="120" @input="updateObjectProp('borderRadius', inputNumber($event))" />
+                </label>
+              </template>
+              <template v-else-if="selectedObject.type === 'image'">
+                <button class="property-upload" @click="replaceInput?.click()"><AppIcon name="upload" :size="15" />替换图片</button>
+                <input ref="replaceInput" type="file" hidden accept="image/*" @change="onReplaceImage" />
+              </template>
+              <template v-else>
+                <label class="field compact"><span>贴纸字符</span><input :value="stringProp(selectedObject, 'glyph', '✦')" maxlength="4" @input="updateObjectProp('glyph', inputValue($event))" /></label>
+                <div class="field compact">
+                  <span>颜色</span>
+                  <div class="color-field">
+                    <input :value="objectColor(selectedObject)" type="color" aria-label="选择贴纸颜色" @input="updateObjectProp('color', inputValue($event))" />
+                    <input :value="objectColor(selectedObject)" aria-label="贴纸颜色" @input="updateObjectProp('color', inputValue($event))" />
+                  </div>
+                </div>
+              </template>
+              <h4 class="geometry-title">位置与尺寸</h4>
+              <div class="field-row">
+                <label class="field compact"><span>X</span><input :value="Math.round(selectedObject.x)" type="number" @input="setSelectedNumber('x', $event)" /></label>
+                <label class="field compact"><span>Y</span><input :value="Math.round(selectedObject.y)" type="number" @input="setSelectedNumber('y', $event)" /></label>
+              </div>
+              <div class="field-row">
+                <label class="field compact"><span>宽</span><input ref="widthInput" :value="Math.round(selectedObject.width)" type="number" @input="setSelectedNumber('width', $event)" /></label>
+                <label class="field compact"><span>高</span><input :value="Math.round(selectedObject.height)" type="number" @input="setSelectedNumber('height', $event)" /></label>
+              </div>
+              <div class="field-row">
+                <label class="field compact"><span>旋转 <b>{{ Math.round(selectedObject.rotation) }}°</b></span><input :value="Math.round(selectedObject.rotation)" type="range" min="-180" max="180" @input="setSelectedNumber('rotation', $event)" /></label>
+                <label class="field compact"><span>层级</span><input :value="selectedObject.zIndex" type="number" min="0" @input="setSelectedNumber('zIndex', $event)" /></label>
+              </div>
             </fieldset>
           </section>
-          <section class="property-section object-actions"><button @click="duplicateSelectedObject"><AppIcon name="copy" :size="14" /> 复制</button><button @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'unlock' : 'lock'" :size="14" /> {{ selectedObject.locked ? "解锁" : "锁定" }}</button><button class="danger-text" @click="deleteSelectedObject"><AppIcon name="trash" :size="14" /> 删除</button></section>
+          <section class="property-section object-actions">
+            <button @click="duplicateSelectedObject"><AppIcon name="copy" :size="15" />复制</button>
+            <button @click="toggleLocked(selectedObject)"><AppIcon :name="selectedObject.locked ? 'unlock' : 'lock'" :size="15" />{{ selectedObject.locked ? "解锁" : "锁定" }}</button>
+            <button :disabled="selectedObject.locked" class="danger-text" @click="deleteSelectedObject"><AppIcon name="trash" :size="15" />删除</button>
+          </section>
         </div>
       </aside>
 
       <Transition name="fade">
-        <aside v-if="aiPanelOpen" class="ai-drawer">
-          <header><div><p class="eyebrow">AI 画面创作</p><h3>生成这一页</h3></div><button class="icon-button" :disabled="aiGenerating || batchGenerating" aria-label="关闭画面生成" @click="aiPanelOpen = false"><AppIcon name="close" :size="17" /></button></header>
+        <aside v-if="aiPanelOpen" ref="aiDrawer" class="ai-drawer" tabindex="-1" aria-label="AI 画面创作">
+          <header>
+            <h3><AppIcon name="sparkles" :size="19" />AI 画面创作</h3>
+            <button class="icon-button" :disabled="busy" aria-label="关闭画面生成" @click="closePanel"><AppIcon name="close" :size="17" /></button>
+          </header>
           <div class="ai-drawer-body">
             <p v-if="aiError" class="form-error" role="alert">{{ aiError }}</p>
             <label class="field"><span>画面描述</span><textarea v-model="aiPrompt" :disabled="busy" rows="5" placeholder="例如：月光下，小满和纸鹤站在云朵邮局门口，远处有一盏温暖的灯……" /></label>
@@ -1915,12 +2300,12 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
             <p v-if="sceneEstimate && !sceneEstimate.canRun" class="editor-inline-error">{{ sceneEstimate.blockedReason || '当前积分不足' }}</p>
             <button class="ai-generate-submit" :disabled="busy || sceneEstimateLoading || !sceneEstimate?.canRun" @click="generateScene"><AppIcon :name="aiGenerating ? 'refresh' : 'sparkles'" :size="17" :class="{ spin: aiGenerating }" />{{ aiGenerating ? "正在生成画面…" : sceneEstimateLoading ? "计算积分中…" : sceneEstimate ? `生成场景 · ${sceneEstimate.cost} 积分` : '积分暂不可用' }}</button>
             <div class="ai-batch-block">
-              <div class="ai-batch-head"><strong>一键生成全部页面</strong><button class="ghost-button small" :disabled="batchLoading" @click="openBatchPanel">{{ batchLoading ? "计算中…" : "刷新预估" }}</button></div>
+              <div class="ai-batch-head"><strong>一键生成全部页面</strong><button class="ghost-button small" :disabled="busy || batchLoading" @click="openBatchPanel">{{ batchLoading ? "计算中…" : "刷新预估" }}</button></div>
               <div v-if="batchEstimate" class="ai-batch-summary"><span>{{ batchEstimate.pageCount }} 页 · 每页 {{ batchEstimate.costPerPage }} 积分</span><strong>{{ batchEstimate.totalCost }} 积分</strong></div>
-              <div v-if="batchEstimate && !batchEstimate.canRun" class="ai-batch-warning">余额 {{ batchEstimate.balance }} 积分不足，请先充值或减少页面。</div>
+              <div v-if="batchEstimate && !batchEstimate.canRun" class="ai-batch-warning">{{ batchEstimate.blockedReason || `余额 ${batchEstimate.balance} 积分不足，请先充值或减少页面。` }}</div>
               <div v-if="batchGenerating" class="ai-generation-progress"><div><span>批量生成中</span><b>{{ batchProgress.done }} / {{ batchProgress.total }}</b></div><div class="job-progress-track"><i :style="{ width: `${batchProgress.total ? Math.round((batchProgress.done / batchProgress.total) * 100) : 0}%` }" /></div></div>
               <button v-if="batchGenerating" class="ghost-button small batch-cancel-button" :disabled="batchCanceling" @click="cancelBatchGeneration"><AppIcon name="close" :size="13" />{{ batchCanceling ? "取消中…" : `取消整批生成（${batchJobIDs.length} 个任务）` }}</button>
-              <button class="ai-generate-submit secondary" :disabled="batchGenerating || batchLoading || !batchEstimate?.canRun" @click="generateAllPages"><AppIcon :name="batchGenerating ? 'refresh' : 'layers'" :size="16" :class="{ spin: batchGenerating }" />{{ batchGenerating ? "正在批量生成…" : "一键生成全部页面" }}</button>
+              <button class="ai-generate-submit secondary" :disabled="busy || batchLoading || !batchEstimate?.canRun" @click="generateAllPages"><AppIcon :name="batchGenerating ? 'refresh' : 'layers'" :size="16" :class="{ spin: batchGenerating }" />{{ batchGenerating ? "正在批量生成…" : "一键生成全部页面" }}</button>
             </div>
             <div class="ai-drawer-tip"><AppIcon name="shield" :size="14" /><span>生成会替换页面背景，参考当前角色设定。建议先保存需要保留的版本。</span></div>
           </div>
@@ -1928,24 +2313,30 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
       </Transition>
     </div>
 
-    <footer class="editor-footer">
-      <span><AppIcon name="cloud" :size="14" /> {{ saveLabel }}</span>
-      <span>{{ pageProgress }} · {{ doc.meta.ratio }} · {{ doc.meta.style }}</span>
-      <span class="editor-shortcuts">Ctrl / ⌘：S 保存 · Z 撤销 · D 复制 · +/- 缩放</span>
-    </footer>
-
     <AppModal :open="previewOpen" :title="`预览 · ${doc.meta.title}`" fullscreen @close="closePreview">
+        <template #header><h2 class="editor-preview-title" :title="doc.meta.title">预览 · {{ doc.meta.title }}</h2></template>
         <div class="editor-preview" @keydown="onPreviewKeydown">
           <div class="preview-ratio-switcher" role="group" aria-label="预览画面比例"><button :class="{ active: !previewRatio }" :aria-pressed="!previewRatio" @click="previewRatio = ''">原比例</button><button v-for="ratio in editorRatios" :key="ratio" :class="{ active: previewRatio === ratio }" :aria-pressed="previewRatio === ratio" @click="previewRatio = ratio">{{ ratio }}</button></div>
           <div v-if="previewRatioChanged" class="preview-reflow-note"><AppIcon name="layers" :size="15" /> 正在以 {{ activePreviewRatio }} 临时预览。比例变化可能需要回到编辑器重新排版文字和图片。</div>
-          <div class="preview-stage">
+          <div v-if="previewPageData" class="preview-media-error" role="alert">
+            本页部分图片加载失败
+            <button type="button" class="text-button" @click="retryMedia(previewPageData)">重新加载预览图片</button>
+          </div>
+          <div class="preview-stage" :style="{ '--preview-ratio': previewPageSize.width / previewPageSize.height }">
             <button class="preview-arrow" :disabled="previewIndex === 0" aria-label="上一页" @click="turnPreview(-1)"><AppIcon name="chevron-left" :size="28" /></button>
-            <div v-if="previewPageData" class="preview-page" v-media-background="previewPageData.background" :style="{ width: `${previewWidth}px`, aspectRatio: `${previewPageSize.width}/${previewPageSize.height}`, backgroundColor: previewPageData.backgroundColor}">
-              <div v-for="object in previewObjects" :key="object.id" class="preview-object" :style="previewObjectStyle(object)">
-                <div v-if="object.type === 'text'" :style="previewTextObjectStyle(object)">{{ objectText(object) }}</div>
-                <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :alt="object.name" />
-                <div v-else-if="object.type === 'shape'" :style="{ width: '100%', height: '100%', background: String(object.props.fill || '#F3C9A7'), borderRadius: `${Number(object.props.borderRadius ?? 22) * previewWidth / previewPageSize.width}px` }" />
-                <div v-else :style="{ color: objectColor(object), fontSize: `${Number(object.props.size || 64) * previewWidth / previewPageSize.width}px` }">{{ object.props.glyph || "✦" }}</div>
+            <div
+              v-if="previewPageData"
+              :key="`${previewPageData.id}-${mediaAttempts.get(previewPageData) ?? 0}`"
+              ref="previewPageElement"
+              class="preview-page"
+              v-media-background="previewPageData.background"
+              :style="{ backgroundColor: previewPageData.backgroundColor }"
+            >
+              <div v-for="object in previewObjects" :key="object.id" class="preview-object" :style="canvasObjectStyle(object, previewScale)">
+                <div v-if="object.type === 'text'" :style="canvasTextStyle(object.props, previewScale)">{{ objectText(object) }}</div>
+                <img v-else-if="object.type === 'image'" v-media-src="objectImageURL(object)" :style="{ objectFit: canvasImageFit(object.props.objectFit) }" :alt="object.name" />
+                <div v-else-if="object.type === 'shape'" :style="canvasShapeStyle(object, previewScale)" />
+                <div v-else :style="canvasGlyphStyle(object.props, previewScale)">{{ object.props.glyph || "✦" }}</div>
               </div>
             </div>
             <button class="preview-arrow" :disabled="previewIndex >= pages.length - 1" aria-label="下一页" @click="turnPreview(1)"><AppIcon name="chevron-right" :size="28" /></button>
@@ -1959,35 +2350,41 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
     </AppModal>
 
     <AppModal :open="exportOpen" title="导出作品" :closable="!exportGenerating && !exportChecking" width="760px" @close="exportOpen = false">
-      <div class="export-grid" :inert="exportGenerating || exportNeedsCheck || exportChecking">
+      <div v-if="!exportArtifact" class="export-grid" :inert="exportGenerating || exportNeedsCheck || exportChecking">
         <button v-for="format in exportFormats" :key="format.value" class="export-format" :aria-pressed="exportFormat === format.value" :class="{ active: exportFormat === format.value, locked: memberLevel < format.level }" @click="chooseExportFormat(format)">
           <span class="export-icon"><AppIcon :name="format.icon" :size="22" /></span>
           <span><strong>{{ format.label }}</strong><small>{{ memberLevel < format.level ? (format.level >= 3 ? "需要全能版" : "需要畅享版") : format.detail }}</small></span>
-          <i>{{ exportFormat === format.value ? "✓" : "" }}</i>
+          <i aria-hidden="true"><AppIcon v-if="exportFormat === format.value" name="check" :size="14" /></i>
         </button>
       </div>
-      <div class="export-options" :inert="exportGenerating || exportNeedsCheck || exportChecking">
+      <div v-if="!exportArtifact" class="export-options" :inert="exportGenerating || exportNeedsCheck || exportChecking">
         <label class="field compact"><span>清晰度</span><select v-model="exportResolution"><option value="720p">标准 720P</option><option value="1080p">高清 1080P</option><option value="2k">超清 2K</option><option value="4k" :disabled="memberLevel < 3">专业 4K（全能版）</option></select></label>
         <label class="setting-check"><input v-model="exportWatermark" type="checkbox" :disabled="memberLevel < 2" /><span><strong>{{ memberLevel >= 2 && session.user?.exportWatermark ? "添加自定义水印" : "添加星页水印" }}</strong><small>{{ memberLevel < 2 ? "当前权益导出会强制带平台水印" : session.user?.exportWatermark ? `将使用「${session.user.exportWatermark}」` : "可在个人资料中设置自定义水印" }}</small></span></label>
       </div>
       <p v-if="exportError" class="editor-inline-error" role="alert">{{ exportError }}</p>
-      <p v-if="exportNeedsCheck" class="modal-foot-note">已保留原请求标识，查询不会重复创建导出。<button class="text-button" :disabled="exportChecking || exportGenerating" @click="inspectExport">{{ exportChecking ? '查询中…' : '查询原导出任务' }}</button></p>
+      <p v-if="exportNeedsCheck && !exportGenerating" class="modal-foot-note">
+        已保留原请求标识，查询不会重复创建导出。
+        <button class="text-button" :disabled="exportChecking" @click="inspectExport">{{ exportChecking ? '查询中…' : '查询原导出任务' }}</button>
+      </p>
       <p v-if="exportJob?.output?.sourceRevision" class="modal-foot-note">导出使用已保存的版本 {{ exportJob.output.sourceRevision }}，后续编辑会保留在当前草稿。</p>
-      <div v-if="exportEstimateError" class="editor-inline-error" role="alert"><p>{{ exportEstimateError }}</p><button class="text-button" @click="refreshExportEstimate">重新计算积分</button></div>
-      <p v-if="exportEstimate && !exportEstimate.canRun" class="editor-inline-error">{{ exportEstimate.blockedReason || "当前余额不足" }}</p>
+      <div v-if="!exportArtifact && exportEstimateError" class="editor-inline-error" role="alert"><p>{{ exportEstimateError }}</p><button class="text-button" @click="refreshExportEstimate">重新计算积分</button></div>
+      <p v-if="!exportArtifact && exportEstimate && !exportEstimate.canRun" class="editor-inline-error">{{ exportEstimate.blockedReason || "当前余额不足" }}</p>
       <div v-if="exportJob && exportGenerating" class="export-progress" role="status">
         <div><span>{{ exportJob.stage || "正在排队" }}</span><b>{{ exportJob.progress }}%</b></div>
         <div class="job-progress-track"><i :style="{ width: `${exportJob.progress}%` }" /></div>
       </div>
-      <div v-if="exportArtifact" class="export-result">
+      <div v-if="exportArtifact" class="export-result" role="status">
         <span class="export-result-icon"><AppIcon name="check" :size="18" /></span>
-        <div><strong>文件已准备好</strong><small>{{ exportArtifact.name }} · {{ Math.round(exportArtifact.size / 1024) }} KB</small></div>
-        <button class="secondary-button" :disabled="downloading" @click="downloadArtifact"><AppIcon name="download" :size="15" /> {{ downloading ? "下载中…" : "下载" }}</button>
+        <div><strong>文件已准备好</strong><small>{{ exportArtifact.name }} · {{ mediaSize(exportArtifact.size) }}</small></div>
       </div>
       <template #footer>
-        <span class="modal-foot-note">{{ exportEstimateLoading ? "正在计算积分…" : exportEstimate ? `预计 ${exportEstimate.cost} 积分` : "积分暂不可用" }}</span>
+        <span v-if="!exportArtifact && !exportNeedsCheck" class="modal-foot-note export-estimate">{{ exportEstimateLoading ? "正在计算积分…" : exportEstimate ? `预计 ${exportEstimate.cost} 积分` : "积分暂不可用" }}</span>
         <button class="secondary-button" :disabled="exportGenerating || exportChecking" @click="exportOpen = false">关闭</button>
-        <button class="primary-button" :disabled="exportGenerating || exportChecking || exportNeedsCheck || exportEstimateLoading || !exportEstimate?.canRun" @click="startExport"><AppIcon :name="exportGenerating ? 'refresh' : 'download'" :size="16" :class="{ spin: exportGenerating }" />{{ exportGenerating ? "正在导出…" : "生成文件" }}</button>
+        <template v-if="exportArtifact">
+          <button class="secondary-button" :disabled="downloading" @click="prepareRegeneration">重新生成</button>
+          <button class="primary-button" :disabled="downloading" @click="downloadArtifact"><AppIcon name="download" :size="16" />{{ downloading ? "下载中…" : "下载" }}</button>
+        </template>
+        <button v-else class="primary-button" :disabled="exportGenerating || exportChecking || exportNeedsCheck || exportEstimateLoading || !exportEstimate?.canRun" @click="startExport"><AppIcon :name="exportGenerating ? 'refresh' : 'download'" :size="16" :class="{ spin: exportGenerating }" />{{ exportGenerating ? "正在导出…" : "生成文件" }}</button>
       </template>
     </AppModal>
 
@@ -2006,7 +2403,7 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
       <div v-else class="small-empty">还没有版本记录</div>
     </AppModal>
 
-    <AppModal :open="versionDiffOpen" title="版本差异" subtitle="VERSION DIFF" width="680px" @close="versionDiffOpen = false">
+    <AppModal :open="versionDiffOpen" title="版本差异" width="680px" @close="versionDiffOpen = false">
       <template v-if="versionDiff">
         <div class="version-diff-head">
           <div><span>对比基准</span><strong>{{ versionDiff.baseLabel }}</strong><small>版本 {{ versionDiff.baseRevision }}</small></div>
@@ -2059,25 +2456,39 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
 
     <PublicationRecovery :open="publicationAction.needsCheck && !publicationAction.submitting" :busy="publicationAction.submitting || publicationAction.checking" :can-retry="publicationAction.canRetry" :error="publicationAction.error" @inspect="publicationAction.inspect" @retry="publicationAction.retry" />
 
-    <AppModal :open="assetPickerOpen" title="选择素材" subtitle="MEDIA LIBRARY" width="680px" @close="assetPickerOpen = false">
-      <div v-if="pickerLoading" class="asset-picker-grid"><div v-for="i in 6" :key="i" class="asset-picker-card skeleton-card"><div class="skeleton" /></div></div>
+    <AppModal :open="assetPickerOpen" title="选择素材" width="680px" @close="assetPickerOpen = false">
+      <div v-if="pickerLoading" class="asset-picker-grid" role="status" aria-label="正在加载素材" aria-busy="true">
+        <div v-for="i in 6" :key="i" class="asset-picker-card skeleton-card"><div class="skeleton" /></div>
+      </div>
       <div v-else-if="pickerError" class="editor-inline-error" role="alert"><p>{{ pickerError }}</p><button class="text-button" @click="openAssetPicker(assetPickerTarget)">重新加载素材</button></div>
       <div v-else-if="pickerAssets.length" class="asset-picker-grid">
-        <button v-for="asset in pickerAssets" :key="asset.id" class="asset-picker-card" :disabled="asset.status === 'rejected'" @click="applyPickedAsset(asset)">
-          <img v-media-src="asset.thumbUrl || asset.url" :alt="asset.name" loading="lazy" />
-          <span>{{ asset.name }}</span>
-          <small v-if="asset.status !== 'ready'">{{ asset.status === "pending" ? "审核中" : "不可用" }}</small>
-        </button>
+        <div v-for="asset in pickerAssets" :key="asset.id" class="asset-picker-item">
+          <button class="asset-picker-card" :disabled="!asset.url || !mediaAvailable(asset)" @click="applyPickedAsset(asset)">
+            <span class="media-frame">
+              <img :key="mediaAttempts.get(asset)" v-media-src="mediaAvailable(asset) ? asset.thumbUrl || asset.url : ''" :alt="asset.name" loading="lazy" />
+              <span class="media-failure">缩略图加载失败</span>
+            </span>
+            <span>{{ asset.name }}</span>
+            <small v-if="asset.status !== 'ready'">{{ asset.status === "pending" ? "审核中" : "不可用" }}</small>
+          </button>
+          <button class="text-button" :aria-label="`重试缩略图：${asset.name}`" @click="retryMedia(asset)">重试缩略图</button>
+        </div>
       </div>
       <div v-else class="small-empty">素材库还没有图片，先在上传入口添加。</div>
       <template #footer><button class="secondary-button" @click="assetPickerOpen = false">关闭</button></template>
     </AppModal>
 
-    <AppModal :open="conflictOpen" :title="saveUnconfirmed ? '保存结果尚未确认' : '检测到较新的版本'" width="500px" @close="conflictOpen = false">
-      <p class="conflict-copy">{{ saveUnconfirmed ? "服务器未能确认持久化结果，已停止自动重试。请先复制当前内容，再查询服务器版本核对，避免重复覆盖。" : "另一个窗口已经保存了更新的内容。为避免覆盖，当前更改没有提交。你可以载入云端最新版本，或复制本地内容后再合并。" }}</p>
+    <AppModal :open="conflictOpen" :title="saveUnconfirmed ? '保存结果尚未确认' : '检测到较新的版本'" width="500px" :closable="!cloudLoading" @close="conflictOpen = false">
+      <p class="conflict-copy">{{ saveUnconfirmed ? "服务器未能确认保存结果，已停止自动重试。请先复制本地内容，再载入云端版本核对。" : "当前更改尚未提交。请先复制要保留的本地内容，载入云端版本后再合并。" }}</p>
+      <div class="conflict-detail">
+        <span>本地编辑基于版本 {{ doc.revision }}</span>
+        <strong>{{ doc.meta.title }}</strong>
+        <span v-if="saveError">{{ saveError }}</span>
+      </div>
+      <p v-if="recoveryError" class="editor-inline-error" role="alert">{{ recoveryError }}</p>
       <template #footer>
-        <button class="secondary-button" @click="copyLocalDocument">复制本地内容</button>
-        <button class="primary-button" @click="loadCloudVersion">载入云端版本</button>
+        <button class="secondary-button" :disabled="cloudLoading" @click="copyLocalDocument">复制本地内容</button>
+        <button class="primary-button" :disabled="cloudLoading" @click="loadCloudVersion">{{ cloudLoading ? '正在载入…' : '载入云端版本' }}</button>
       </template>
     </AppModal>
   </div>

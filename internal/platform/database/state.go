@@ -288,7 +288,7 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 		}
 	}
 	if versions.File >= 0 {
-		if err := syncGeneratedFileProjection(ctx, tx, payload); err != nil {
+		if err := syncGeneratedFileProjection(ctx, tx, payload, versions.ContentCommand >= 0 && versions.MediaAccess >= 0); err != nil {
 			return err
 		}
 	}
@@ -371,7 +371,7 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 	if err := lockWorkerMutationLease(ctx, tx); err != nil {
 		return err
 	}
-	if err := lockWorkerMutationLease(ctx, tx); err != nil {
+	if err := commitDispatchStep(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

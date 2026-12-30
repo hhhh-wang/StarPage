@@ -20,6 +20,7 @@ const contentRetryError = ref("");
 const characters = ref<LibraryCharacter[]>([]);
 const works = ref<Work[]>([]);
 const motionCatalog = ref<{ actions: string[]; expressions: string[] }>({ actions: [], expressions: [] });
+const motionLoading = ref(false);
 const loading = ref(true);
 const loadError = ref("");
 const actionError = ref("");
@@ -35,9 +36,12 @@ const useError = ref("");
 const adding = ref(false);
 const deletingID = ref("");
 const uncertain = ref(false);
+const searchInput = ref<HTMLInputElement | null>(null);
 const nameInput = ref<HTMLInputElement | null>(null);
+const formAlert = ref<HTMLElement | null>(null);
 const imagePreview = ref<LibraryCharacter | null>(null);
 const imageFailed = ref(false);
+const failedPortraits = reactive(new Set<string>());
 const imageFilter = ref("all");
 const generationTarget = ref<LibraryCharacter | null>(null);
 const generationEstimate = ref<JobEstimate | null>(null);
@@ -46,7 +50,7 @@ const estimateError = ref("");
 const activeJob = ref<Job | null>(null);
 const reconnecting = ref(false);
 const search = ref("");
-const activeCategory = ref("全部");
+const activeCategory = ref<string | null>(null);
 const editorOpen = ref(false);
 const editingID = ref("");
 const editingVersion = ref<string | undefined>();
@@ -61,20 +65,30 @@ const historyVersions = ref<CharacterVersion[]>([]);
 const restoringVersionID = ref("");
 const duplicatingID = ref("");
 const saving = ref(false);
-const form = reactive({
-  name: "",
-  category: "原创角色",
-  role: "",
-  age: "",
-  gender: "",
-  appearance: "",
-  style: "柔光水彩",
-  prompt: "",
-  refImageUrl: "",
-  actions: [] as string[],
-  expressions: [] as string[],
-});
-const retryForm = reactive({ name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [] as string[], expressions: [] as string[] });
+
+function newCharacterForm() {
+  return {
+    name: "",
+    category: "原创角色",
+    role: "",
+    age: "",
+    gender: "",
+    appearance: "",
+    style: "柔光水彩",
+    prompt: "",
+    refImageUrl: "",
+    actions: [] as string[],
+    expressions: [] as string[],
+  };
+}
+
+const form = reactive(newCharacterForm());
+const retryForm = reactive(newCharacterForm());
+const motionGroups = [
+  { key: "actions", label: "常用动作", retryLabel: "原常用动作" },
+  { key: "expressions", label: "表情库", retryLabel: "原表情" },
+] as const;
+const workStatusLabels: Record<string, string> = { draft: "草稿", pending: "审核中", published: "已发布", rejected: "需修改" };
 const retryFields = computed(() => contentAction.pending?.fields || []);
 const retryHasCharacterInput = computed(() => ["create_library_character", "patch_library_character"].includes(contentAction.pending?.operation || ""));
 const retryTextFields = [{ key: "name", label: "原角色名称" }, { key: "category", label: "原类别" }, { key: "role", label: "原故事身份" }, { key: "age", label: "原年龄" }, { key: "gender", label: "原性别" }, { key: "style", label: "原画风" }, { key: "refImageUrl", label: "原参考图地址" }] as const;
@@ -92,20 +106,38 @@ const blocked = computed(() => busy.value || contentAction.blocked || uncertain.
 const editingCharacter = computed(() => characters.value.find((item) => item.id === editingID.value));
 const styleOptions = ["柔光水彩", "东方手绘", "暖色手绘", "剪纸拼贴", "电影感插画"];
 const categoryOptions = ["原创角色", "主角", "伙伴", "配角", "幻想生物"];
-const hasFilters = computed(() => Boolean(search.value.trim()) || activeCategory.value !== "全部" || imageFilter.value !== "all");
+const hasFilters = computed(() => Boolean(search.value.trim()) || activeCategory.value !== null || imageFilter.value !== "all");
 
-const categories = computed(() => ["全部", ...Array.from(new Set(characters.value.map((character) => character.category)))]);
+const categories = computed(() => Array.from(new Set(characters.value.map((character) => character.category))));
+const totalUses = computed(() => characters.value.reduce((sum, character) => sum + character.useCount, 0));
+watch(categories, (options) => {
+  if (activeCategory.value !== null && !options.includes(activeCategory.value)) activeCategory.value = null;
+});
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase();
   return characters.value.filter((character) => {
-    if (activeCategory.value !== "全部" && character.category !== activeCategory.value) return false;
+    if (activeCategory.value !== null && character.category !== activeCategory.value) return false;
     if (imageFilter.value === "ready" && !character.imageUrl) return false;
     if (imageFilter.value === "empty" && character.imageUrl) return false;
     if (query && !`${character.name} ${character.role} ${character.appearance}`.toLowerCase().includes(query)) return false;
     return true;
   });
 });
-const categoryCount = computed(() => new Set(characters.value.map((character) => character.category)).size);
+const characterDetails = computed(() => {
+  const character = imagePreview.value;
+  if (!character) return [];
+  return [
+    { label: "故事身份", value: character.role },
+    { label: "年龄", value: character.age },
+    { label: "性别", value: character.gender },
+    { label: "外观描述", value: character.appearance },
+    { label: "风格", value: character.style },
+    { label: "常用动作", value: character.actions?.join("、") },
+    { label: "表情", value: character.expressions?.join("、") },
+    { label: "生成提示词", value: character.prompt },
+    { label: "创建时间", value: dateLabel(character.createdAt) },
+  ].filter((field) => field.value);
+});
 
 async function load() {
   if (disposed || busy.value || contentAction.submitting || !session.user?.id) return;
@@ -117,7 +149,9 @@ async function load() {
     const characterList = await api.get<LibraryCharacter[]>("/api/v1/characters");
     if (!scopeActive(scope) || version !== loadVersion) return;
     characters.value = characterList;
-    if (!categories.value.includes(activeCategory.value)) activeCategory.value = "全部";
+    const previewID = imagePreview.value?.id;
+    if (previewID) imagePreview.value = characterList.find((character) => character.id === previewID) ?? null;
+    failedPortraits.clear();
     if (uncertain.value) actionError.value = "最新角色列表已加载，请核对上次操作的结果。";
     uncertain.value = false;
   } catch (error) {
@@ -129,15 +163,21 @@ async function load() {
 
 async function loadMotion() {
   const scope = currentScope();
+  motionLoading.value = true;
   motionError.value = "";
   try {
     const result = await api.get<typeof motionCatalog.value>("/api/v1/catalog/character-motion");
     if (scopeActive(scope)) motionCatalog.value = result;
-  } catch (error) { if (scopeActive(scope)) motionError.value = formatApiError(error); }
+  } catch (error) {
+    if (scopeActive(scope)) motionError.value = formatApiError(error);
+  } finally {
+    if (scopeActive(scope)) motionLoading.value = false;
+  }
 }
 
 function upsert(character: LibraryCharacter) {
   loadVersion++; loading.value = false;
+  failedPortraits.delete(character.id);
   characters.value = [character, ...characters.value.filter((item) => item.id !== character.id)];
 }
 
@@ -148,11 +188,20 @@ function recordFailure(error: unknown) {
   return actionError.value;
 }
 
-function clearFilters() { search.value = ""; activeCategory.value = "全部"; imageFilter.value = "all"; }
+function clearFilters(focusSearch = false) {
+  search.value = "";
+  activeCategory.value = null;
+  imageFilter.value = "all";
+  if (focusSearch) searchInput.value?.focus();
+}
 
-function toggleMotion(key: "actions" | "expressions", item: string) {
-  if (form[key].includes(item)) form[key] = form[key].filter((value) => value !== item);
-  else if (form[key].length < 4) form[key] = [...form[key], item];
+function motionOptions(key: "actions" | "expressions", selected: string[]) {
+  return Array.from(new Set([...motionCatalog.value[key], ...selected]));
+}
+
+function toggleMotion(key: "actions" | "expressions", item: string, target = form) {
+  if (target[key].includes(item)) target[key] = target[key].filter((value) => value !== item);
+  else if (target[key].length < 4) target[key] = [...target[key], item];
 }
 
 function openCreate() {
@@ -160,24 +209,13 @@ function openCreate() {
   formError.value = "";
   editingID.value = "";
   editingVersion.value = undefined;
-  Object.assign(form, {
-    name: "",
-    category: "原创角色",
-    role: "",
-    age: "",
-    gender: "",
-    appearance: "",
-    style: "柔光水彩",
-    prompt: "",
-    refImageUrl: "",
-    actions: [],
-    expressions: [],
-  });
+  Object.assign(form, newCharacterForm());
   editorOpen.value = true;
 }
 
 function openEdit(character: LibraryCharacter) {
   if (blocked.value) return;
+  imagePreview.value = null;
   formError.value = "";
   editingID.value = character.id;
   editingVersion.value = character.updatedAt;
@@ -286,6 +324,14 @@ async function generatePortrait(character: LibraryCharacter) {
   await estimatePortrait();
 }
 
+function closePortraitEstimate() {
+  estimateVersion++;
+  generationTarget.value = null;
+  generationEstimate.value = null;
+  estimateLoading.value = false;
+  estimateError.value = "";
+}
+
 function portraitPrompt(character: LibraryCharacter) {
   return `${character.name}。${character.appearance}。${(character.actions || []).join("、")}。${(character.expressions || []).join("、")}。${character.prompt}`;
 }
@@ -371,6 +417,7 @@ async function confirmDelete(character: LibraryCharacter) {
 
 async function openUse(character: LibraryCharacter) {
   if (blocked.value) return;
+  imagePreview.value = null;
   selectedCharacter.value = character;
   selectedWorkID.value = ""; worksSearch.value = ""; worksPage.value = 1; useError.value = "";
   useOpen.value = true;
@@ -388,12 +435,18 @@ async function loadWorks() {
     works.value = result.items.filter((work) => work.type === "book");
     worksTotal.value = result.total;
     if (!works.value.some((work) => work.id === selectedWorkID.value)) selectedWorkID.value = "";
-  } catch (error) { if (scopeActive(scope) && version === worksVersion) worksError.value = formatApiError(error); }
-  finally { if (scopeActive(scope) && version === worksVersion) worksLoading.value = false; }
+  } catch (error) {
+    if (scopeActive(scope) && version === worksVersion) {
+      selectedWorkID.value = "";
+      worksError.value = formatApiError(error);
+    }
+  } finally {
+    if (scopeActive(scope) && version === worksVersion) worksLoading.value = false;
+  }
 }
 
 async function addToWork() {
-  if (!selectedCharacter.value || !selectedWorkID.value || blocked.value) return;
+  if (!selectedCharacter.value || !selectedWorkID.value || blocked.value || worksLoading.value || worksError.value) return;
   const scope = currentScope(), character = selectedCharacter.value, workID = selectedWorkID.value;
   const expectedUpdatedAt = works.value.find((work) => work.id === workID)?.updatedAt;
   adding.value = true; useError.value = "";
@@ -430,15 +483,10 @@ async function inspectContentOperation() {
 
 function editOriginalOperation() {
   if (!contentAction.canRetry || !contentAction.pending) return;
-  Object.assign(retryForm, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
+  Object.assign(retryForm, newCharacterForm());
   if (contentAction.hasOriginalBody && retryHasCharacterInput.value) Object.assign(retryForm, { ...form, actions: [...form.actions], expressions: [...form.expressions] });
   contentRetryError.value = "";
   contentReentry.value = true;
-}
-
-function toggleRetryMotion(key: "actions" | "expressions", item: string) {
-  if (retryForm[key].includes(item)) retryForm[key] = retryForm[key].filter((value) => value !== item);
-  else if (retryForm[key].length < 4) retryForm[key] = [...retryForm[key], item];
 }
 
 async function retryContentOperation(reentered = false) {
@@ -459,25 +507,34 @@ function abandonContentOperation() {
   if (contentAction.abandon()) { contentReentry.value = false; contentRetryError.value = ""; editorOpen.value = false; void load(); }
 }
 
+const roleDate = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+});
+
 function dateLabel(value: string) {
-  if (!Number.isFinite(new Date(value).getTime())) return "时间未知";
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value));
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? roleDate.format(date) : "时间未知";
 }
 
 watch(imagePreview, () => { imageFailed.value = false; });
+watch(formError, (message) => {
+  if (message) formAlert.value?.scrollIntoView({ block: "nearest" });
+}, { flush: "post" });
 watch(() => [session.user?.id, session.generation], () => {
   accountEpoch++; loadVersion++; historyVersion++; worksVersion++; estimateVersion++;
   watcher?.cancel(); watcher = null;
   characters.value = []; works.value = []; historyVersions.value = [];
+  failedPortraits.clear();
+  motionCatalog.value = { actions: [], expressions: [] };
   loading.value = false; historyLoading.value = false; worksLoading.value = false; estimateLoading.value = false;
   saving.value = false; adding.value = false; deletingID.value = ""; duplicatingID.value = ""; restoringVersionID.value = ""; generatingID.value = "";
   editorOpen.value = false; useOpen.value = false; historyOpen.value = false; contentReentry.value = false;
   editingID.value = ""; editingVersion.value = undefined; selectedCharacter.value = null; selectedWorkID.value = ""; historyCharacter.value = null;
   imagePreview.value = null; generationTarget.value = null; generationEstimate.value = null; activeJob.value = null; reconnecting.value = false; uncertain.value = false;
-  worksPage.value = 1; worksTotal.value = 0; worksSearch.value = ""; search.value = ""; activeCategory.value = "全部"; imageFilter.value = "all";
+  worksPage.value = 1; worksTotal.value = 0; worksSearch.value = ""; clearFilters();
   loadError.value = ""; actionError.value = ""; formError.value = ""; historyError.value = ""; worksError.value = ""; useError.value = ""; estimateError.value = ""; contentRetryError.value = "";
-  Object.assign(form, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
-  Object.assign(retryForm, { name: "", category: "原创角色", role: "", age: "", gender: "", appearance: "", style: "柔光水彩", prompt: "", refImageUrl: "", actions: [], expressions: [] });
+  Object.assign(form, newCharacterForm());
+  Object.assign(retryForm, newCharacterForm());
   contentAction.restore();
   void load(); void loadMotion();
 }, { flush: "sync" });
@@ -487,127 +544,456 @@ onBeforeUnmount(() => { disposed = true; accountEpoch++; loadVersion++; historyV
 
 <template>
   <div class="roles-view">
-    <section class="roles-hero">
-      <div class="roles-hero-copy">
-        <p class="eyebrow">角色与形象</p>
-        <h2>保存角色设定，<em>让故事延续。</em></h2>
-        <p>整理外观、动作和参考形象，将角色加入不同作品。每次编辑和生成都能在版本历史中回看。</p>
-        <div class="roles-hero-actions"><button class="primary-button" :disabled="blocked" @click="openCreate"><AppIcon name="plus" :size="16" /> 创建角色</button><button class="secondary-button" :disabled="loading || busy" @click="load"><AppIcon name="refresh" :size="16" />刷新列表</button><RouterLink class="secondary-button" to="/create/book">新建星页</RouterLink></div>
+    <header class="roles-heading">
+      <div>
+        <h2>我的角色库</h2>
+        <div v-if="characters.length" class="roles-summary">
+          <span><b>{{ characters.length }}</b> 位角色</span>
+          <span><b>{{ categories.length }}</b> 个类别</span>
+          <span><b>{{ totalUses }}</b> 处作品引用</span>
+        </div>
       </div>
-      <div class="roles-hero-card">
-        <AppIcon name="users" :size="36" /><strong>我的角色库</strong>
-        <div class="roles-hero-stats"><div><strong>{{ loading || loadError ? '—' : characters.length }}</strong><span>位角色</span></div><div><strong>{{ loading || loadError ? '—' : categoryCount }}</strong><span>个类别</span></div><div><strong>{{ loading || loadError ? '—' : characters.reduce((sum, item) => sum + item.useCount, 0) }}</strong><span>处作品引用</span></div></div>
+      <div class="roles-heading-actions">
+        <RouterLink class="secondary-button" to="/create/book"><AppIcon name="book" :size="17" />新建星页</RouterLink>
+        <button class="primary-button" :disabled="blocked" @click="openCreate">
+          <AppIcon name="plus" :size="18" />创建角色
+        </button>
       </div>
-    </section>
+    </header>
 
     <div class="roles-toolbar">
-      <div class="category-tabs" role="group" aria-label="角色类别"><button v-for="category in categories" :key="category" :aria-pressed="activeCategory === category" :class="{ active: activeCategory === category }" @click="activeCategory = category">{{ category }}</button></div>
-      <div class="roles-filters"><label class="search-field"><AppIcon name="search" :size="18" /><input v-model="search" type="search" aria-label="搜索角色名称、身份或外观" placeholder="搜索名称、身份或外观" /></label><select v-model="imageFilter" aria-label="角色形象筛选"><option value="all">全部形象</option><option value="ready">已有形象</option><option value="empty">尚无形象</option></select></div>
+      <div class="category-tabs" role="group" aria-label="角色类别">
+        <button :aria-pressed="activeCategory === null" :class="{ active: activeCategory === null }" @click="activeCategory = null">全部</button>
+        <button
+          v-for="category in categories" :key="category"
+          :aria-pressed="activeCategory === category" :class="{ active: activeCategory === category }"
+          @click="activeCategory = category"
+        >{{ category || "未分类" }}</button>
+      </div>
+      <div class="roles-filters">
+        <label class="search-field">
+          <AppIcon name="search" :size="17" />
+          <input ref="searchInput" v-model="search" type="search" aria-label="搜索角色名称、身份或外观" placeholder="搜索名称、身份或外观" />
+        </label>
+        <select v-model="imageFilter" aria-label="角色形象筛选">
+          <option value="all">全部形象</option>
+          <option value="ready">已有形象</option>
+          <option value="empty">尚无形象</option>
+        </select>
+        <button class="icon-button" aria-label="刷新列表" title="刷新列表" :disabled="loading || busy" @click="load">
+          <AppIcon name="refresh" :size="17" :class="{ spin: loading }" />
+        </button>
+      </div>
     </div>
-    <div class="roles-list-meta"><span>{{ loading ? '正在读取角色…' : `${filtered.length} 位角色` }}</span><button v-if="hasFilters" class="text-button" @click="clearFilters">清除筛选</button></div>
-    <div v-if="loadError" class="role-feedback" role="alert"><span>{{ loadError }}{{ characters.length ? '，下方保留上次加载的内容。' : '' }}</span><button class="secondary-button" :disabled="loading || busy" @click="load">重新加载</button></div>
-    <div v-if="actionError" class="role-feedback" role="alert"><span>{{ actionError }}</span><button v-if="uncertain" class="secondary-button" :disabled="loading || busy" @click="load">核对最新列表</button><button v-if="reconnecting" class="secondary-button" :disabled="busy" @click="reconnectPortrait">重新连接任务</button></div>
-    <div v-if="activeJob" class="role-task-banner" role="status"><span>{{ activeJob.stage || '形象生成任务' }}</span><b>{{ activeJob.progress }}%</b><RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }">任务详情 <AppIcon name="chevron-right" :size="16" /></RouterLink></div>
+    <div v-if="loading || hasFilters" class="roles-list-meta">
+      <span role="status">{{ loading ? "正在读取角色…" : `找到 ${filtered.length} 位角色` }}</span>
+      <button v-if="hasFilters && (filtered.length || loadError)" class="text-button" @click="clearFilters(true)">清除筛选</button>
+    </div>
 
-    <div v-if="loading" class="character-library-grid" aria-busy="true">
-      <div v-for="i in 6" :key="i" class="library-character-card skeleton-card"><div class="skeleton library-character-art" /><div class="skeleton line" /></div>
+    <div v-if="loadError" class="role-feedback" role="alert">
+      <span>{{ loadError }}{{ characters.length ? "，下方保留上次加载的内容。" : "" }}</span>
+      <button class="secondary-button" :disabled="loading || busy" @click="load">重新加载</button>
+    </div>
+    <div v-if="actionError" class="role-feedback" role="alert">
+      <span>{{ actionError }}</span>
+      <button v-if="uncertain" class="secondary-button" :disabled="loading || busy" @click="load">核对最新列表</button>
+      <button v-else-if="reconnecting" class="secondary-button" :disabled="busy" @click="reconnectPortrait">重新连接任务</button>
+      <button v-else class="icon-button" aria-label="关闭提示" @click="actionError = ''"><AppIcon name="close" :size="16" /></button>
+    </div>
+    <div v-if="activeJob" class="role-task-banner" role="status">
+      <span>{{ activeJob.stage || "形象生成任务" }}</span>
+      <progress aria-label="形象生成进度" :value="activeJob.progress" max="100" />
+      <b>{{ activeJob.progress }}%</b>
+      <RouterLink :to="{ path: '/jobs', query: { job: activeJob.id } }">任务详情 <AppIcon name="chevron-right" :size="16" /></RouterLink>
+    </div>
+
+    <div v-if="loading" class="character-library-grid" aria-busy="true" aria-label="正在读取角色">
+      <div v-for="i in 4" :key="i" class="skeleton-card" aria-hidden="true">
+        <div class="skeleton library-character-art" />
+        <div class="library-character-copy">
+          <div class="skeleton line short" /><div class="skeleton line" /><div class="skeleton line" />
+        </div>
+      </div>
     </div>
     <div v-else-if="filtered.length" class="character-library-grid">
       <article v-for="character in filtered" :key="character.id" class="library-character-card">
         <div class="library-character-art">
-          <button class="portrait-preview" :aria-label="`预览 ${character.name} 的形象`" :disabled="!character.imageUrl" @click="imagePreview = character"><img v-if="character.imageUrl" v-media-src="character.imageUrl" :alt="character.name" loading="lazy" /><span v-else>{{ character.name.slice(0,1) }}</span></button>
-          <span class="character-category-pill">{{ character.category }}</span>
-          <span v-if="generatingID === character.id" class="character-generating"><AppIcon name="refresh" class="spin" :size="18" /> 正在生成</span>
+          <button
+            class="portrait-preview"
+            :aria-label="character.imageUrl ? `预览 ${character.name} 的形象` : `查看 ${character.name} 的角色设定`"
+            @click="imagePreview = character"
+          >
+            <img
+              v-if="character.imageUrl && !failedPortraits.has(character.id)"
+              v-media-src="character.imageUrl" :alt="character.name" loading="lazy"
+              @error="failedPortraits.add(character.id)"
+            />
+            <span v-else class="role-placeholder">
+              <AppIcon :name="character.imageUrl ? 'image' : 'user'" :size="34" />
+              {{ character.imageUrl ? "图片暂时无法读取" : "尚无形象" }}
+            </span>
+            <span class="portrait-hint"><AppIcon name="eye" :size="16" />查看设定</span>
+          </button>
+          <span v-if="generatingID === character.id" class="role-generating" role="status">
+            <AppIcon name="refresh" class="spin" :size="16" />正在生成
+          </span>
         </div>
         <div class="library-character-copy">
-          <div class="library-character-name"><div><h3 :title="character.name">{{ character.name }}</h3><p>{{ character.role || character.appearance || "还没有填写角色描述" }}</p></div><button class="icon-button" :disabled="blocked" :aria-label="`编辑 ${character.name}`" @click="openEdit(character)"><AppIcon name="edit" :size="17" /></button></div>
-          <div class="library-character-meta"><span>{{ character.age || "年龄未定" }}</span><span>{{ character.style }}</span><span v-if="character.expressions?.length">{{ character.expressions.slice(0, 2).join(" / ") }}</span><time>{{ dateLabel(character.createdAt) }}</time></div>
-          <div class="library-character-actions"><button @click="generatePortrait(character)" :disabled="blocked"><AppIcon :name="generatingID === character.id ? 'refresh' : 'wand'" :size="16" :class="{ spin: generatingID === character.id }" /> 生成形象</button><button :disabled="blocked" @click="openUse(character)">加入作品</button><button @click="openHistory(character)"><AppIcon name="clock" :size="16" /> 版本 {{ character.version || 1 }}</button><button class="danger" :disabled="blocked" :aria-label="`删除 ${character.name}`" @click="confirmDelete(character)"><AppIcon name="trash" :size="16" /></button></div>
+          <div class="library-character-name">
+            <h3 :title="character.name">{{ character.name }}</h3>
+            <button class="icon-button" :disabled="blocked" :aria-label="`编辑 ${character.name}`" title="编辑角色设定" @click="openEdit(character)">
+              <AppIcon name="edit" :size="16" />
+            </button>
+            <button class="icon-button danger" :disabled="blocked" :aria-label="`删除 ${character.name}`" title="删除角色" @click="confirmDelete(character)">
+              <AppIcon :name="deletingID === character.id ? 'refresh' : 'trash'" :class="{ spin: deletingID === character.id }" :size="16" />
+            </button>
+          </div>
+          <p class="role-description">
+            <template v-if="character.age">{{ character.age }} · </template>{{ character.role || character.appearance || "还没有填写角色描述" }}
+          </p>
+          <div class="library-character-meta">
+            <span class="role-category">{{ character.category || "未分类" }}</span>
+            <span v-if="character.style">{{ character.style }}</span>
+            <button class="text-button" title="角色版本历史" @click="openHistory(character)">
+              <AppIcon name="clock" :size="15" />版本 {{ character.version || 1 }}
+            </button>
+          </div>
+          <div class="library-character-actions">
+            <button :disabled="blocked" @click="generatePortrait(character)"><AppIcon name="wand" :size="16" />生成形象</button>
+            <button :disabled="blocked" @click="openUse(character)"><AppIcon name="book" :size="16" />加入作品</button>
+          </div>
         </div>
       </article>
     </div>
-    <div v-else-if="!loadError" class="empty-state roles-empty"><span class="empty-orb"><AppIcon name="users" :size="23" /></span><strong>{{ hasFilters ? "没有找到匹配的角色" : "角色库还没有角色" }}</strong><p>{{ hasFilters ? '试试其他关键词、类别或形象状态。' : '从外观、身份和一个标志性细节开始建立角色。' }}</p><button v-if="hasFilters" class="secondary-button" @click="clearFilters">清除筛选</button><button v-else class="primary-button" :disabled="blocked" @click="openCreate">创建第一个角色</button></div>
-
-    <AppModal :open="editorOpen" :title="editingID ? '编辑角色设定' : '创建一个新角色'" :closable="!saving" width="880px" @close="editorOpen = false">
-      <div v-if="formError" class="role-feedback" role="alert"><span>{{ formError }}</span><button v-if="uncertain" class="secondary-button" :disabled="loading" @click="load">核对角色列表</button></div>
-      <div class="character-editor-layout">
-        <div class="character-editor-preview">
-          <div><img v-if="editingCharacter?.imageUrl" v-media-src="editingCharacter.imageUrl" :alt="form.name" /><span v-else>{{ form.name.slice(0, 1) || "?" }}</span><small>保存设定后可单独生成形象</small></div>
-          <p>建议固定发型、服装与标志性物件。参考图应主体清晰、避免多人混杂。</p>
-        </div>
-        <fieldset class="character-editor-form" :disabled="saving || uncertain || contentAction.blocked">
-          <div class="field-row"><label class="field"><span>角色名称 <small>必填</small></span><input ref="nameInput" v-model="form.name" maxlength="30" placeholder="例如：小满" /></label><label class="field"><span>类别</span><select v-model="form.category"><option v-if="!categoryOptions.includes(form.category)">{{ form.category }}</option><option v-for="category in categoryOptions" :key="category">{{ category }}</option></select></label></div>
-          <label class="field"><span>故事中的身份</span><input v-model="form.role" placeholder="例如：云朵邮局的小邮递员" /></label>
-          <div class="field-row"><label class="field"><span>年龄</span><input v-model="form.age" placeholder="8 岁" /></label><label class="field"><span>性别</span><input v-model="form.gender" placeholder="不限定" /></label></div>
-          <label class="field"><span>外观描述</span><textarea v-model="form.appearance" rows="3" placeholder="脸型、发型、服装、标志性小物件……" /></label>
-          <label class="field"><span>风格</span><select v-model="form.style"><option v-if="!styleOptions.includes(form.style)">{{ form.style }}</option><option v-for="style in styleOptions" :key="style">{{ style }}</option></select></label>
-          <label class="field"><span>参考图地址 <small>选填</small></span><input v-model="form.refImageUrl" placeholder="粘贴素材库中的参考图地址" /><small class="field-hint">可在素材库预览图片并复制地址。</small></label>
-          <label class="field"><span>生成提示词</span><textarea v-model="form.prompt" rows="3" placeholder="补充气质、光线、构图、画面细节" /></label>
-          <div v-if="motionError" class="role-feedback" role="alert"><span>动作目录未加载：{{ motionError }}</span><button class="text-button" type="button" @click="loadMotion">重试</button></div>
-          <div class="character-motion-picker"><span>常用动作 <small>{{ form.actions.length }} / 4</small></span><div><button v-for="action in Array.from(new Set([...motionCatalog.actions, ...form.actions]))" :key="action" type="button" :aria-pressed="form.actions.includes(action)" :disabled="!form.actions.includes(action) && form.actions.length >= 4" :class="{ active: form.actions.includes(action) }" @click="toggleMotion('actions', action)">{{ action }}</button></div></div>
-          <div class="character-motion-picker"><span>表情库 <small>{{ form.expressions.length }} / 4</small></span><div><button v-for="expression in Array.from(new Set([...motionCatalog.expressions, ...form.expressions]))" :key="expression" type="button" :aria-pressed="form.expressions.includes(expression)" :disabled="!form.expressions.includes(expression) && form.expressions.length >= 4" :class="{ active: form.expressions.includes(expression) }" @click="toggleMotion('expressions', expression)">{{ expression }}</button></div></div>
-        </fieldset>
+    <div v-else-if="!loadError && hasFilters" class="empty-state roles-empty">
+      <AppIcon name="search" :size="28" />
+      <strong>没有找到匹配的角色</strong>
+      <p>试试其他关键词、类别或形象状态。</p>
+      <button class="secondary-button" @click="clearFilters(true)">清除筛选</button>
+    </div>
+    <div v-else-if="!loadError" class="roles-empty roles-first">
+      <div class="roles-illustration" aria-hidden="true" />
+      <div>
+        <strong>角色库还没有角色</strong>
+        <p>先写下名字和外观特征，保存后就能生成形象，加入不同的星页作品。</p>
+        <button class="primary-button" :disabled="blocked" @click="openCreate">
+          <AppIcon name="plus" :size="17" />创建第一个角色
+        </button>
       </div>
-      <template #footer><button class="secondary-button" :disabled="saving" @click="editorOpen = false">取消</button><button class="primary-button" :disabled="blocked" @click="saveCharacter">{{ saving ? "保存中…" : "保存角色" }}</button></template>
+    </div>
+
+    <AppModal :open="Boolean(imagePreview)" :title="imagePreview?.name || '角色形象'" width="960px" @close="imagePreview = null">
+      <template #header><h2 class="role-dialog-heading">{{ imagePreview?.name || "角色形象" }}</h2></template>
+      <div v-if="imagePreview" class="role-detail">
+        <div class="role-detail-art">
+          <div v-if="imageFailed" class="role-placeholder" role="alert">
+            <span>图片暂时无法读取，请稍后重试。</span>
+            <button class="secondary-button" @click="imageFailed = false">重新加载</button>
+          </div>
+          <img
+            v-else-if="imagePreview.imageUrl" class="role-image-preview"
+            v-media-src="imagePreview.imageUrl" :alt="imagePreview.name"
+            @error="imageFailed = true" @load="imagePreview && failedPortraits.delete(imagePreview.id)"
+          />
+          <span v-else class="role-placeholder"><AppIcon name="user" :size="36" />尚无形象</span>
+        </div>
+        <div>
+          <div class="role-detail-meta">
+            <strong>{{ imagePreview.category || "未分类" }}</strong>
+            <span>版本 {{ imagePreview.version || 1 }}</span>
+            <span>{{ imagePreview.useCount }} 处作品引用</span>
+          </div>
+          <dl class="role-detail-fields">
+            <div v-for="field in characterDetails" :key="field.label">
+              <dt>{{ field.label }}</dt>
+              <dd>{{ field.value }}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+      <template #footer>
+        <button class="secondary-button" :disabled="blocked" @click="imagePreview && openEdit(imagePreview)">编辑角色设定</button>
+        <button class="primary-button" :disabled="blocked" @click="imagePreview && openUse(imagePreview)">加入作品</button>
+      </template>
+    </AppModal>
+
+    <AppModal
+      :open="editorOpen" :title="editingID ? '编辑角色设定' : '创建一个新角色'"
+      :closable="!saving" width="920px" @close="editorOpen = false"
+    >
+      <div v-if="formError" ref="formAlert" class="role-feedback role-form-error" role="alert">
+        <span>{{ formError }}</span>
+        <button v-if="uncertain" class="secondary-button" :disabled="loading" @click="load">核对角色列表</button>
+      </div>
+      <form id="role-editor" class="character-editor-layout" novalidate @submit.prevent="saveCharacter">
+        <aside class="role-editor-guide">
+          <div v-if="!editingID" class="roles-illustration" aria-hidden="true" />
+          <img
+            v-else-if="editingCharacter?.imageUrl && !failedPortraits.has(editingID)"
+            v-media-src="editingCharacter.imageUrl" :alt="editingCharacter.name"
+            @error="failedPortraits.add(editingID)"
+          />
+          <span v-else class="role-placeholder">
+            <AppIcon name="user" :size="30" />{{ editingCharacter?.imageUrl ? "图片暂时无法读取" : "尚无形象" }}
+          </span>
+          <div>
+            <strong>{{ editingID ? "当前形象" : "设计角色" }}</strong>
+            <p>写清发型、服装和随身物件。参考图尽量选背景简洁、主体清晰的单人画面。</p>
+            <p>保存设定后可单独生成形象，生成前会显示所需积分。</p>
+          </div>
+        </aside>
+        <fieldset class="character-editor-form" :disabled="saving || uncertain || contentAction.blocked">
+          <div class="field-row">
+            <label class="field">
+              <span>角色名称 <small>必填 · {{ form.name.length }} / 30</small></span>
+              <input
+                ref="nameInput" v-model="form.name" required maxlength="30" aria-label="角色名称"
+                :aria-invalid="Boolean(formError && !form.name.trim())" placeholder="例如：小满"
+              />
+            </label>
+            <label class="field">
+              <span>类别</span>
+              <select v-model="form.category">
+                <option v-if="!categoryOptions.includes(form.category)">{{ form.category }}</option>
+                <option v-for="category in categoryOptions" :key="category">{{ category }}</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row role-identity">
+            <label class="field"><span>故事中的身份</span><input v-model="form.role" placeholder="例如：云朵邮局的小邮递员" /></label>
+            <label class="field"><span>年龄</span><input v-model="form.age" placeholder="8 岁" /></label>
+            <label class="field"><span>性别</span><input v-model="form.gender" placeholder="不限定" /></label>
+          </div>
+          <label class="field">
+            <span>外观描述</span>
+            <textarea v-model="form.appearance" rows="3" placeholder="脸型、发型、发色、服装、标志性小物件……" />
+          </label>
+          <div class="field-row role-reference">
+            <label class="field">
+              <span>风格</span>
+              <select v-model="form.style">
+                <option v-if="!styleOptions.includes(form.style)">{{ form.style }}</option>
+                <option v-for="style in styleOptions" :key="style">{{ style }}</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>参考图地址 <small>选填</small></span>
+              <input v-model="form.refImageUrl" placeholder="粘贴素材库中的参考图地址" />
+              <small class="field-hint">可在素材库预览图片并复制地址。</small>
+            </label>
+          </div>
+          <label class="field">
+            <span>生成提示词</span>
+            <textarea v-model="form.prompt" rows="3" placeholder="补充气质、光线、构图、画面细节" />
+          </label>
+          <p v-if="motionLoading" class="field-hint" role="status">正在读取动作和表情…</p>
+          <div v-else-if="motionError" class="role-feedback" role="alert">
+            <span>动作目录未加载：{{ motionError }}</span>
+            <button class="text-button" type="button" @click="loadMotion">重试</button>
+          </div>
+          <div v-for="group in motionGroups" :key="group.key" class="character-motion-picker" role="group" :aria-label="group.label">
+            <span>{{ group.label }} <small>{{ form[group.key].length }} / 4</small></span>
+            <div v-if="motionCatalog[group.key].length || form[group.key].length">
+              <button
+                v-for="item in motionOptions(group.key, form[group.key])" :key="item" type="button"
+                :aria-pressed="form[group.key].includes(item)" :class="{ active: form[group.key].includes(item) }"
+                :disabled="!form[group.key].includes(item) && form[group.key].length >= 4"
+                @click="toggleMotion(group.key, item)"
+              >
+                <AppIcon v-if="form[group.key].includes(item)" name="check" :size="14" />{{ item }}
+              </button>
+            </div>
+            <small v-else-if="!motionLoading && !motionError">暂无可选项</small>
+          </div>
+        </fieldset>
+      </form>
+      <template #footer>
+        <button class="secondary-button" :disabled="saving" @click="editorOpen = false">取消</button>
+        <button class="primary-button" type="submit" form="role-editor" :disabled="blocked">{{ saving ? "保存中…" : "保存角色" }}</button>
+      </template>
     </AppModal>
 
     <AppModal :open="useOpen" title="把角色加入作品" :closable="!adding" width="640px" @close="useOpen = false">
-      <div v-if="selectedCharacter" class="use-character-summary"><img v-if="selectedCharacter.imageUrl" v-media-src="selectedCharacter.imageUrl" :alt="selectedCharacter.name" /><div><strong>{{ selectedCharacter.name }}</strong><p>保留当前形象与设定，同一角色重复加入不会创建副本。</p></div></div>
-      <div v-if="useError" class="role-feedback" role="alert"><span>{{ useError }}</span><button v-if="uncertain" class="text-button" :disabled="loading" @click="load">核对角色列表</button></div>
-      <form class="role-work-search" @submit.prevent="worksPage = 1; loadWorks()"><input v-model="worksSearch" aria-label="搜索目标作品" placeholder="搜索星页名称" :disabled="adding" /><button class="secondary-button" :disabled="worksLoading || adding">搜索</button></form>
+      <div v-if="selectedCharacter" class="use-character-summary">
+        <img
+          v-if="selectedCharacter.imageUrl && !failedPortraits.has(selectedCharacter.id)"
+          v-media-src="selectedCharacter.imageUrl" :alt="selectedCharacter.name"
+        />
+        <div>
+          <strong>{{ selectedCharacter.name }}</strong>
+          <p>保留当前形象与设定，同一角色重复加入不会创建副本。</p>
+        </div>
+      </div>
+      <div v-if="useError" class="role-feedback" role="alert">
+        <span>{{ useError }}</span>
+        <button v-if="uncertain" class="text-button" :disabled="loading" @click="load">核对角色列表</button>
+      </div>
+      <form class="role-work-search" @submit.prevent="worksPage = 1; loadWorks()">
+        <input v-model="worksSearch" aria-label="搜索目标作品" placeholder="搜索星页名称" :disabled="adding" />
+        <button class="secondary-button" :disabled="worksLoading || adding">搜索</button>
+      </form>
       <p v-if="worksLoading" class="small-empty" role="status">正在加载作品…</p>
-      <div v-else-if="worksError" class="role-feedback" role="alert"><span>{{ worksError }}</span><button class="secondary-button" @click="loadWorks">重试</button></div>
-      <div v-else-if="works.length" class="role-work-list"><label v-for="work in works" :key="work.id" :class="{ selected: selectedWorkID === work.id }"><input v-model="selectedWorkID" type="radio" name="role-work" :value="work.id" :disabled="adding" /><span><strong>{{ work.title }}</strong><small>{{ work.pageCount }} 页 · {{ work.status === 'published' ? '已发布' : '草稿' }}</small></span></label></div>
-      <p v-else class="small-empty">{{ worksSearch ? '没有匹配的星页作品，请换个关键词。' : '还没有可加入的星页，请先创建作品。' }}</p>
-      <div v-if="worksTotal > 12" class="role-pagination"><span>第 {{ worksPage }} / {{ Math.ceil(worksTotal / 12) }} 页</span><button class="ghost-button" :disabled="worksLoading || worksPage === 1 || adding" @click="worksPage--; loadWorks()">上一页</button><button class="ghost-button" :disabled="worksLoading || worksPage >= Math.ceil(worksTotal / 12) || adding" @click="worksPage++; loadWorks()">下一页</button></div>
-      <template #footer><button class="secondary-button" :disabled="adding" @click="useOpen = false">取消</button><button class="primary-button" :disabled="!selectedWorkID || blocked || worksLoading" @click="addToWork">{{ adding ? '加入中…' : '加入作品' }}</button></template>
+      <div v-else-if="worksError" class="role-feedback" role="alert">
+        <span>{{ worksError }}</span><button class="secondary-button" @click="loadWorks">重试</button>
+      </div>
+      <div v-else-if="works.length" class="role-work-list" role="radiogroup" aria-label="目标作品">
+        <label v-for="work in works" :key="work.id" :class="{ selected: selectedWorkID === work.id }">
+          <input v-model="selectedWorkID" type="radio" name="role-work" :value="work.id" :disabled="adding" />
+          <span>
+            <strong>{{ work.title }}</strong>
+            <small>{{ work.pageCount }} 页 · {{ workStatusLabels[work.status] || work.status }}</small>
+          </span>
+        </label>
+      </div>
+      <p v-else class="small-empty" role="status">
+        {{ worksSearch ? "没有匹配的星页作品，请换个关键词。" : "还没有可加入的星页，请先创建作品。" }}
+      </p>
+      <div v-if="worksTotal > 12 && !worksError && !worksLoading" class="role-pagination">
+        <span>第 {{ worksPage }} / {{ Math.ceil(worksTotal / 12) }} 页</span>
+        <button class="ghost-button" :disabled="worksPage === 1 || adding" @click="worksPage--; loadWorks()">上一页</button>
+        <button class="ghost-button" :disabled="worksPage >= Math.ceil(worksTotal / 12) || adding" @click="worksPage++; loadWorks()">下一页</button>
+      </div>
+      <template #footer>
+        <button class="secondary-button" :disabled="adding" @click="useOpen = false">取消</button>
+        <button class="primary-button" :disabled="!selectedWorkID || blocked || worksLoading || Boolean(worksError)" @click="addToWork">
+          {{ adding ? "加入中…" : "加入作品" }}
+        </button>
+      </template>
     </AppModal>
 
-    <AppModal :open="historyOpen" title="角色版本历史" :subtitle="historyCharacter?.name" :closable="!restoringVersionID && !duplicatingID" width="800px" @close="historyOpen = false">
-      <div v-if="historyLoading" class="character-version-list"><div v-for="index in 3" :key="index" class="character-version-skeleton skeleton" /></div>
-      <div v-else-if="historyError" class="role-feedback" role="alert"><span>{{ historyError }}</span><button class="secondary-button" :disabled="busy" @click="historyCharacter && openHistory(historyCharacter)">重试</button><button v-if="uncertain" class="secondary-button" :disabled="busy || loading" @click="load">核对当前角色</button></div>
+    <AppModal
+      :open="historyOpen" title="角色版本历史" :closable="!restoringVersionID && !duplicatingID"
+      width="800px" @close="historyOpen = false"
+    >
+      <template #header>
+        <div class="role-dialog-heading">
+          <h2>角色版本历史</h2>
+          <p>{{ historyCharacter?.name }}</p>
+        </div>
+      </template>
+      <div v-if="historyLoading" class="character-version-list" aria-busy="true" aria-label="正在读取角色历史">
+        <div v-for="index in 3" :key="index" class="character-version-skeleton skeleton" />
+      </div>
+      <div v-else-if="historyError" class="role-feedback" role="alert">
+        <span>{{ historyError }}</span>
+        <button class="secondary-button" :disabled="busy" @click="historyCharacter && openHistory(historyCharacter)">重试</button>
+        <button v-if="uncertain" class="secondary-button" :disabled="busy || loading" @click="load">核对当前角色</button>
+      </div>
       <div v-else-if="historyVersions.length" class="character-version-list">
         <article v-for="version in historyVersions" :key="version.id" class="character-version-row">
-          <span class="character-version-badge">v{{ version.version }}</span>
-          <img v-if="version.snapshot.imageUrl" class="role-version-image" v-media-src="version.snapshot.imageUrl" :alt="version.snapshot.name" loading="lazy" />
-          <div>
-            <strong>{{ version.label }}</strong>
-            <p>{{ version.snapshot.name }} · {{ version.snapshot.role || version.snapshot.appearance || "未填写身份" }}</p>
+          <img
+            v-if="version.snapshot.imageUrl" class="role-version-image"
+            v-media-src="version.snapshot.imageUrl" :alt="version.snapshot.name" loading="lazy"
+          />
+          <span v-else class="role-version-image"><AppIcon name="user" :size="24" /></span>
+          <div class="role-version-details">
+            <strong>版本 {{ version.version }}<template v-if="version.label"> · {{ version.label }}</template></strong>
+            <p>{{ version.snapshot.name }} · {{ version.snapshot.role || "未填写身份" }}</p>
             <small>{{ version.snapshot.appearance || "未填写外观描述" }}</small>
+            <time :datetime="version.createdAt">{{ dateLabel(version.createdAt) }}</time>
           </div>
-          <time>{{ dateLabel(version.createdAt) }}</time>
-          <button class="secondary-button small" :disabled="blocked" @click="restoreVersion(version)">
-            <AppIcon name="refresh" :size="13" /> {{ restoringVersionID === version.id ? "恢复中" : "恢复" }}
+          <button class="secondary-button" :disabled="blocked" @click="restoreVersion(version)">
+            <AppIcon name="refresh" :size="15" :class="{ spin: restoringVersionID === version.id }" />
+            {{ restoringVersionID === version.id ? "恢复中" : "恢复" }}
           </button>
         </article>
       </div>
       <div v-else class="small-empty">该角色还没有历史版本。</div>
-      <div class="character-version-note"><AppIcon name="shield" :size="15" /><p>恢复会追加一个新版本，原设定和形象继续保留；已加入作品的角色不会自动替换。</p></div>
+      <div class="character-version-note">
+        <AppIcon name="shield" :size="17" />
+        <p>恢复会追加一个新版本，原设定和形象继续保留。已加入作品的角色不会自动替换。</p>
+      </div>
       <template #footer>
         <button class="secondary-button" :disabled="blocked" @click="historyCharacter && duplicateCharacter(historyCharacter)">
-          <AppIcon name="copy" :size="14" /> {{ duplicatingID ? "复制中…" : "复制当前角色" }}
+          <AppIcon name="copy" :size="16" />{{ duplicatingID ? "复制中…" : "复制当前角色" }}
         </button>
         <button class="primary-button" :disabled="Boolean(restoringVersionID || duplicatingID)" @click="historyOpen = false">完成</button>
       </template>
     </AppModal>
-    <AppModal :open="Boolean(generationTarget)" title="生成角色形象" width="520px" @close="generationTarget = null; estimateVersion++">
-      <div class="portrait-review"><p>为「{{ generationTarget?.name }}」生成新形象。当前形象会保留在角色历史中，已加入作品的角色不自动替换。</p><p v-if="estimateLoading" role="status">正在计算积分…</p><div v-else-if="estimateError" class="role-feedback" role="alert"><span>{{ estimateError }}</span><button class="secondary-button" @click="estimatePortrait">重新预估</button></div><dl v-else-if="generationEstimate"><div><dt>本次预扣</dt><dd>{{ generationEstimate.cost }} 积分</dd></div><div><dt>可用余额</dt><dd>{{ generationEstimate.balance }} 积分</dd></div></dl><p v-if="generationEstimate && !generationEstimate.canRun" class="role-feedback">{{ generationEstimate.blockedReason || '当前余额不足' }}</p></div>
-      <template #footer><button class="secondary-button" @click="generationTarget = null">取消</button><button class="primary-button" :disabled="estimateLoading || !generationEstimate?.canRun || blocked" @click="confirmPortrait">确认生成</button></template>
+
+    <AppModal :open="Boolean(generationTarget)" title="生成角色形象" width="520px" @close="closePortraitEstimate">
+      <div v-if="generationTarget" class="portrait-review">
+        <div class="use-character-summary">
+          <img
+            v-if="generationTarget.imageUrl && !failedPortraits.has(generationTarget.id)"
+            v-media-src="generationTarget.imageUrl" :alt="generationTarget.name"
+          />
+          <div>
+            <strong>{{ generationTarget.name }}</strong>
+            <p>{{ generationTarget.style }} · 1:1</p>
+          </div>
+        </div>
+        <p>新形象会保存到版本历史。已加入作品的角色不会自动替换。</p>
+        <p v-if="estimateLoading" role="status">正在计算积分…</p>
+        <div v-else-if="estimateError" class="role-feedback" role="alert">
+          <span>{{ estimateError }}</span><button class="secondary-button" @click="estimatePortrait">重新预估</button>
+        </div>
+        <dl v-else-if="generationEstimate">
+          <div><dt>本次预扣</dt><dd>{{ generationEstimate.cost }} 积分</dd></div>
+          <div><dt>可用余额</dt><dd>{{ generationEstimate.balance }} 积分</dd></div>
+        </dl>
+        <p v-if="generationEstimate && !generationEstimate.canRun" class="role-feedback" role="alert">
+          {{ generationEstimate.blockedReason || "当前余额不足" }}
+        </p>
+      </div>
+      <template #footer>
+        <button class="secondary-button" @click="closePortraitEstimate">取消</button>
+        <button class="primary-button" :disabled="estimateLoading || !generationEstimate?.canRun || blocked" @click="confirmPortrait">确认生成</button>
+      </template>
     </AppModal>
-    <AppModal :open="Boolean(imagePreview)" :title="imagePreview?.name || '角色形象'" width="800px" @close="imagePreview = null"><p v-if="imageFailed" class="role-feedback" role="alert">图片暂时无法读取，请稍后重试。</p><img v-else class="role-image-preview" v-media-src="imagePreview?.imageUrl" :alt="imagePreview?.name" @error="imageFailed = true" /></AppModal>
-    <ContentRecovery :open="contentAction.needsCheck && !contentReentry" :busy="contentAction.checking" :retry-busy="contentAction.submitting" :error="contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" @inspect="inspectContentOperation" @retry="retryContentOperation()" @edit="editOriginalOperation" @abandon="abandonContentOperation" />
-    <AppModal :open="contentReentry && Boolean(contentAction.pending)" title="重新填写原角色操作" :closable="!contentAction.submitting" width="720px" @close="contentReentry = false">
-      <p class="field-hint">沿用上次选择的角色、历史版本和目标作品。原操作标识与原版本保持一致；重新填写的内容不同会提示冲突，请继续查询原结果。</p>
+
+    <ContentRecovery
+      :open="contentAction.needsCheck && !contentReentry"
+      :busy="contentAction.checking" :retry-busy="contentAction.submitting" :error="contentAction.error"
+      :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon"
+      @inspect="inspectContentOperation" @retry="retryContentOperation()" @edit="editOriginalOperation" @abandon="abandonContentOperation"
+    />
+    <AppModal
+      :open="contentReentry && Boolean(contentAction.pending)" title="重新填写原角色操作"
+      :closable="!contentAction.submitting" width="720px" @close="contentReentry = false"
+    >
+      <p class="role-retry-note">沿用上次选择的角色、历史版本和目标作品。原操作标识与原版本保持一致。重新填写的内容不同会提示冲突，请继续查询原结果。</p>
       <div v-if="contentRetryError" class="role-feedback" role="alert">{{ contentRetryError }}</div>
       <fieldset v-if="retryHasCharacterInput" class="character-editor-form" :disabled="contentAction.submitting">
-        <template v-for="field in retryTextFields" :key="field.key"><label v-if="retryFields.includes(field.key)" class="field"><span>{{ field.label }}</span><input v-model="retryForm[field.key]" :aria-label="field.label" :maxlength="field.key === 'name' ? 30 : undefined" /></label></template>
-        <label v-if="retryFields.includes('appearance')" class="field"><span>原外观描述</span><textarea v-model="retryForm.appearance" rows="3" aria-label="原外观描述" /></label>
-        <label v-if="retryFields.includes('prompt')" class="field"><span>原生成提示词</span><textarea v-model="retryForm.prompt" rows="3" aria-label="原生成提示词" /></label>
-        <div v-if="retryFields.includes('actions')" class="character-motion-picker"><span>原常用动作 <small>{{ retryForm.actions.length }} / 4</small></span><div><button v-for="action in Array.from(new Set([...motionCatalog.actions, ...retryForm.actions]))" :key="action" type="button" :aria-pressed="retryForm.actions.includes(action)" :class="{ active: retryForm.actions.includes(action) }" :disabled="!retryForm.actions.includes(action) && retryForm.actions.length >= 4" @click="toggleRetryMotion('actions', action)">{{ action }}</button></div></div>
-        <div v-if="retryFields.includes('expressions')" class="character-motion-picker"><span>原表情 <small>{{ retryForm.expressions.length }} / 4</small></span><div><button v-for="expression in Array.from(new Set([...motionCatalog.expressions, ...retryForm.expressions]))" :key="expression" type="button" :aria-pressed="retryForm.expressions.includes(expression)" :class="{ active: retryForm.expressions.includes(expression) }" :disabled="!retryForm.expressions.includes(expression) && retryForm.expressions.length >= 4" @click="toggleRetryMotion('expressions', expression)">{{ expression }}</button></div></div>
+        <template v-for="field in retryTextFields" :key="field.key">
+          <label v-if="retryFields.includes(field.key)" class="field">
+            <span>{{ field.label }}</span>
+            <input v-model="retryForm[field.key]" :aria-label="field.label" :maxlength="field.key === 'name' ? 30 : undefined" />
+          </label>
+        </template>
+        <label v-if="retryFields.includes('appearance')" class="field">
+          <span>原外观描述</span><textarea v-model="retryForm.appearance" rows="3" aria-label="原外观描述" />
+        </label>
+        <label v-if="retryFields.includes('prompt')" class="field">
+          <span>原生成提示词</span><textarea v-model="retryForm.prompt" rows="3" aria-label="原生成提示词" />
+        </label>
+        <div v-if="motionError && (retryFields.includes('actions') || retryFields.includes('expressions'))" class="role-feedback" role="alert">
+          <span>动作目录未加载：{{ motionError }}</span>
+          <button class="text-button" type="button" @click="loadMotion">重试</button>
+        </div>
+        <template v-for="group in motionGroups" :key="group.key">
+          <div v-if="retryFields.includes(group.key)" class="character-motion-picker" role="group" :aria-label="group.retryLabel">
+            <span>{{ group.retryLabel }} <small>{{ retryForm[group.key].length }} / 4</small></span>
+            <div>
+              <button
+                v-for="item in motionOptions(group.key, retryForm[group.key])" :key="item" type="button"
+                :aria-pressed="retryForm[group.key].includes(item)" :class="{ active: retryForm[group.key].includes(item) }"
+                :disabled="!retryForm[group.key].includes(item) && retryForm[group.key].length >= 4"
+                @click="toggleMotion(group.key, item, retryForm)"
+              >
+                <AppIcon v-if="retryForm[group.key].includes(item)" name="check" :size="14" />{{ item }}
+              </button>
+            </div>
+          </div>
+        </template>
       </fieldset>
-      <p v-else class="field-hint">本次操作无需重填角色设定。确认继续后会显式重试原操作，不会新建其他请求。</p>
-      <template #footer><button class="secondary-button" :disabled="contentAction.submitting" @click="contentReentry = false">返回核对</button><button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryContentOperation(true)">{{ contentAction.submitting ? '正在提交原请求…' : '使用原请求重试' }}</button></template>
+      <p v-else class="role-retry-note">本次操作无需重填角色设定。确认继续后会显式重试原操作，不会新建其他请求。</p>
+      <template #footer>
+        <button class="secondary-button" :disabled="contentAction.submitting" @click="contentReentry = false">返回核对</button>
+        <button class="primary-button" :disabled="!contentAction.canRetry || contentAction.submitting" @click="retryContentOperation(true)">
+          {{ contentAction.submitting ? "正在提交原请求…" : "使用原请求重试" }}
+        </button>
+      </template>
     </AppModal>
   </div>
 </template>

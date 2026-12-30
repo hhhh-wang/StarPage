@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ApiError, formatApiError } from '@starpage/api-client';
+import AdminIcon from '../../components/AdminIcon.vue';
 import AdminModal from '../../components/AdminModal.vue';
 import ContentPreview from '../../components/ContentPreview.vue';
 import { api } from '../../lib/api';
@@ -21,6 +22,7 @@ const modal = ref(false), target = ref<Data | null>(null), context = ref<ActionC
 const operation = ref<Operation>('review'), decision = ref(''), note = ref(''), score = ref<number | ''>('');
 const confirmed = ref(false), saving = ref(false), checking = ref(false), needsCheck = ref(false), checked = ref(false);
 const actionError = ref(''), inspection = ref<Data | null>(null), inspectionConfirmed = ref(false);
+const errorNotice = ref<HTMLElement | null>(null);
 const preview = ref<AdminPublication | null>(null), previewLoading = ref(false), previewError = ref(''), mediaFailed = ref(false), previewKey = ref(0);
 let version = 0, previewVersion = 0, actionVersion = 0, exportVersion = 0, disposed = false;
 const busy = computed(() => saving.value || checking.value || needsCheck.value);
@@ -28,15 +30,30 @@ const actionKind = computed(() => context.value?.kind || props.kind);
 const readable = computed(() => canRead(props.kind));
 const writable = computed(() => !!context.value && context.value.adminId === session.admin?.id && canRead(actionKind.value) && session.can(actionKind.value === 'signups' ? 'cms.write' : 'activities.review'));
 const decisions = computed(() => actionKind.value === 'signups' ? ['approved', 'rejected', 'waitlisted'] : ['approved', 'rejected', 'pending']);
-const filtered = computed(() => rows.value.filter(row => (status.value === 'all' || row.status === status.value) && [row.name, row.title, row.id, row.userName, row.school].join(' ').toLowerCase().includes(query.value.trim().toLowerCase())));
+const hasFilters = computed(() => !!query.value.trim() || status.value !== 'all');
+const filtered = computed(() => {
+  const keyword = query.value.trim().toLowerCase();
+  return rows.value.filter(row => {
+    if (status.value !== 'all' && row.status !== status.value) return false;
+    return !keyword || [row.name, row.title, row.id, row.userName, row.school].join(' ').toLowerCase().includes(keyword);
+  });
+});
+const noteLimit = computed(() => operation.value === 'score' ? 500 : 200);
+const displayedRecord = computed(() => needsCheck.value ? inspection.value : target.value);
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 20)));
 const visible = computed(() => filtered.value.slice((page.value - 1) * 20, page.value * 20));
 const previewReady = computed(() => !!preview.value && !previewLoading.value && !previewError.value && !mediaFailed.value && preview.value.id === target.value?.publicationId && preview.value.pages.length > 0);
+const canConfirm = computed(() => actionKind.value !== 'submissions' || previewReady.value);
 
 function canRead(kind: Kind) { return session.can(kind === 'signups' ? 'cms.read' : 'activities.read'); }
 function endpoint(kind: Kind) { return '/api/admin/v1/activity-' + kind; }
 function date(value?: string) { return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN') : '—'; }
 function scoreSummary(row: Data) { return Number(row.judgeCount) > 0 ? `${row.judgeCount} 位评委 · 平均 ${row.averageScore ?? '—'} 分` : '尚无评分'; }
+function clearFilters() {
+  query.value = '';
+  status.value = 'all';
+  page.value = 1;
+}
 function storageKey(adminId: string) { return `starpage.admin.pendingRoster.${adminId}`; }
 function remember(value: ActionContext) {
   // 页面刷新只恢复核对目标，审核意见、联系方式和作品内容不进入浏览器存储。
@@ -115,7 +132,7 @@ async function submit() {
   const currentContext = context.value, record = target.value;
   if (busy.value || !modal.value || !writable.value || !currentContext || !record) return;
   const explanation = note.value.trim();
-  if (!confirmed.value || operation.value === 'review' && (!decisions.value.includes(decision.value) || !explanation) || [...explanation].length > (operation.value === 'score' ? 500 : 200)) { actionError.value = '请选择有效处理结果、填写规定长度的说明并确认。'; return; }
+  if (!confirmed.value || operation.value === 'review' && (!decisions.value.includes(decision.value) || !explanation) || [...explanation].length > noteLimit.value) { actionError.value = '请选择有效处理结果、填写规定长度的说明并确认。'; return; }
   if (operation.value === 'score' && (actionKind.value !== 'submissions' || record.status !== 'approved' || !Number.isInteger(score.value) || Number(score.value) < 0 || Number(score.value) > 100)) { actionError.value = '仅已通过的作品可评分，评分需为 0–100 的整数。'; return; }
   if (typeof record.updatedAt !== 'string' || !Number.isFinite(Date.parse(record.updatedAt))) { actionError.value = '记录缺少有效更新时间，请刷新名单后重新核对。'; confirmed.value = false; return; }
   if (actionKind.value === 'submissions' && (!session.can('works.preview') || !previewReady.value)) { actionError.value = '请先取得作品预览权限并成功读取对应参赛快照及素材。'; return; }
@@ -166,6 +183,7 @@ function closeAction() { if (!busy.value) resetAction(); }
 function close() { if (busy.value) { modal.value = true; return; } resetAction(); emit('close'); }
 
 watch(busy, value => emit('busy', value), { immediate: true, flush: 'sync' });
+watch(actionError, value => { if (value) errorNotice.value?.focus(); }, { flush: 'post' });
 watch(() => session.admin?.id, adminId => {
   version++; exportVersion++; loading.value = false; exporting.value = false; rows.value = [];
   resetAction(); saving.value = false; checking.value = false; needsCheck.value = false;
@@ -192,71 +210,226 @@ onBeforeUnmount(() => { disposed = true; version++; previewVersion++; actionVers
 
 <template>
   <AdminModal :open="open" :title="kind === 'signups' ? '活动报名名单' : '赛事作品与评分'" width="1100px" :busy="busy" @close="close">
-    <div class="cms-detail">
-      <h3>{{ activity?.title }}</h3>
-      <p v-if="kind === 'submissions'">评审规则：{{ activity?.judgingCriteria || '未填写' }}</p>
+    <div v-if="open" class="cms-detail cms-roster">
+      <header class="cms-record">
+        <h3>{{ activity?.title }}</h3>
+        <p v-if="activity?.startAt && activity.endAt" class="cms-secondary-text">
+          {{ date(activity.startAt) }} 至 {{ date(activity.endAt) }}{{ activity.location ? ' · ' + activity.location : '' }}
+        </p>
+      </header>
       <p v-if="!readable" class="console-error" role="alert">当前账号没有读取此名单的权限。</p>
-      <form v-else class="console-filters" @submit.prevent>
-        <label>搜索名单<input v-model="query" type="search" :disabled="busy" /></label>
-        <label>名单状态<select v-model="status" aria-label="名单状态" :disabled="busy"><option value="all">全部</option><option v-for="value in kind === 'signups' ? ['pending', 'approved', 'rejected', 'waitlisted'] : ['pending', 'approved', 'rejected']" :key="value" :value="value">{{ label(value) }}</option></select></label>
-        <button type="button" class="admin-secondary" :disabled="loading || busy" @click="load">刷新名单</button>
-        <button v-if="kind === 'signups'" type="button" class="admin-secondary" :disabled="exporting || busy" @click="exportRoster">{{ exporting ? '导出中…' : '导出全部报名' }}</button>
-      </form>
-      <div v-if="error || exportError" class="console-error" role="alert">{{ error || exportError }}</div>
-      <p v-if="message" class="console-message" role="status">{{ message }}</p>
-      <p v-if="needsCheck" class="console-error" role="alert">有一项处理结果待核对。<button class="admin-secondary" @click="modal = true">查看待核对操作</button></p>
-      <p v-if="loading" role="status">读取名单…</p>
-      <div v-if="readable" class="console-table-wrap"><table class="admin-table cms-table">
-        <thead><tr><th>{{ kind === 'signups' ? '报名人' : '作品' }}</th><th>状态</th><th>原说明</th><th>审核说明 / 评分</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="row in visible" :key="row.id">
-          <td><strong>{{ row.name || row.title }}</strong><small>{{ row.school || row.userName }}</small><code>{{ row.id }}</code><small v-if="kind === 'signups'">{{ row.phone }} · {{ row.contact }}</small></td>
-          <td>{{ label(row.status) }}</td><td>{{ row.note || '未填写' }}</td>
-          <td>{{ row.reviewNote || '尚无审核说明' }}<small v-if="kind === 'submissions'">{{ scoreSummary(row) }}</small></td>
-          <td><div class="cms-actions"><button class="admin-text-btn" :disabled="busy || loading || !!error" @click="openAction(row, 'review')">查看与审核</button><button v-if="kind === 'submissions' && session.can('activities.review') && row.status === 'approved'" class="admin-text-btn" :disabled="busy || loading || !!error" @click="openAction(row, 'score')">评分</button></div></td>
-        </tr></tbody>
-      </table></div>
-      <p v-if="readable && !loading && !error && !visible.length">暂无匹配记录。</p>
-      <nav v-if="pages > 1" class="console-pagination" aria-label="名单分页"><button :disabled="page <= 1 || busy" @click="page--">上一页</button><span>{{ page }} / {{ pages }}</span><button :disabled="page >= pages || busy" @click="page++">下一页</button></nav>
+      <template v-else>
+        <p v-if="kind === 'submissions'" class="cms-note">评审规则：{{ activity?.judgingCriteria || '未填写' }}</p>
+        <form class="console-filters cms-filters" role="search" aria-label="筛选活动名单" @submit.prevent>
+          <label class="cms-query">
+            搜索名单
+            <AdminIcon name="search" :size="17" />
+            <input v-model="query" type="search" :placeholder="kind === 'signups' ? '姓名、学校或 ID' : '作品、作者或 ID'" :disabled="busy" />
+          </label>
+          <label>
+            名单状态
+            <select v-model="status" aria-label="名单状态" :disabled="busy">
+              <option value="all">全部</option>
+              <option v-for="value in kind === 'signups' ? ['pending', 'approved', 'rejected', 'waitlisted'] : ['pending', 'approved', 'rejected']" :key="value" :value="value">
+                {{ label(value) }}
+              </option>
+            </select>
+          </label>
+          <button type="button" class="admin-text-btn" :disabled="!hasFilters || busy" @click="clearFilters">清空筛选</button>
+          <button type="button" class="admin-secondary" :disabled="loading || busy" @click="load">
+            <AdminIcon name="refresh" :size="16" />刷新名单
+          </button>
+          <button v-if="kind === 'signups'" type="button" class="admin-secondary" :disabled="exporting || busy" @click="exportRoster">
+            <AdminIcon name="download" :size="16" />{{ exporting ? '导出中…' : '导出全部报名' }}
+          </button>
+        </form>
+        <div v-if="error" class="console-error" role="alert">
+          <span>{{ error }}{{ rows.length ? ' 当前显示上次读取的名单，请刷新后再处理。' : '' }}</span>
+          <button :disabled="busy || loading" @click="load">重试读取名单</button>
+        </div>
+        <div v-if="exportError" class="console-error" role="alert">
+          {{ exportError }}<button :disabled="busy || exporting" @click="exportRoster">重试导出</button>
+        </div>
+        <p v-if="message" class="console-message" role="status">{{ message }}</p>
+        <p v-if="needsCheck" class="console-error" role="alert">
+          有一项处理结果待核对。<button @click="modal = true">查看待核对操作</button>
+        </p>
+        <div class="cms-section-head cms-secondary-text">
+          <p v-if="loading" role="status">读取名单…</p>
+          <p v-else-if="!error" role="status">{{ filtered.length }} 条结果，每页 20 条</p>
+          <p v-if="kind === 'signups'">CSV 包含整场活动的报名记录，筛选仅影响列表。</p>
+        </div>
+        <div
+          v-if="visible.length" class="console-table-wrap cms-list" role="region" tabindex="0"
+          :aria-label="kind === 'signups' ? '报名记录' : '投稿记录'" :aria-busy="loading"
+        >
+          <table class="admin-table cms-table cms-roster-table">
+            <thead>
+              <tr>
+                <th scope="col">{{ kind === 'signups' ? '报名人' : '作品' }}</th>
+                <th scope="col">状态</th>
+                <th scope="col">原说明</th>
+                <th scope="col">{{ kind === 'signups' ? '审核说明' : '审核说明 / 评分' }}</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in visible" :key="row.id">
+                <td>
+                  <strong>{{ row.name || row.title }}</strong>
+                  <small v-if="row.school || row.userName">{{ row.school || row.userName }}</small>
+                  <code>{{ row.id }}</code>
+                  <small v-if="kind === 'signups' && (row.phone || row.contact)">{{ [row.phone, row.contact].filter(Boolean).join(' · ') }}</small>
+                </td>
+                <td class="cms-state-cell"><span class="admin-status cms-status" :data-state="row.status">{{ label(row.status) }}</span></td>
+                <td class="cms-summary-cell">
+                  <small class="cms-mobile-label" aria-hidden="true">原说明</small>
+                  <div class="cms-excerpt">{{ row.note || '未填写' }}</div>
+                </td>
+                <td class="cms-summary-cell">
+                  <small class="cms-mobile-label" aria-hidden="true">审核说明</small>
+                  <div class="cms-excerpt">{{ row.reviewNote || '尚无审核说明' }}</div>
+                  <small v-if="kind === 'submissions'">{{ scoreSummary(row) }}</small>
+                </td>
+                <td>
+                  <div class="cms-actions">
+                    <button class="admin-text-btn" :disabled="busy || loading || !!error" @click="openAction(row, 'review')">查看与审核</button>
+                    <button
+                      v-if="kind === 'submissions' && session.can('activities.review') && row.status === 'approved'"
+                      class="admin-text-btn" :disabled="busy || loading || !!error" @click="openAction(row, 'score')"
+                    >评分</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else-if="!loading && !error" class="console-empty cms-empty" role="status">
+          <AdminIcon :name="hasFilters ? 'search' : 'users'" :size="26" />
+          <p>{{ hasFilters ? '暂无匹配记录。' : kind === 'signups' ? '此活动暂无报名记录。' : '此活动暂无参赛作品。' }}</p>
+          <button v-if="hasFilters" class="admin-secondary small" :disabled="busy" @click="clearFilters">查看全部记录</button>
+        </div>
+        <nav v-if="pages > 1" class="console-pagination" aria-label="名单分页">
+          <button class="admin-secondary small" :disabled="page <= 1 || busy" @click="page--"><AdminIcon name="chevron-left" :size="15" />上一页</button>
+          <span>{{ page }} / {{ pages }}</span>
+          <button class="admin-secondary small" :disabled="page >= pages || busy" @click="page++">下一页<AdminIcon name="chevron-right" :size="15" /></button>
+        </nav>
+      </template>
     </div>
   </AdminModal>
-  <AdminModal :open="modal" :title="operation === 'score' ? '赛事评分' : '审核名单记录'" width="900px" :busy="busy" @close="closeAction">
-    <div class="cms-detail">
-      <h3>{{ target?.name || target?.title || target?.id }}</h3>
-      <p>记录 {{ target?.id }} · 活动 {{ context?.activityId }}</p>
-      <div v-if="actionError" class="console-error" role="alert">{{ actionError }}</div>
-      <template v-if="needsCheck">
-        <button class="admin-secondary" :disabled="checking || saving" @click="inspect">{{ checking ? '查询中…' : '查询最新记录' }}</button>
-        <article v-if="inspection" class="cms-history">
-          <p>当前状态：{{ label(inspection.status) }} · 更新时间：{{ date(inspection.updatedAt) }}</p>
-          <p>审核说明：{{ inspection.reviewNote || '未填写' }}</p>
-          <template v-if="actionKind === 'submissions'"><p>快照 {{ inspection.publicationId }} · {{ scoreSummary(inspection) }}</p><p v-for="entry in inspection.scores || []" :key="entry.judgeId">{{ entry.judgeName }}：{{ entry.score }} 分 · {{ entry.comment || '未填写评分说明' }} · {{ date(entry.updatedAt) }}</p></template>
-        </article>
-        <p v-if="checked && !inspection">本次未查到记录，请核对审计。未查到记录不能证明上次操作未生效。</p>
-        <label v-if="checked" class="console-check"><input v-model="inspectionConfirmed" type="checkbox" :disabled="checking" /><span>已核对服务器记录及必要的审计信息，结束本次处理。</span></label>
-        <button class="admin-primary" :disabled="!checked || !inspectionConfirmed || checking" @click="accept">已核对，刷新名单</button>
-      </template>
-      <template v-else>
-        <p>当前状态：{{ label(target?.status) }} · 更新时间：{{ date(target?.updatedAt) }}</p>
-        <p>原说明：{{ target?.note || '未填写' }}</p><p>审核说明：{{ target?.reviewNote || '尚无审核说明' }}</p>
-        <template v-if="actionKind === 'submissions'">
-          <p>参赛快照：{{ target?.publicationId }}</p>
+
+  <AdminModal
+    :open="modal" :title="operation === 'score' ? '赛事评分' : '审核名单记录'"
+    :width="actionKind === 'submissions' && !needsCheck ? '1120px' : '700px'" :busy="busy" @close="closeAction"
+  >
+    <div v-if="modal" class="cms-detail">
+      <header class="cms-record">
+        <h3>{{ displayedRecord?.name || displayedRecord?.title || target?.name || target?.title || target?.id }}</h3>
+        <p class="cms-secondary-text">记录 {{ target?.id }} · 活动 {{ context?.activityId }}</p>
+      </header>
+      <div v-if="actionError" ref="errorNotice" class="console-error" role="alert" tabindex="-1">{{ actionError }}</div>
+      <button v-if="needsCheck" class="admin-secondary" :disabled="checking || saving" @click="inspect">
+        <AdminIcon name="refresh" :size="16" />{{ checking ? '查询中…' : '查询最新记录' }}
+      </button>
+
+      <div v-if="displayedRecord" class="cms-form-layout" :class="{ 'cms-split cms-judging': actionKind === 'submissions' && !needsCheck }">
+        <section v-if="actionKind === 'submissions' && !needsCheck" class="cms-preview">
+          <div class="cms-section-head">
+            <h4>参赛快照</h4>
+            <button v-if="session.can('works.preview')" class="admin-secondary small" :disabled="busy || previewLoading" @click="loadPreview">
+              <AdminIcon name="refresh" :size="15" />重新读取快照与素材
+            </button>
+          </div>
+          <p v-if="!preview" class="cms-secondary-text">参赛快照：{{ displayedRecord.publicationId || '缺少快照标识' }}</p>
           <p v-if="!session.can('works.preview')" class="console-error" role="alert">当前账号没有作品预览权限，无法核对快照并提交评审。</p>
-          <p v-if="previewLoading" role="status">读取作品快照…</p>
+          <p v-if="previewLoading" class="console-loading" role="status">读取作品快照…</p>
           <p v-if="previewError" class="console-error" role="alert">{{ previewError }}</p>
           <p v-if="mediaFailed" class="console-error" role="alert">快照素材读取失败，请重试并核对后再处理。</p>
-          <button v-if="session.can('works.preview')" class="admin-secondary" :disabled="busy || previewLoading" @click="loadPreview">重新读取快照与素材</button>
-          <div v-if="preview" :key="previewKey" :data-preview-key="previewKey" @error.capture="mediaError"><p>快照版本 {{ preview.revision }} · {{ preview.id }}</p><ContentPreview :pages="preview.pages" label="参赛快照" /></div>
-          <div class="cms-history"><p>{{ target ? scoreSummary(target) : '尚无评分' }}</p><p v-for="entry in target?.scores || []" :key="entry.judgeId">{{ entry.judgeName }}：{{ entry.score }} 分 · {{ entry.comment || '未填写评分说明' }} · {{ date(entry.updatedAt) }}</p></div>
-        </template>
-        <p v-if="!writable" class="cms-note">当前账号可查看记录，没有此项处理权限。</p>
-        <fieldset v-if="writable" class="cms-fields" :disabled="busy">
-          <label v-if="operation === 'review'" class="admin-field"><span>审核结果</span><select v-model="decision" aria-label="审核结果"><option value="">请选择</option><option v-for="value in decisions" :key="value" :value="value">{{ label(value) }}</option></select></label>
-          <label v-else class="admin-field"><span>评分（0–100）</span><input v-model.number="score" type="number" min="0" max="100" step="1" /></label>
-          <label class="admin-field"><span>{{ operation === 'score' ? '评分说明' : '审核说明' }}</span><textarea v-model="note" rows="3" :maxlength="operation === 'score' ? 500 : 200" /></label>
-          <label class="console-check"><input v-model="confirmed" type="checkbox" :disabled="actionKind === 'submissions' && !previewReady" /><span>已核对内容、版本与本次处理结果{{ operation === 'score' ? '，再次评分会覆盖本人原评分' : '' }}。</span></label>
-        </fieldset>
+          <div v-if="preview" :key="previewKey" :data-preview-key="previewKey" @error.capture="mediaError">
+            <p class="cms-secondary-text">快照版本 {{ preview.revision }} · {{ preview.id }}</p>
+            <ContentPreview :pages="preview.pages" label="参赛快照" />
+          </div>
+        </section>
+
+        <section class="cms-form-section">
+          <div class="cms-section-head">
+            <span class="admin-status cms-status" :data-state="displayedRecord.status">{{ label(displayedRecord.status) }}</span>
+            <p class="cms-secondary-text">更新时间：{{ date(displayedRecord.updatedAt) }}</p>
+          </div>
+          <dl class="cms-dl">
+            <div v-if="actionKind === 'signups' && displayedRecord.school"><dt>学校</dt><dd>{{ displayedRecord.school }}</dd></div>
+            <div v-if="actionKind === 'signups' && (displayedRecord.phone || displayedRecord.contact)">
+              <dt>联系方式</dt><dd>{{ [displayedRecord.phone, displayedRecord.contact].filter(Boolean).join(' · ') }}</dd>
+            </div>
+            <div v-if="actionKind === 'submissions' && displayedRecord.userName"><dt>作者</dt><dd>{{ displayedRecord.userName }}</dd></div>
+            <div v-if="actionKind === 'submissions' && needsCheck"><dt>快照</dt><dd>{{ displayedRecord.publicationId }}</dd></div>
+            <div class="wide"><dt>原说明</dt><dd>{{ displayedRecord.note || '未填写' }}</dd></div>
+            <div class="wide"><dt>审核说明</dt><dd>{{ displayedRecord.reviewNote || '尚无审核说明' }}</dd></div>
+          </dl>
+
+          <section v-if="actionKind === 'submissions'" class="cms-history">
+            <div class="cms-section-head">
+              <h4>评委评分</h4>
+              <span class="cms-secondary-text">{{ scoreSummary(displayedRecord) }}</span>
+            </div>
+            <article v-for="entry in displayedRecord.scores || []" :key="entry.judgeId">
+              <div class="cms-section-head">
+                <strong>{{ entry.judgeName }}{{ entry.judgeId === session.admin?.id ? '（本人）' : '' }}</strong>
+                <strong class="cms-score">{{ entry.score }} 分</strong>
+              </div>
+              <p>{{ entry.comment || '未填写评分说明' }}</p>
+              <p class="cms-secondary-text">{{ date(entry.updatedAt) }}</p>
+            </article>
+          </section>
+          <template v-if="!needsCheck">
+            <p v-if="!writable" class="cms-note">当前账号可查看记录，没有此项处理权限。</p>
+            <fieldset v-else class="cms-fields" :disabled="busy" :aria-label="operation === 'score' ? '本次评分' : '本次审核'">
+              <p v-if="actionKind === 'submissions' && activity?.id === context?.activityId && activity?.judgingCriteria" class="cms-note">评审规则：{{ activity.judgingCriteria }}</p>
+              <label v-if="operation === 'review'" class="admin-field">
+                <span>审核结果</span>
+                <select v-model="decision" aria-label="审核结果" required>
+                  <option value="">请选择</option>
+                  <option v-for="value in decisions" :key="value" :value="value">{{ label(value) }}</option>
+                </select>
+              </label>
+              <label v-else class="admin-field">
+                <span>评分（0–100）</span>
+                <input v-model.number="score" type="number" min="0" max="100" step="1" required placeholder="输入 0–100 的整数" />
+              </label>
+              <label class="admin-field">
+                <span>
+                  {{ operation === 'score' ? '评分说明' : '审核说明' }}
+                  <small aria-hidden="true">{{ note.length }} / {{ noteLimit }}</small>
+                </span>
+                <textarea
+                  v-model="note" rows="3" :maxlength="noteLimit" :required="operation === 'review'"
+                  :aria-label="operation === 'score' ? '评分说明' : '审核说明'"
+                  :placeholder="operation === 'score' ? '可填写评分依据' : '请填写本次审核的理由'"
+                />
+              </label>
+            </fieldset>
+          </template>
+        </section>
+      </div>
+
+      <template v-if="needsCheck">
+        <p v-if="checked && !inspection" class="cms-note">本次未查到记录，请核对审计。未查到记录不能证明上次操作未生效。</p>
+        <label v-if="checked" class="console-check">
+          <input v-model="inspectionConfirmed" type="checkbox" :disabled="checking" />
+          <span>已核对服务器记录及必要的审计信息，结束本次处理。</span>
+        </label>
+        <button class="admin-primary" :disabled="!checked || !inspectionConfirmed || checking" @click="accept">已核对，刷新名单</button>
       </template>
     </div>
-    <template #footer><button class="admin-secondary" :disabled="busy" @click="closeAction">关闭</button><button v-if="writable && !needsCheck" class="admin-primary" :disabled="busy || !confirmed || actionKind === 'submissions' && !previewReady" @click="submit">{{ saving ? '处理中…' : '确认处理' }}</button></template>
+    <template #footer>
+      <label v-if="writable && !needsCheck" class="console-check cms-confirm">
+        <input v-model="confirmed" type="checkbox" :disabled="busy || !canConfirm" />
+        <span>已核对内容、版本与本次处理结果{{ operation === 'score' ? '，再次评分会覆盖本人原评分' : '' }}。</span>
+      </label>
+      <button class="admin-secondary" :disabled="busy" @click="closeAction">关闭</button>
+      <button v-if="writable && !needsCheck" class="admin-primary" :disabled="busy || !confirmed || !canConfirm" @click="submit">
+        {{ saving ? '处理中…' : '确认处理' }}
+      </button>
+    </template>
   </AdminModal>
 </template>

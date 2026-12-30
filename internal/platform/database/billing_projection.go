@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/hhhh-wang/starpage/internal/admin"
 	"github.com/hhhh-wang/starpage/internal/billing"
 	"github.com/jackc/pgx/v5"
 )
@@ -205,6 +206,9 @@ func syncCommerceProjection(ctx context.Context, tx pgx.Tx, payload, previousPay
 			return err
 		}
 		fields := map[string]any{"id": id, "user_id": value.UserID, "order_id": value.OrderID, "title": value.Title, "tax_number": value.TaxNumber, "email": value.Email, "amount_cents": value.AmountCents, "status": value.Status, "file_url": value.FileURL, "delivery_type": value.DeliveryType, "tracking_no": value.TrackingNo, "void_reason": value.VoidReason, "voided_at": value.VoidedAt, "delivered_at": value.DeliveredAt, "issued_at": value.IssuedAt, "created_at": value.CreatedAt}
+		if value.DeliveryNotice != "" {
+			fields["delivery_notice"] = value.DeliveryNotice
+		}
 		if initial {
 			if err := validateIdentityInitial(ctx, tx, "invoices", id, fields, map[string]any{"file_url": ""}, false); err != nil {
 				return err
@@ -212,6 +216,14 @@ func syncCommerceProjection(ctx context.Context, tx pgx.Tx, payload, previousPay
 		}
 		if err := upsertDomainFields(ctx, tx, "invoices", "id", fields); err != nil {
 			return err
+		}
+		if value.DeliveryNotice == "pending" && (previous.Invoices[id] == nil || previous.Invoices[id].DeliveryNotice != "pending") {
+			if value.Status != "issued" || value.DeliveredAt == nil {
+				return errors.New("invalid invoice delivery registration")
+			}
+			if err := enqueueDispatch(ctx, tx, admin.InvoiceDelivery, "invoice", id); err != nil {
+				return err
+			}
 		}
 	}
 	for _, value := range current.Redemptions {

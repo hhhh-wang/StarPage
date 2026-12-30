@@ -18,6 +18,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/database"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/video"
 )
 
 type JobFilter struct {
@@ -56,6 +57,34 @@ type JobEstimate struct {
 	EstimatedSeconds int    `json:"estimatedSeconds"`
 }
 
+func isVideoExport(input ai.CreateJobInput) bool {
+	return input.Capability == ai.CapExport && strings.EqualFold(stringParameter(input.Parameters, "format", ""), "mp4")
+}
+
+// 预估、下单和重试共用计费路径。视频按订阅次数结算，其他任务使用积分价格表。
+func (s *Service) quoteJobLocked(ownerID string, input ai.CreateJobInput) (JobEstimate, error) {
+	quote := JobEstimate{Capability: input.Capability, Tool: input.Tool}
+	if isVideoExport(input) {
+		quote.Name, quote.Unit = "视频合成", "次"
+		quote.Provider, quote.Model = "renderer", "ffmpeg"
+		return quote, nil
+	}
+	rule, ok := s.pricing[input.Capability]
+	if !ok {
+		return quote, apperr.BadRequest("该能力尚未配置价格")
+	}
+	quote.Name, quote.Unit = rule.Name, rule.Unit
+	if input.Tool != "" && s.tools[input.Tool].Name != "" {
+		quote.Name = s.tools[input.Tool].Name
+	}
+	provider, model := s.routeModelLocked(input.Capability)
+	quote.Provider = firstNonEmpty(strings.TrimSpace(input.Provider), provider)
+	quote.Model = firstNonEmpty(strings.TrimSpace(input.Model), model)
+	resolution := strings.ToLower(stringParameter(input.Parameters, "resolution", ""))
+	quote.OriginalCost, quote.Cost, quote.DiscountPercent = s.pricingAmountsLocked(rule, ownerID, quote.Model, resolution)
+	return quote, nil
+}
+
 func (s *Service) EstimateJob(ownerID string, input ai.CreateJobInput) (*JobEstimate, error) {
 	// 余额视图会结算过期积分，需要持有写锁。
 	s.mu.Lock()
@@ -73,10 +102,6 @@ func (s *Service) EstimateJob(ownerID string, input ai.CreateJobInput) (*JobEsti
 	}
 	capability := input.Capability
 	toolKey := input.Tool
-	name := ""
-	if toolKey != "" {
-		name = s.tools[toolKey].Name
-	}
 	if capability == "" {
 		return nil, apperr.BadRequest("缺少生成能力类型")
 	}
@@ -85,25 +110,17 @@ func (s *Service) EstimateJob(ownerID string, input ai.CreateJobInput) (*JobEsti
 			return nil, appErr
 		}
 	}
-	rule, ok := s.pricing[capability]
-	if !ok {
-		return nil, apperr.BadRequest("该能力尚未配置价格")
+	quote, err := s.quoteJobLocked(ownerID, input)
+	if err != nil {
+		return nil, err
 	}
-	if name == "" {
-		name = rule.Name
-	}
-	provider, model := s.routeModelLocked(capability)
-	if strings.TrimSpace(input.Provider) != "" {
-		provider = strings.TrimSpace(input.Provider)
-	}
-	if strings.TrimSpace(input.Model) != "" {
-		model = strings.TrimSpace(input.Model)
-	}
-	resolution := strings.ToLower(stringParameter(input.Parameters, "resolution", ""))
-	originalCost, cost, discount := s.pricingAmountsLocked(rule, ownerID, model, resolution)
 	account := s.accountViewLocked(ownerID)
 	blockedReason := ""
-	if capability != ai.CapExport {
+	if isVideoExport(input) {
+		if _, err := s.captureVideoExportLocked(ownerID, input); err != nil {
+			blockedReason = err.Error()
+		}
+	} else if capability != ai.CapExport {
 		if err := s.requireGuardianScopeLocked(user, "data_processing", "AI 生成"); err != nil {
 			blockedReason = err.Error()
 		} else if strings.EqualFold(toolKey, "voice-clone") {
@@ -117,24 +134,13 @@ func (s *Service) EstimateJob(ownerID string, input ai.CreateJobInput) (*JobEsti
 			}
 		}
 	}
-	return &JobEstimate{
-		Capability:       capability,
-		Tool:             toolKey,
-		Name:             name,
-		Provider:         provider,
-		Model:            model,
-		Unit:             rule.Unit,
-		OriginalCost:     originalCost,
-		Cost:             cost,
-		DiscountPercent:  discount,
-		Balance:          account.Balance,
-		Held:             account.Held,
-		Sufficient:       account.Balance >= cost,
-		CanRun:           blockedReason == "" && account.Balance >= cost,
-		BlockedReason:    blockedReason,
-		QueueName:        capabilityQueue(capability),
-		EstimatedSeconds: estimatedJobSeconds(capability),
-	}, nil
+	quote.Balance, quote.Held = account.Balance, account.Held
+	quote.Sufficient = account.Balance >= quote.Cost
+	quote.CanRun = blockedReason == "" && quote.Sufficient
+	quote.BlockedReason = blockedReason
+	quote.QueueName = capabilityQueue(capability)
+	quote.EstimatedSeconds = estimatedJobSeconds(capability)
+	return &quote, nil
 }
 
 func estimatedJobSeconds(capability string) int {
@@ -330,18 +336,14 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		}
 	}
 	var exportSource *editor.ExportSource
+	var videoSource *video.ExportSource
 	if capability == ai.CapExport {
-		if err := s.validateExportEntitlementLocked(ownerID, input.Parameters); err != nil {
-			return nil, apperr.Forbidden(err.Error())
-		}
-		// 视频导出由独立渲染队列承接，运营可整体关闭该能力。
-		if work := s.works[input.WorkID]; work != nil && work.Type == content.WorkTypeVideo {
-			if err := s.requireFeatureLocked("export.video", ownerID, "视频导出"); err != nil {
-				return nil, err
-			}
-		}
 		var exportErr error
-		exportSource, exportErr = s.captureExportSourceLocked(ownerID, input.WorkID, input.Parameters)
+		if isVideoExport(input) {
+			videoSource, exportErr = s.captureVideoExportLocked(ownerID, input)
+		} else {
+			exportSource, exportErr = s.captureExportSourceLocked(ownerID, input.WorkID, input.Parameters)
+		}
 		if exportErr != nil {
 			return nil, exportErr
 		}
@@ -350,19 +352,11 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 	if sourceErr != nil {
 		return nil, sourceErr
 	}
-	rule, ok := s.pricing[capability]
-	if !ok {
-		return nil, apperr.BadRequest("该能力尚未配置价格")
+	quote, quoteErr := s.quoteJobLocked(ownerID, input)
+	if quoteErr != nil {
+		return nil, quoteErr
 	}
-	provider, model := s.routeModelLocked(capability)
-	if strings.TrimSpace(input.Provider) != "" {
-		provider = strings.TrimSpace(input.Provider)
-	}
-	if strings.TrimSpace(input.Model) != "" {
-		model = strings.TrimSpace(input.Model)
-	}
-	resolution := strings.ToLower(stringParameter(input.Parameters, "resolution", ""))
-	originalCost, cost, discount := s.pricingAmountsLocked(rule, ownerID, model, resolution)
+	provider, model, cost := quote.Provider, quote.Model, quote.Cost
 	if input.AdminRetry != nil && input.AdminRetry.ExpectedCost != cost {
 		return nil, apperr.Conflict("重试价格已变化，请重新预估并确认")
 	}
@@ -376,7 +370,9 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		parameters["tool"] = input.Tool
 	}
 	now := time.Now().UTC()
-	s.markProviderAttemptLocked(firstNonEmpty(input.Provider, provider))
+	if capability != ai.CapExport {
+		s.markProviderAttemptLocked(provider)
+	}
 	job := &ai.Job{
 		RequestID:  input.RequestID,
 		RequestKey: requestKey, RequestHash: requestHash,
@@ -397,8 +393,8 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			"model":      model,
 		},
 		Cost:         cost,
-		OriginalCost: originalCost,
-		Discount:     discount,
+		OriginalCost: quote.OriginalCost,
+		Discount:     quote.DiscountPercent,
 		QueueName:    capabilityQueue(capability),
 		CreatedAt:    now,
 	}
@@ -415,6 +411,13 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			s.exportSources = map[string]editor.ExportSource{}
 		}
 		s.exportSources[job.ID] = *exportSource
+	}
+	if videoSource != nil {
+		videoSource.JobID = job.ID
+		if s.videoExportSources == nil {
+			s.videoExportSources = map[string]video.ExportSource{}
+		}
+		s.videoExportSources[job.ID] = *videoSource
 	}
 	if retry := input.AdminRetry; retry != nil {
 		job.RetryOf = retry.JobID
@@ -653,6 +656,7 @@ func (s *Service) cancelJobLocked(ownerID, jobID string) (*ai.Job, error) {
 	}
 	*job = candidate
 	s.jobCanceled[job.ID] = true
+	delete(s.videoExportSources, job.ID)
 	s.markDirtyLocked()
 	result := copyValue(*job)
 	return &result, nil
@@ -739,6 +743,7 @@ func (s *Service) DeleteJob(ownerID, jobID string) error {
 	delete(s.jobsByID, jobID)
 	delete(s.jobExecutions, jobID)
 	delete(s.jobCanceled, jobID)
+	delete(s.videoExportSources, jobID)
 	s.markDirtyLocked()
 	return nil
 }
@@ -867,12 +872,15 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			}
 		}
 		if generationErr == nil {
-			if job.Capability == ai.CapExport {
+			if plan.Video != nil {
+				output, generationErr = s.applyVideoExportLocked(*job, plan.Video, prepared.Export)
+			} else if job.Capability == ai.CapExport {
 				output, generationErr = s.applyDocumentExportLocked(*job, prepared.Export)
 			} else {
 				output, generationErr = s.generateLocked(started.OwnerID, started.WorkID, started.Capability, plan.Input, prepared)
 			}
 		}
+		cost := s.attemptCost(plan, prepared)
 		if generationErr != nil {
 			var businessError *apperr.Error
 			permanent := errors.As(generationErr, &businessError) && businessError.Status < 500
@@ -888,6 +896,7 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 				}
 			}
 			if retried {
+				s.jobExecutions[jobID] = job.RecordAttemptCost(execution, cost, prepared.TimedOut)
 				return nil
 			}
 			candidate, transitionErr := ai.PrepareExecutionFailure(*job, s.jobExecutions[jobID], execution, generationErr.Error(), false, "", "", time.Now())
@@ -898,14 +907,11 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 				return err
 			}
 			*job = candidate
-			s.addNotificationLocked(started.OwnerID, "job", "生成任务失败", "积分已自动退回。你可以打开任务中心重试。", "/tools")
+			s.jobExecutions[jobID] = job.RecordAttemptCost(execution, cost, prepared.TimedOut)
+			s.notifyJobFailureLocked(job)
 			return nil
 		}
-		costMicros := s.upstreamCostMicrosLocked(job.Model)
-		if job.Capability == ai.CapExport {
-			costMicros = 0
-		}
-		candidate, err := ai.PrepareExecutionSuccess(*job, s.jobExecutions[jobID], execution, output, costMicros, time.Now())
+		candidate, err := ai.PrepareExecutionSuccess(*job, s.jobExecutions[jobID], execution, output, job.CostMicros, time.Now())
 		if err != nil {
 			return err
 		}
@@ -913,9 +919,11 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			return err
 		}
 		*job = candidate
+		s.jobExecutions[jobID] = job.RecordAttemptCost(execution, cost, prepared.TimedOut)
 		if !upstreamFailed && job.Capability != ai.CapExport {
 			s.recordProviderSuccessLocked(job.Provider)
 		}
+		delete(s.videoExportSources, job.ID)
 		s.addNotificationLocked(started.OwnerID, "job", "生成任务完成", "作品内容已经准备好，可以继续编辑或发布。", jobLink(job))
 		return nil
 	})
@@ -934,13 +942,18 @@ func (s *Service) retryJobAfterFailureLocked(job *ai.Job, execution ai.Execution
 	if job.Attempts >= maxAutomaticAttempts {
 		return false, nil
 	}
-	nextProvider, nextModel := s.failoverRouteLocked(job.Capability, job.Provider, job.Model)
+	nextProvider, nextModel := job.Provider, job.Model
+	if job.Capability != ai.CapExport {
+		nextProvider, nextModel = s.failoverRouteLocked(job.Capability, job.Provider, job.Model)
+	}
 	candidate, err := ai.PrepareExecutionFailure(*job, s.jobExecutions[job.ID], execution, cause.Error(), true, nextProvider, nextModel, time.Now())
 	if err != nil {
 		return false, err
 	}
 	*job = candidate
-	s.markProviderAttemptLocked(nextProvider)
+	if job.Capability != ai.CapExport {
+		s.markProviderAttemptLocked(nextProvider)
+	}
 	job.Stage = fmt.Sprintf("自动重试（第 %d 次）", job.Attempts+1)
 	s.markDirtyLocked()
 	if !s.cfg.ExternalWorker && !s.hasPersistentWorkerQueue() {
@@ -1028,7 +1041,7 @@ func (s *Service) FailLeasedJob(ctx context.Context, jobID, leaseToken string) (
 				return err
 			}
 			*job = candidate
-			s.addNotificationLocked(job.OwnerID, "job", "生成任务失败", "积分已自动退回。你可以打开任务中心重试。", "/jobs")
+			s.notifyJobFailureLocked(job)
 			s.markDirtyLocked()
 		}
 		value := copyValue(*job)
@@ -1641,7 +1654,19 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 	}
 }
 
+func (s *Service) notifyJobFailureLocked(job *ai.Job) {
+	delete(s.videoExportSources, job.ID)
+	message := "积分已自动退回。你可以打开任务中心重试。"
+	if job.Cost == 0 {
+		message = "请在任务中心查看失败原因并重试。"
+	}
+	s.addNotificationLocked(job.OwnerID, "job", "生成任务失败", message, "/jobs")
+}
+
 func jobLink(job *ai.Job) string {
+	if job.Capability == ai.CapExport {
+		return "/jobs?job=" + job.ID
+	}
 	if job.WorkID != "" {
 		if kind, _ := job.Output["workType"].(string); kind == "video" {
 			return "/create/video/" + job.WorkID

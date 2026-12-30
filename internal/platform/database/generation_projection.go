@@ -307,6 +307,9 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 		if err := writeCreativeGenerationSource(ctx, tx, job, savedCreativeSource, creativeSourceSchema); err != nil {
 			return err
 		}
+		if err := syncGenerationAttempt(ctx, tx, previous.Jobs[id], job, execution, providerID); err != nil {
+			return fmt.Errorf("record generation attempt: %w", err)
+		}
 	}
 	for id := range current.Executions {
 		if current.Jobs[id] == nil {

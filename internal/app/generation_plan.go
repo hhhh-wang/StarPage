@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/hhhh-wang/starpage/internal/ai"
 	"github.com/hhhh-wang/starpage/internal/content"
@@ -17,24 +16,29 @@ import (
 )
 
 type generationPlan struct {
-	Input        map[string]any
-	SourceStamp  string
-	Gateway      *ai.GenerateRequest
-	Speech       *ai.SpeechRequest
-	SpeechClient ai.SpeechProvider
-	Export       *documentExportPlan
+	Capability    string
+	EstimatedCost int64
+	Input         map[string]any
+	SourceStamp   string
+	Gateway       *ai.GenerateRequest
+	Speech        *ai.SpeechRequest
+	SpeechClient  ai.SpeechProvider
+	Export        *documentExportPlan
+	Video         *videoExportPlan
 }
 
 type speechTrack struct {
-	Body     []byte
-	MimeType string
-	Mode     string
+	Body       []byte
+	MimeType   string
+	Mode       string
+	CostMicros *int64
 }
 
 type preparedGeneration struct {
-	Gateway *gatewayResult
-	Speech  *speechTrack
-	Export  *preparedDocumentExport
+	Gateway  *gatewayResult
+	Speech   *speechTrack
+	Export   *preparedExport
+	TimedOut bool
 }
 
 type gatewayResult struct {
@@ -61,7 +65,7 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 	if job.CreativeSourceStamp != "" && job.CreativeSourceStamp != stamp {
 		return nil, apperr.Conflict("排队期间目标内容已更新，结果未应用。请确认最新内容后重新生成。")
 	}
-	plan := &generationPlan{Input: input, SourceStamp: stamp}
+	plan := &generationPlan{Input: input, SourceStamp: stamp, Capability: job.Capability, EstimatedCost: s.upstreamCostMicrosLocked(job.Model)}
 	prompt := stringParameter(input, "prompt", "")
 	workID := job.WorkID
 	switch job.Capability {
@@ -133,7 +137,11 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 		plan.SpeechClient = s.speechProvider
 		return plan, nil
 	case ai.CapExport:
-		plan.Export, err = s.prepareDocumentExportLocked(job)
+		if source, ok := s.videoExportSources[job.ID]; ok {
+			plan.Video, err = s.prepareVideoExportLocked(job, source)
+		} else {
+			plan.Export, err = s.prepareDocumentExportLocked(job)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -150,11 +158,7 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 }
 
 func (s *Service) executeGenerationPlan(parent context.Context, plan *generationPlan) preparedGeneration {
-	timeout := 60 * time.Second
-	if plan.Export != nil {
-		timeout = 120 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	ctx, cancel := context.WithTimeout(parent, ai.GenerationTimeout(plan.Capability))
 	defer cancel()
 	if s.ctx != nil {
 		stop := context.AfterFunc(s.ctx, cancel)
@@ -163,6 +167,9 @@ func (s *Service) executeGenerationPlan(parent context.Context, plan *generation
 	prepared := preparedGeneration{}
 	if plan.Export != nil {
 		prepared.Export = s.executeDocumentExport(ctx, plan.Export)
+	}
+	if plan.Video != nil {
+		prepared.Export = s.executeVideoExport(ctx, plan.Video)
 	}
 	if plan.Gateway != nil {
 		adapter := s.aiProvider
@@ -180,10 +187,35 @@ func (s *Service) executeGenerationPlan(parent context.Context, plan *generation
 				prepared.Speech.Mode = "local-fallback"
 			} else {
 				prepared.Speech.Body, prepared.Speech.MimeType, prepared.Speech.Mode = result.Body, result.MimeType, "provider"
+				prepared.Speech.CostMicros = result.CostMicros
 			}
 		}
 	}
+	prepared.TimedOut = ctx.Err() == context.DeadlineExceeded
 	return prepared
+}
+
+func (s *Service) attemptCost(plan *generationPlan, result preparedGeneration) ai.AttemptCost {
+	if plan == nil {
+		return ai.AttemptCost{}
+	}
+	if result.Speech != nil {
+		switch result.Speech.Mode {
+		case "provider":
+			return ai.ProviderCost(result.Speech.CostMicros, plan.EstimatedCost)
+		case "local-fallback":
+			return ai.AttemptCost{Source: ai.CostFallback}
+		}
+	}
+	if response := result.Gateway; response != nil {
+		if response.Err == nil && json.Valid(response.Body) {
+			return ai.ProviderCost(ai.ReportedCost(response.Body), plan.EstimatedCost)
+		}
+		if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
+			return ai.AttemptCost{Source: ai.CostFallback}
+		}
+	}
+	return ai.AttemptCost{Source: ai.CostLocal}
 }
 
 func (s *Service) captureCreativeGenerationSourceLocked(ownerID string, input ai.CreateJobInput) (string, error) {
@@ -224,7 +256,12 @@ func (s *Service) generationSourceStampLocked(job ai.Job, parameters map[string]
 		if workErr != nil {
 			return "", workErr
 		}
-		source["work"] = []any{work.ID, work.OwnerID, work.Type, work.Style, work.Ratio}
+		if _, frozen := s.videoExportSources[job.ID]; job.Capability == ai.CapExport && frozen {
+			// 已排队的成片使用冻结项目，后续编辑草稿比例、风格不改变当前任务。
+			source["work"] = []any{work.ID, work.OwnerID, work.Type}
+		} else {
+			source["work"] = []any{work.ID, work.OwnerID, work.Type, work.Style, work.Ratio}
+		}
 	}
 	switch job.Capability {
 	case ai.CapStory, ai.CapStoryboard:

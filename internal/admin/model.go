@@ -166,20 +166,21 @@ type FeatureFlag struct {
 }
 
 type ExportJob struct {
-	CreatedAdminID string     `json:"createdAdminId,omitempty"`
-	RequestKey     string     `json:"requestKey,omitempty"`
-	ID             string     `json:"id"`
-	Table          string     `json:"table"`
-	Status         string     `json:"status"`
-	FileName       string     `json:"fileName,omitempty"`
-	Size           int64      `json:"size"`
-	ArtifactID     string     `json:"artifactId,omitempty"`
-	ArchiveURL     string     `json:"archiveUrl,omitempty"`
-	Error          string     `json:"error,omitempty"`
-	CreatedBy      string     `json:"createdBy"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	StartedAt      *time.Time `json:"startedAt,omitempty"`
-	CompletedAt    *time.Time `json:"completedAt,omitempty"`
+	CreatedAdminID   string     `json:"createdAdminId,omitempty"`
+	RequestKey       string     `json:"requestKey,omitempty"`
+	ID               string     `json:"id"`
+	Table            string     `json:"table"`
+	Status           string     `json:"status"`
+	FileName         string     `json:"fileName,omitempty"`
+	Size             int64      `json:"size"`
+	ArtifactID       string     `json:"artifactId,omitempty"`
+	ArchiveURL       string     `json:"archiveUrl,omitempty"`
+	ArchiveRequested bool       `json:"archiveRequested,omitempty"`
+	Error            string     `json:"error,omitempty"`
+	CreatedBy        string     `json:"createdBy"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	StartedAt        *time.Time `json:"startedAt,omitempty"`
+	CompletedAt      *time.Time `json:"completedAt,omitempty"`
 }
 
 type ModerationItem struct {

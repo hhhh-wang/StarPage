@@ -13,6 +13,15 @@ defineProps<{ name: string; size?: number }>();
     <template v-else-if="name === 'chevron-left'"><path d="m15 18-6-6 6-6"/></template>
     <template v-else-if="name === 'chevron-right'"><path d="m9 18 6-6-6-6"/></template>
     <template v-else-if="name === 'heart'"><path d="M20.8 5.8a5.5 5.5 0 0 0-7.8 0L12 6.9l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 22l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z"/></template>
+    <template v-else-if="name === 'book'">
+      <path d="M12 6C9.5 4.2 5.5 4 2 5v14c3.5-1 7.5-.8 10 1 2.5-1.8 6.5-2 10-1V5c-3.5-1-7.5-.8-10 1Zm0 0v14" />
+    </template>
+    <template v-else-if="name === 'edit'">
+      <path d="m15.5 5 3.5 3.5M4 20l4.5-1L21 6.5 17.5 3 5 15.5Zm8 0h9" />
+    </template>
+    <template v-else-if="name === 'phone'">
+      <path d="M7 3H4a1 1 0 0 0-1 1c.5 9 8 16.5 17 17a1 1 0 0 0 1-1v-3l-4.8-2-1.8 1.8a14.7 14.7 0 0 1-7.2-7.2L9 7.8Z" />
+    </template>
     <template v-else-if="name === 'bookmark'"><path d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-4-7 4z"/></template>
     <template v-else-if="name === 'eye'"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></template>
     <template v-else-if="name === 'play'"><path d="m9 6 9 6-9 6z"/></template>

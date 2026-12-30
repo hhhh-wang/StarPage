@@ -108,6 +108,8 @@ type persistedState struct {
 	ContentCommands     map[string]content.StoredCommand              `json:"contentCommands,omitempty"`
 	Videos              map[string]*video.Project                     `json:"videos"`
 	VideoExports        map[string][]time.Time                        `json:"videoExports"`
+	VideoExportSources  map[string]video.ExportSource                 `json:"videoExportSources,omitempty"`
+	VideoTickets        map[string]video.BrowserExport                `json:"videoTickets,omitempty"`
 	CardThemes          map[string]*cards.Theme                       `json:"cardThemes"`
 	CardThemeVersions   map[string][]*cards.ThemeVersion              `json:"cardThemeVersions"`
 	CardSets            map[string]*cards.Set                         `json:"cardSets"`
@@ -253,6 +255,7 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 	s.communityStore = store
 	s.educationStore = store
 	s.outboxStore = store
+	s.dispatchQueue = store
 	s.operationsStore = store
 	s.statisticsStore = store
 	s.orgStatisticsStore = store
@@ -312,9 +315,6 @@ func (s *Service) bootstrap(ctx context.Context, strict bool) error {
 	if err := store.InitializeEditorProjection(ctx, version, payload); err != nil {
 		return s.bootstrapFallback(strict, fmt.Errorf("initialize editor repository: %w", err))
 	}
-	if len(state.CardThemes) == 0 || len(state.PrintProducts) == 0 {
-		s.MarkDirty()
-	}
 	missing, err := store.MissingWorkerTasks(ctx, payload)
 	if err != nil {
 		return s.bootstrapFallback(strict, err)
@@ -355,6 +355,7 @@ func (s *Service) bootstrapFallback(strict bool, cause error) error {
 		s.communityStore = nil
 		s.educationStore = nil
 		s.outboxStore = nil
+		s.dispatchQueue = nil
 		s.operationsStore = nil
 		s.statisticsStore = nil
 		s.orgStatisticsStore = nil
@@ -397,6 +398,7 @@ func (s *Service) bootstrapFallbackAfterSeed(strict bool, cause error) error {
 		s.communityStore = nil
 		s.educationStore = nil
 		s.outboxStore = nil
+		s.dispatchQueue = nil
 		s.operationsStore = nil
 		s.statisticsStore = nil
 		s.orgStatisticsStore = nil
@@ -443,6 +445,10 @@ func (s *Service) startRuntime() {
 	go s.schedulerLoop()
 	s.background.Add(1)
 	go s.externalNotificationLoop()
+	if s.dispatchQueue != nil {
+		s.background.Add(1)
+		go s.dispatchLoop(s.dispatchQueue)
+	}
 	if s.stateStore != nil {
 		s.background.Add(1)
 		go s.persistenceLoop()
@@ -567,6 +573,7 @@ func (s *Service) persist(ctx context.Context, force bool) error {
 	}
 
 	s.mu.Lock()
+	s.confirmStateBodiesLocked(state, artworkBodies, artifactBodies)
 	if s.stateRev == revision {
 		s.dirty = false
 	}
@@ -575,6 +582,18 @@ func (s *Service) persist(ctx context.Context, force bool) error {
 }
 
 func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[string][]byte) {
+	artworks := make(map[string][]byte)
+	artifacts := make(map[string][]byte)
+	state := s.collectStateLocked(artworks, artifacts)
+	return state, artworks, artifacts
+}
+
+// 媒体鉴权只需要元数据与引用关系，避免每读取一张图都复制整套故事和导出文件。
+func (s *Service) mediaStateLocked() persistedState {
+	return s.collectStateLocked(nil, nil)
+}
+
+func (s *Service) collectStateLocked(artworkBodies, artifactBodies map[string][]byte) persistedState {
 	security := make(map[string]persistedUserSecurity, len(s.users))
 	for id, user := range s.users {
 		if user != nil {
@@ -587,21 +606,21 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 	}
 	artifacts := make(map[string]media.Artifact, len(s.artifacts))
 	artifactHashes := make(map[string]string, len(s.artifacts))
-	artifactBodies := make(map[string][]byte, len(s.artifacts))
 	for id, artifact := range s.artifacts {
 		artifacts[id] = copyValue(artifact.Artifact)
 		artifactHashes[id] = artifact.Hash
-		if len(artifact.Body) > 0 {
+		if artifactBodies != nil && len(artifact.Body) > 0 {
 			digest := sha256.Sum256(artifact.Body)
 			artifactHashes[id] = hex.EncodeToString(digest[:])
-			artifactBodies[id] = append([]byte(nil), artifact.Body...)
+			if artifact.committed != (committedBody{artifactHashes[id], artifact.OwnerID, artifact.URL}) {
+				artifactBodies[id] = append([]byte(nil), artifact.Body...)
+			}
 		}
 	}
 	artworks := make(map[string]persistedArtwork, len(s.artworks))
-	artworkBodies := make(map[string][]byte, len(s.artworks))
 	for id, artwork := range s.artworks {
 		hash, size := artwork.Hash, artwork.Size
-		if len(artwork.Body) > 0 && hash == "" {
+		if len(artwork.Body) > 0 && (artworkBodies != nil || hash == "") {
 			digest := sha256.Sum256(artwork.Body)
 			hash, size = hex.EncodeToString(digest[:]), int64(len(artwork.Body))
 		}
@@ -615,7 +634,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 			MimeType:       artwork.MimeType,
 			CreatedAt:      artwork.CreatedAt,
 		}
-		if len(artwork.Body) > 0 {
+		if artworkBodies != nil && len(artwork.Body) > 0 && artwork.committed != (committedBody{hash, artwork.OwnerID, artworks[id].URL}) {
 			artworkBodies[id] = append([]byte(nil), artwork.Body...)
 		}
 	}
@@ -662,6 +681,8 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		ContentCommands:       s.contentCommands,
 		Videos:                s.videos,
 		VideoExports:          s.videoExports,
+		VideoExportSources:    s.videoExportSources,
+		VideoTickets:          s.videoTickets,
 		CardThemes:            s.cardThemes,
 		CardThemeVersions:     s.cardThemeVersions,
 		CardSets:              s.cardSets,
@@ -729,7 +750,7 @@ func (s *Service) snapshotLocked() (persistedState, map[string][]byte, map[strin
 		OrgOperations:         s.orgOperations,
 		Consultations:         s.consultations,
 		CourseLessonProgress:  s.courseLessonProgress,
-	}, artworkBodies, artifactBodies
+	}
 }
 
 func (s *Service) applyPersistedState(state persistedState) error {
@@ -796,6 +817,8 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.contentCommands = ensureMap(state.ContentCommands)
 	s.videos = ensureMap(state.Videos)
 	s.videoExports = ensureMap(state.VideoExports)
+	s.videoExportSources = ensureMap(state.VideoExportSources)
+	s.videoTickets = ensureMap(state.VideoTickets)
 	s.cardThemes = ensureMap(state.CardThemes)
 	s.cardThemeVersions = ensureMap(state.CardThemeVersions)
 	for id, theme := range s.cardThemes {
@@ -824,15 +847,6 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.printProducts = ensureMap(state.PrintProducts)
 	s.addresses = ensureMap(state.Addresses)
 	s.printOrders = ensureMap(state.PrintOrders)
-	if bootstrap && len(s.printProducts) == 0 {
-		s.seedPrintProducts()
-	}
-	if bootstrap && len(s.cardThemes) == 0 {
-		s.seedCardThemes()
-	}
-	if bootstrap && (len(s.voices) == 0 || len(s.music) == 0 || len(s.styles) == 0) {
-		s.seedCreativeCatalog()
-	}
 	s.jobsByID = ensureMap(state.JobsByID)
 	s.jobExecutions = ensureMap(state.JobExecutions)
 	s.providers = ensureMap(state.Providers)
@@ -888,7 +902,8 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 			body = nil
 		}
 		value := copyValue(artifact)
-		s.artifacts[id] = &artifactRecord{Artifact: value, Body: body, Hash: state.ArtifactHashes[id]}
+		s.artifacts[id] = &artifactRecord{Artifact: value, Body: body, Hash: state.ArtifactHashes[id],
+			committed: committedBody{state.ArtifactHashes[id], artifact.OwnerID, artifact.URL}}
 	}
 	s.artworks = make(map[string]*generatedArtwork, len(state.Artworks))
 	for id, artwork := range state.Artworks {
@@ -900,6 +915,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 			body = nil
 		}
 		s.artworks[id] = &generatedArtwork{
+			committed:      committedBody{artwork.Hash, artwork.OwnerID, artwork.URL},
 			ID:             artwork.ID,
 			OwnerID:        artwork.OwnerID,
 			OrganizationID: artwork.OrganizationID,
@@ -929,10 +945,41 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.courseLessonProgress = ensureMap(state.CourseLessonProgress)
 	s.dirty = false
 	s.stateRev = 0
+	// 目录与旧存档共用 map。先还原历史画稿，再补充空目录并记录写回，以免预览引用被覆盖。
+	if bootstrap {
+		if len(s.printProducts) == 0 {
+			s.seedPrintProducts()
+			s.markDirtyLocked()
+		}
+		if len(s.cardThemes) == 0 {
+			s.seedCardThemes()
+			s.markDirtyLocked()
+		}
+		if len(s.voices) == 0 || len(s.music) == 0 || len(s.styles) == 0 {
+			s.seedCreativeCatalog()
+			s.markDirtyLocked()
+		}
+	}
 	s.search.mu.Lock()
 	s.search.works, s.search.publications = nil, nil
 	s.search.mu.Unlock()
 	return nil
+}
+
+// 只有状态事务成功后才能复用文件登记。回滚、同名内容变化或所有者补录仍需重新核对。
+func (s *Service) confirmStateBodiesLocked(state persistedState, artworks, artifacts map[string][]byte) {
+	for id := range artworks {
+		if current := s.artworks[id]; current != nil {
+			saved := state.Artworks[id]
+			current.committed = committedBody{saved.Hash, saved.OwnerID, saved.URL}
+		}
+	}
+	for id := range artifacts {
+		if current := s.artifacts[id]; current != nil {
+			saved := state.Artifacts[id]
+			current.committed = committedBody{state.ArtifactHashes[id], saved.OwnerID, saved.URL}
+		}
+	}
 }
 
 func (s *Service) writeStateBodies(ctx context.Context, artworks, artifacts map[string][]byte, state persistedState) error {
@@ -940,9 +987,8 @@ func (s *Service) writeStateBodies(ctx context.Context, artworks, artifacts map[
 		if !safeStateFileID(id) {
 			return fmt.Errorf("unsafe artwork id %q", id)
 		}
-		digest := sha256.Sum256(body)
 		key := filepath.ToSlash(filepath.Join("state", "artworks", id+".svg"))
-		record := media.GeneratedFile{StorageKey: key, Kind: "artwork", ResourceID: id, OwnerID: state.Artworks[id].OwnerID, URL: s.generatedURL(id), Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
+		record := media.GeneratedFile{StorageKey: key, Kind: "artwork", ResourceID: id, OwnerID: state.Artworks[id].OwnerID, URL: state.Artworks[id].URL, Hash: state.Artworks[id].Hash, Size: int64(len(body))}
 		if err := s.writeGeneratedFile(ctx, record, s.stateBodyPath("artworks", id, ".svg"), body); err != nil {
 			return fmt.Errorf("save artwork %s: %w", id, err)
 		}
@@ -951,9 +997,8 @@ func (s *Service) writeStateBodies(ctx context.Context, artworks, artifacts map[
 		if !safeStateFileID(id) {
 			return fmt.Errorf("unsafe artifact id %q", id)
 		}
-		digest := sha256.Sum256(body)
 		key := filepath.ToSlash(filepath.Join("state", "artifacts", id+".bin"))
-		record := media.GeneratedFile{StorageKey: key, Kind: "artifact", ResourceID: id, OwnerID: state.Artifacts[id].OwnerID, URL: state.Artifacts[id].URL, Hash: hex.EncodeToString(digest[:]), Size: int64(len(body))}
+		record := media.GeneratedFile{StorageKey: key, Kind: "artifact", ResourceID: id, OwnerID: state.Artifacts[id].OwnerID, URL: state.Artifacts[id].URL, Hash: state.ArtifactHashes[id], Size: int64(len(body))}
 		if err := s.writeGeneratedFile(ctx, record, s.stateBodyPath("artifacts", id, ".bin"), body); err != nil {
 			return fmt.Errorf("save artifact %s: %w", id, err)
 		}

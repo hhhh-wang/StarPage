@@ -1,134 +1,786 @@
-.card-start-page { min-height: 0; padding: 8px 0 32px; gap: 28px; grid-template-columns: minmax(0,1.2fr) minmax(320px,.8fr); }
-.card-content-reentry { margin-bottom: var(--space-4, 16px); }
-.card-content-reentry p { margin: 0 0 var(--space-3, 12px); }
-.card-content-reentry-actions { display: flex; flex-wrap: wrap; gap: var(--space-3, 12px); }
-.card-start-head { grid-column: 1/-1; max-width: 900px; }
-.card-start-head h2 { font-size: clamp(28px,3vw,40px); font-weight: 700; line-height: 1.5; letter-spacing: -.02em; }
-.card-start-head > p:not(.eyebrow) { color: var(--muted-strong); font-size: var(--text-md); line-height: 1.85; }
-.card-theme-picker { display: grid; grid-template-columns: 1fr; gap: 16px; }
-.card-theme-option { min-width: 0; display: grid; grid-template-columns: 150px minmax(0,1fr); padding: 0; border-radius: var(--radius-md); text-align: left; }
+.card-start-head { grid-column: 1/-1; max-width: 860px; }
+.card-start-head h2 { font-family: var(--font-ui); }
+.card-start-head h2 em { color: var(--violet); font-style: normal; }
+.card-start-head > p:not(.eyebrow) { max-width: 620px; margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.75; }
+.card-theme-option { position: relative; overflow: hidden; display: grid; text-align: left; border: 1px solid var(--line); cursor: pointer; }
+.card-theme-art { display: flex; align-items: flex-end; padding: 12px; }
+.card-theme-art i {
+  padding: 4px 8px;
+  border-radius: 99px;
+  color: #fff;
+  background: rgba(20,14,32,.45);
+  backdrop-filter: blur(7px);
+  font-size: var(--text-xs);
+  font-style: normal;
+}
+.card-theme-copy strong { font-family: var(--font-ui); }
+.card-theme-copy p { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.card-theme-option.active .card-theme-check { display: grid; }
+.card-start-form h3 { margin: 4px 0 5px; font-family: var(--font-ui); font-size: 22px; }
+.card-start-form > div > p:not(.eyebrow) { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.6; }
+.card-start-options { display: grid; }
+.card-loading-head { height: 80px; margin-bottom: 14px; border-radius: 16px; }
+.card-loading-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.card-title-block input { border: 1px solid transparent; background: transparent; font-family: var(--font-ui); font-weight: 700; }
+.card-title-block input:focus { border-color: var(--line); background: #fff; outline: none; }
+.card-title-block span { color: var(--muted); }
+.card-top-actions { display: flex; align-items: center; margin-left: auto; }
+.card-progress button { flex: 1; display: flex; align-items: center; text-align: left; cursor: pointer; }
+.card-progress button.done { color: #47765e; background: #f0f8f3; }
+.card-progress .step-node { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 50%; font-size: var(--text-xs); font-weight: 800; }
+.card-progress button.done .step-node { color: #fff; background: #5a9b76; }
+.card-progress button > span:nth-child(2) { display: grid; gap: 1px; }
+.card-panel { overflow: hidden; }
+.card-theme-detail-grid article > span { color: var(--violet); font-family: var(--font-ui); font-size: 18px; }
+.card-set-head h3 { font-family: var(--font-ui); }
+.card-set-head > div:first-child > p:not(.eyebrow) { margin: 0; color: var(--muted); font-size: var(--text-xs); }
+.card-set-metrics { display: flex; }
+.card-set-metrics span { display: grid; gap: 2px; }
+.card-set-metrics strong { color: var(--ink); font-family: var(--font-ui); }
+.mini-card, .add-card-tile { border: 1px solid var(--line); cursor: pointer; overflow: hidden; }
+.mini-card-art { position: relative; }
+.mini-card-art::after { position: absolute; inset: 0; background: linear-gradient(0deg,rgba(17,12,28,.58),transparent 55%); }
+.mini-card.rarity-ssr .mini-rarity { color: #ffe8a3; }
+.mini-card-glyph { inset: 0; place-items: center; font-family: var(--font-ui); }
+.mini-card-copy { display: grid; }
+.mini-card-copy small { color: var(--muted); }
+.mini-card-copy > span { display: flex; gap: 7px; }
+.mini-card-copy b { font-weight: 600; }
+.add-card-tile { display: grid; place-content: center; place-items: center; border-style: dashed; color: var(--violet); }
+.card-editor-list { border-right: 1px solid var(--line); }
+.card-editor-list > button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-bottom: 1px solid #f0ecf3;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.card-editor-list > button.active { background: #f1ecfb; }
+.card-editor-list > button > span {
+  width: 32px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  border-radius: 5px;
+  color: #fff;
+  background-position: center;
+  background-size: cover;
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+}
+.card-editor-list > button > div { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.card-editor-list strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-editor-list > button > i { width: 5px; height: 5px; border-radius: 50%; background: #d7d1dd; }
+.card-editor-list > button > i.ready { background: #5a9b76; }
+.card-editor-list > .card-editor-add { color: var(--violet); }
+.card-face-toggle { display: flex; border: 1px solid var(--line); }
+.card-face-toggle button { padding: 6px 14px; border: 0; background: transparent; cursor: pointer; }
+.tarot-card { position: relative; border-radius: 16px; overflow: hidden; }
+.tarot-card::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 7px;
+  border: 1px solid rgba(255,248,230,.44);
+  border-radius: 11px;
+  pointer-events: none;
+}
+.tarot-card-placeholder { inset: 0; place-content: center; place-items: center; }
+.tarot-card-copy h3 { font-family: var(--font-ui); }
+.tarot-skill { margin-top: 10px; }
+.tarot-skill p { margin: 3px 0 0; }
+.card-back-copy > span, .card-back-copy > small { font-size: var(--text-xs); letter-spacing: .12em; opacity: .62; }
+.card-back-copy h3 { margin: 0; font-family: var(--font-ui); }
+.card-back-copy p { margin: 0; }
+.card-generate-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 12px;
+  border: 1px solid rgba(113,71,246,.2);
+  font-weight: 700;
+  cursor: pointer;
+}
+.card-generate-button span { font-weight: 400; }
+.card-generate-button:disabled { opacity: .5; }
+.card-form-column { border-left: 1px solid var(--line); }
+.card-form-grid { display: grid; }
+.card-stats-editor { display: grid; border-radius: 9px; }
+.card-stats-editor label { display: grid; gap: 4px; color: var(--muted); font-size: var(--text-xs); }
+.card-stats-editor input {
+  width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  text-align: center;
+  font-size: var(--text-sm);
+}
+.card-back-editor { border-radius: 10px; }
+.card-back-editor h4 { margin: 3px 0 10px; font-size: var(--text-sm); }
+.card-back-editor input[type="color"] { min-height: 38px; padding: 3px; }
+
+@media (max-width: 1180px) {
+  .card-top-actions .balance-note { display: none; }
+}
+
+@media (max-width: 960px) {
+  .card-start-head { grid-column: 1; }
+  .card-form-column { border-left: 0; border-top: 1px solid var(--line); }
+}
+
+@media (max-width: 720px) {
+  .card-theme-option:first-child { grid-column: 1/-1; }
+  .card-theme-option:first-child .card-theme-art { height: 190px; }
+  .card-topbar { flex-wrap: wrap; }
+  .card-top-actions { width: 100%; justify-content: flex-end; }
+  .card-progress { overflow-x: auto; }
+  .card-progress button { min-width: 125px; }
+  .card-progress small { display: none; }
+  .card-set-head { flex-direction: column; }
+  .card-set-metrics { flex-wrap: wrap; }
+  .card-editor-list { overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .card-editor-list > button { flex: 0 0 145px; border-right: 1px solid #f0ecf3; border-bottom: 0; }
+  .card-editor-list > .card-editor-add { flex-basis: 100px; }
+}
+
+@media (max-width: 480px) {
+  .card-theme-option:first-child { grid-column: auto; }
+  .card-top-actions .badge { display: none; }
+  .card-top-actions > button { flex: 1; justify-content: center; padding-inline: 7px; }
+  .card-form-actions > button { justify-content: center; }
+}
+
+.card-workspace {
+  container: workshop / inline-size;
+  --card-pad: clamp(16px, 2.3cqi, 28px);
+  --card-sticky-top: 94px;
+  min-width: 0;
+  color: var(--ink);
+  font: var(--text-sm)/1.6 var(--font-ui);
+  font-variant-numeric: lining-nums tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.card-workspace :is(button, input, select, textarea, .field) { min-width: 0; }
+.card-workspace :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+}
+.card-workspace :is(button, a, input, select, textarea, [tabindex]) { scroll-margin-block: var(--card-sticky-top); }
+.card-workspace button:disabled { opacity: .55; cursor: not-allowed; }
+.card-workspace .ghost-button { min-height: 40px; font-size: var(--text-sm); }
+.card-workspace .field { margin: 0; gap: 6px; }
+.card-workspace .field textarea { min-height: 0; padding-block: 9px; line-height: 1.65; }
+.card-workspace .field :is(input, select, textarea) { border-color: var(--line-strong); }
+.card-workspace .field :is(input, select, textarea):focus { border-color: var(--violet); }
+
+.card-loading { padding: 0; }
+.card-loading-grid > div { border-radius: 18px; height: clamp(200px, 52vh, 520px); }
+.card-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 14px;
+  min-height: 240px;
+  padding: var(--card-pad);
+  color: var(--muted-strong);
+  background: var(--surface);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+}
+.card-empty p, .card-content-reentry p { margin: 0; }
+.creation-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--rose) 28%, var(--line));
+  border-radius: var(--radius-sm);
+  color: #872f44;
+  background: var(--rose-soft);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.creation-error > span { flex: 1 1 180px; }
+.card-content-reentry { display: grid; grid-template-columns: minmax(0, 1fr); margin-bottom: 18px; }
+.card-content-reentry-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* 创建套组 */
+.card-start-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(360px, .88fr);
+  align-items: start;
+  gap: clamp(20px, 3cqi, 36px);
+  padding: 0;
+}
+.card-start-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; min-width: 0; }
+.card-start-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 41%;
+  align-items: center;
+  gap: 16px;
+}
+.card-start-head::after {
+  content: "";
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft) url("@starpage/ui/art/cards.webp") center / cover no-repeat;
+}
+.card-start-head h2 { margin: 0 0 10px; font-size: clamp(24px, 3cqi, 34px); line-height: 1.35; letter-spacing: -.02em; }
+.card-start-head p { margin: 0; color: var(--muted-strong); font-size: clamp(14px, 1.35cqi, 16px); line-height: 1.8; }
+.card-start-page h3 { margin: 0; font-size: 18px; line-height: 1.5; }
+.card-theme-picker { align-self: start; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.card-theme-option {
+  grid-template-columns: 26% minmax(0, 1fr) 24px;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 16px 10px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  transition: border-color .16s, box-shadow .16s;
+}
+.card-theme-option:hover, .mini-card:hover { transform: none; box-shadow: var(--shadow-sm); }
+.card-theme-option:hover:enabled, .mini-card:hover:enabled, .add-card-tile:hover:enabled,
+.card-generate-button:hover:enabled { border-color: var(--violet); }
 .card-theme-option.active { border-color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); }
-.card-theme-art { height: 100%; min-height: 160px; }
-.card-theme-art i { font-size: var(--text-xs); }
-.card-theme-copy { padding: 20px; }
-.card-theme-copy strong { font-size: 20px; }
-.card-theme-copy p { font-size: var(--text-sm); line-height: 1.8; }
-.card-theme-copy small { font-size: var(--text-xs); line-height: 1.8; }
-.card-theme-check { width: 26px; height: 26px; }
-.card-start-form { padding: 28px; align-self: start; border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
-.card-start-form h3 { font-size: 24px; }
-.card-start-form > div > p:not(.eyebrow) { font-size: var(--text-sm); line-height: 1.8; }
-.card-start-options { gap: 16px; }
-.start-button { min-height: 48px; padding: 12px 16px; font-size: var(--text-md); background: var(--violet); border-radius: 10px; }
-.start-cost { color: var(--muted); font-size: var(--text-xs); line-height: 1.8; }
-.card-workshop-shell { display: grid; gap: 24px; }
-.card-topbar { gap: 18px; flex-wrap: wrap; padding: 0 0 20px; }
-.wizard-back { min-height: 40px; font-size: var(--text-sm); }
-.card-title-block { min-width: 0; flex: 1; }
-.card-title-block input { max-width: 100%; width: 300px; padding: 6px; font-size: 22px; line-height: 1.5; }
-.card-title-block span { font-size: var(--text-xs); line-height: 1.8; }
-.card-top-actions { flex-wrap: wrap; gap: 10px; }
-.card-top-actions .badge, .balance-note { font-size: var(--text-xs); }
-.card-progress { gap: 16px; padding: 16px 20px; border-radius: var(--radius-md); }
-.card-progress button { min-height: 48px; gap: 12px; }
-.step-node { width: 34px; height: 34px; flex-basis: 34px; font-size: var(--text-sm); }
-.card-progress strong { font-size: var(--text-sm); }
+.card-theme-art, .theme-cover {
+  border-radius: var(--radius-sm);
+  background: var(--theme-color, var(--paper)) center / cover no-repeat;
+}
+.card-theme-art { align-self: stretch; height: auto; min-height: 98px; }
+.card-theme-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+}
+.card-theme-copy strong { color: var(--ink); font-size: 17px; }
+.card-theme-copy small { color: var(--muted-strong); font-size: var(--text-xs); font-weight: 400; }
+.card-theme-check {
+  top: 9px;
+  right: 9px;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  position: static;
+  display: grid;
+  width: 23px;
+  height: 23px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+.active .card-theme-check { border-color: var(--violet); background: var(--violet); }
+.card-start-form, .card-panel {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.card-start-form { align-self: start; display: grid; width: 100%; padding: var(--card-pad); gap: 20px; }
+.card-start-form header, .card-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.chosen-theme { display: inline-flex; align-items: center; gap: 8px; color: var(--muted-strong); font-size: 13px; }
+.chosen-theme::before { content: ""; flex: 0 0 10px; height: 10px; border-radius: 50%; background: var(--theme-color, var(--violet)); }
+.card-start-options, .card-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.start-button { min-height: 48px; border-radius: var(--radius-sm); font-size: var(--text-md); background: var(--violet); box-shadow: none; }
+.start-button:hover:enabled { background: var(--violet-strong); }
+.start-cost { color: var(--muted-strong); font-size: var(--text-xs); }
+
+/* 套组工具栏与步骤 */
+.card-workshop-shell {
+  --card-tint: color-mix(in srgb, var(--theme-color, var(--violet)) 10%, var(--surface));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  padding: 0;
+}
+.card-topbar { display: flex; border-bottom: 1px solid var(--line); align-items: center; gap: 16px; padding: 0; border: 0; }
+.wizard-back { min-height: 40px; color: var(--muted-strong); font-size: var(--text-sm); }
+.wizard-back:hover { color: var(--violet-strong); }
+.card-title-block { display: grid; gap: 2px; flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.card-title-block label { position: relative; max-width: 420px; color: var(--muted); }
+.card-title-block label svg { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.card-title-block input {
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 36px 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: clamp(18px, 2cqi, 22px);
+  line-height: 1.4;
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+.card-title-block input:hover { border-color: var(--line-strong); }
+.card-title-block > div, .card-type-counts span, .card-job-banner a { display: flex; align-items: center; gap: 7px; }
+.card-title-block > div { padding-left: 8px; flex-wrap: wrap; }
+.card-title-block span, .balance-note { font-size: var(--text-xs); }
+.card-title-block .unsaved { color: var(--violet-strong); }
+.card-top-actions { gap: 10px; flex-wrap: wrap; }
+.card-progress {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0;
+  overflow: visible;
+  border-bottom: 1px solid var(--line-strong);
+}
+.card-progress button {
+  justify-content: center;
+  gap: 10px;
+  min-height: 60px;
+  padding: 8px 4px;
+  color: var(--muted-strong);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+}
+.card-progress button:hover:enabled { background: var(--surface-soft); }
+.card-progress button.active { border-color: var(--violet); color: var(--violet-strong); background: transparent; }
+.card-progress .step-node { color: inherit; background: transparent; border: 0; }
+.card-progress strong { font-size: 15px; }
 .card-progress small { font-size: var(--text-xs); }
-.creation-error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 20px; margin: 0 0 16px; border: 1px solid #edcbd5; border-radius: 10px; color: #8b3048; background: var(--rose-soft); font-size: var(--text-sm); line-height: 1.8; }
-.creation-error span { flex: 1; min-width: 160px; }
-.card-job-banner { gap: 14px; padding: 16px 20px; }
+.card-job-banner { flex-wrap: wrap; gap: 12px; margin: 0; padding: 12px 16px; border-color: var(--line); }
+.card-job-banner .job-orbit { color: var(--violet-strong); background: var(--violet-soft); }
 .card-job-banner strong, .card-job-banner b { font-size: var(--text-sm); }
-.card-job-banner span { font-size: var(--text-xs); }
-.card-job-banner a { font-size: var(--text-xs); color: var(--violet-strong); white-space: nowrap; }
-.card-panel { overflow: hidden; border-radius: var(--radius-md); }
-.card-theme-hero { min-height: 270px; }
-.card-theme-hero-copy { padding: 32px; }
-.card-theme-hero-copy h3 { font-size: 32px; }
-.card-theme-hero-copy p { max-width: 700px; font-size: var(--text-md); line-height: 1.85; }
-.card-theme-hero-copy span { font-size: var(--text-xs); }
-.card-faction-seal { font-size: 20px; }
-.card-theme-detail-grid { gap: 24px; padding: 28px; }
-.card-theme-detail-grid article > span { font-size: var(--text-xs); }
-.card-theme-detail-grid h4 { font-size: 18px; }
-.card-theme-detail-grid p { font-size: var(--text-sm); line-height: 1.85; }
-.card-foot-actions { flex-wrap: wrap; padding: 20px 28px; gap: 16px; }
-.card-foot-actions > span, .card-foot-actions .ghost-button { font-size: var(--text-sm); }
-.card-set-head { flex-wrap: wrap; gap: 24px; padding: 28px; }
-.card-set-head h3 { font-size: 26px; }
-.card-set-head p { font-size: var(--text-sm); line-height: 1.8; }
-.card-set-metrics { flex-wrap: wrap; gap: 24px; }
-.card-set-metrics span { font-size: var(--text-xs); }
-.card-set-metrics strong { font-size: 24px; }
-.card-set-grid { grid-template-columns: repeat(auto-fill,minmax(190px,1fr)); gap: 20px; padding: 0 28px 28px; }
-.mini-card { display: block; min-width: 0; padding: 0; text-align: left; cursor: pointer; }
-.mini-card-art { height: 180px; }
-.mini-rarity, .mini-index { font-size: var(--text-xs); }
-.mini-card-copy { padding: 14px; }
-.mini-card-copy small { font-size: var(--text-xs); }
-.mini-card-copy strong { font-size: 16px; }
-.mini-card-copy b { font-size: var(--text-xs); }
-.add-card-tile { min-height: 250px; }
+.card-job-banner span, .card-job-banner a { font-size: 13px; }
+.card-job-banner a { min-height: 36px; color: var(--violet-strong); }
+.card-job-banner .job-progress-track { background: var(--line-strong); }
+.card-job-banner .job-progress-track i { background: var(--violet); }
+
+/* 主题与卡牌总览 */
+.card-theme-hero, .card-theme-detail-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: var(--card-pad);
+  padding: var(--card-pad);
+  background: var(--surface);
+}
+.card-theme-hero { position: relative; display: grid; align-items: center; min-height: 0; }
+.theme-cover { width: 100%; aspect-ratio: 3 / 2; }
+.theme-intro h3, .card-set-head h3 { margin: 6px 0; font-size: clamp(22px, 2.4cqi, 30px); line-height: 1.4; }
+.theme-intro p, .card-set-copy p, .card-theme-detail-grid p {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+  line-height: 1.8;
+  white-space: pre-line;
+}
+.theme-tags, .card-type-counts { display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-tags { margin: 16px 0 0; padding: 0; list-style: none; }
+.theme-tags li { padding: 4px 10px; border-radius: 8px; color: var(--ink-soft); background: var(--card-tint); font-size: 13px; }
+.card-theme-detail-grid { display: grid; border-top: 1px solid var(--line); }
+.card-theme-detail-grid article { padding: 0; background: transparent; }
+.card-theme-detail-grid h4 { margin: 0 0 10px; font-size: var(--text-md); }
+.card-type-counts { gap: 12px 20px; color: var(--muted-strong); }
+.card-type-counts svg { color: var(--violet); }
+.card-type-counts strong { color: var(--ink); font-size: 18px; }
+.card-foot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  padding: 16px var(--card-pad);
+  gap: 12px;
+  color: var(--muted-strong);
+  font-size: var(--text-sm);
+}
+.card-foot-actions .primary-button { margin-left: auto; }
+.card-set-head {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  padding: var(--card-pad);
+  border: 0;
+}
+.card-set-copy { flex: 1 1 260px; min-width: 0; }
+.card-set-metrics { gap: 0; }
+.card-set-metrics span {
+  min-width: 0;
+  padding: 0 18px;
+  border-radius: 0;
+  color: var(--muted-strong);
+  background: transparent;
+  font-size: 13px;
+  text-align: center;
+}
+.card-set-metrics span + span { border-left: 1px solid var(--line); }
+.card-set-metrics strong { font-size: 23px; line-height: 1.3; }
+.card-set-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 16px;
+  padding: 0 var(--card-pad) var(--card-pad);
+}
+.mini-card, .add-card-tile { padding: 0; border-radius: 14px; transition: border-color .16s, box-shadow .16s; }
+.mini-card { display: grid; grid-template-rows: auto 1fr; text-align: left; background: var(--surface); }
+.mini-card-art, .card-thumb, .tarot-art {
+  display: grid;
+  place-items: center;
+  color: var(--muted-strong);
+  background: var(--card-tint) center / cover no-repeat;
+}
+.mini-card-art { width: 100%; aspect-ratio: 1; }
+.mini-card-art::after { content: none; }
+[data-blank-type="role"] { background-image: url("@starpage/ui/art/blank-role.webp"); }
+[data-blank-type="item"] { background-image: url("@starpage/ui/art/blank-item.webp"); }
+[data-blank-type="scene"] { background-image: url("@starpage/ui/art/blank-scene.webp"); }
+.mini-card-glyph, .tarot-card-placeholder {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  align-self: end;
+  gap: 5px;
+  margin-bottom: 5%;
+  padding: 4px 10px;
+  border-radius: 20px;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+.tarot-art[data-blank-type] { background-size: cover; }
+.card-preview-retry { display: none; }
+.tarot-art[data-media-state="error"] {
+  align-content: center;
+  gap: 6px;
+}
+.tarot-art[data-media-state="error"] .card-preview-retry {
+  display: inline-flex;
+  order: 1;
+  min-height: 40px;
+  align-items: center;
+  gap: 6px;
+}
+:is(.mini-card-art, .tarot-art)[data-media-state="error"]::after,
+:is(.mini-card-art, .tarot-art)[data-media-state="loading"]::after {
+  position: static;
+  content: "主图加载中…";
+  color: var(--muted-strong);
+  background: transparent;
+  font-size: var(--text-xs);
+}
+:is(.mini-card-art, .tarot-art)[data-media-state="error"]::after { content: "主图暂不可用"; }
+.mini-card-copy { min-width: 0; grid-template-rows: auto 1fr auto; gap: 7px; padding: 13px; }
+.mini-card-copy > span { justify-content: space-between; align-items: center; color: var(--muted-strong); font-size: var(--text-xs); }
+.mini-card-copy small, .mini-card-copy b { font-size: var(--text-xs); }
+.mini-card-copy > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+}
+.mini-rarity {
+  left: 7px;
+  z-index: 1;
+  top: 7px;
+  font-weight: 800;
+  position: static;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  background: var(--paper);
+  backdrop-filter: none;
+  font-size: var(--text-xs);
+  letter-spacing: .04em;
+}
+.rarity-sr .mini-rarity { color: var(--violet-strong); background: var(--violet-soft); }
+:is(.mini-card, .card-front).rarity-ssr .mini-rarity { color: #794900; background: #ffedb8; }
+.mini-stats { padding-top: 8px; border-top: 1px solid var(--line); }
+.mini-stats b { color: var(--ink); }
+.add-card-tile { min-height: 210px; gap: 8px; border-color: var(--line-strong); background: var(--surface-soft); }
 .add-card-tile strong { font-size: var(--text-sm); }
-.add-card-tile small { font-size: var(--text-xs); }
-.card-editor-step { grid-template-columns: 190px minmax(0,1fr); }
-.card-editor-list { padding: 10px; }
-.card-editor-list-head { padding: 12px 8px; font-size: var(--text-sm); }
-.card-editor-list-head b { font-size: var(--text-xs); }
-.card-editor-list > button { gap: 10px; padding: 12px 8px; }
+.add-card-tile small { color: var(--muted-strong); font-size: var(--text-xs); }
+
+/* 编辑时，卡牌列表与预览跟随当前表单。 */
+.card-editor-step {
+  display: grid;
+  grid-template-columns: clamp(180px, 19%, 220px) minmax(0, 1fr);
+  align-items: start;
+  min-height: 0;
+  background: var(--surface-soft);
+  overflow: clip;
+}
+.card-editor-list, .card-preview-column { position: sticky; top: var(--card-sticky-top); min-width: 0; }
+.card-editor-list {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  max-height: max(270px, calc(100dvh - 112px));
+  padding: 10px;
+  border: 0;
+  background: transparent;
+}
+.card-editor-list-head {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  padding: 8px 6px 12px;
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.card-editor-list-head b { color: var(--muted-strong); font-size: 13px; }
+.card-list-items {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.card-list-items button, .card-editor-list > .card-editor-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.card-list-items button:hover:enabled { background: var(--surface); border-color: var(--line-strong); }
+.card-list-items button.active { border-color: var(--violet); background: var(--violet-mist); color: var(--violet-strong); }
+.card-list-items button > svg { flex-shrink: 0; color: var(--teal); }
+.card-thumb { flex: 0 0 36px; height: 42px; border-radius: 6px; }
+.card-list-copy { flex: 1; display: grid; gap: 2px; min-width: 0; }
 .card-editor-list strong { font-size: var(--text-sm); }
-.card-editor-list small { margin-top: 4px; font-size: var(--text-xs); }
-.card-editor-list .card-editor-add { min-height: 42px; font-size: var(--text-sm); }
-.card-editor-main { grid-template-columns: minmax(260px,.9fr) minmax(0,1.1fr); }
-.card-preview-column { padding: 24px; }
-.card-face-toggle { gap: 8px; }
-.card-face-toggle button { min-height: 38px; padding: 8px 20px; font-size: var(--text-sm); }
-.tarot-card { width: min(340px,100%); min-height: 480px; }
-.tarot-card-top { font-size: var(--text-xs); padding: 16px; }
-.tarot-card-top span, .tarot-card-top b { font-size: var(--text-xs); }
-.tarot-card-copy { padding: 20px; }
-.tarot-card-copy small { font-size: var(--text-xs); }
-.tarot-card-copy h3 { font-size: 28px; line-height: 1.5; }
-.tarot-stats span { font-size: var(--text-sm); }
+.card-editor-list small { color: var(--muted-strong); font-size: var(--text-xs); }
+.card-editor-list > .card-editor-add { min-height: 44px; justify-content: center; border-color: var(--line-strong); background: var(--surface); }
+.card-editor-list > .card-editor-add:hover:enabled { border-color: var(--violet); }
+
+.card-editor-main {
+  display: grid;
+  grid-template-columns: minmax(265px, .85fr) minmax(0, 1.15fr);
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+}
+.card-preview-column {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  align-self: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 22px clamp(14px, 1.8cqi, 24px);
+  background: transparent;
+}
+.card-editor-main:focus-visible { outline: 2px solid var(--violet); outline-offset: -3px; }
+.card-face-toggle { padding: 4px; border-radius: 12px; background: var(--surface); }
+.card-face-toggle button { min-width: 84px; min-height: 38px; border-radius: 9px; color: var(--muted-strong); font-size: var(--text-sm); font-weight: 600; }
+.card-face-toggle button.active { color: white; background: var(--violet); }
+.card-face-toggle button:not(.active):hover { color: var(--violet-strong); }
+.tarot-card {
+  width: min(100%, 308px);
+  min-width: 0;
+  min-height: 440px;
+  aspect-ratio: 3 / 5;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.card-front {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 0 10px;
+  border: 5px solid var(--theme-color, var(--violet));
+}
+.card-front::before { content: none; }
+.tarot-card-top, .tarot-card-copy { position: static; color: var(--ink); }
+.tarot-card-top {
+  z-index: 3;
+  top: 18px;
+  left: 18px;
+  right: 18px;
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+.tarot-art { border-radius: 8px; background-size: contain; }
+.tarot-card-copy {
+  z-index: 3;
+  left: 17px;
+  right: 17px;
+  bottom: 17px;
+  max-height: 218px;
+  padding: 12px 4px;
+  overflow: auto;
+}
+.tarot-card-copy > small { color: var(--muted-strong); font-size: var(--text-xs); }
+.tarot-card-copy h3 { margin: 2px 0 8px; font-size: 22px; line-height: 1.35; }
+.tarot-stats { display: flex; justify-content: space-between; gap: 4px; color: var(--ink-soft); font-size: var(--text-xs); }
+.tarot-stats span { flex: 1; padding: 3px 0; border-radius: 6px; background: var(--card-tint); text-align: center; }
+.tarot-stats b { font-size: var(--text-sm); }
+.tarot-skill { padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; backdrop-filter: none; }
 .tarot-skill strong { font-size: var(--text-sm); }
-.tarot-skill p { font-size: var(--text-xs); line-height: 1.75; }
-.card-back-copy h3 { font-size: 24px; }
-.card-back-copy p { font-size: var(--text-sm); line-height: 1.8; }
-.card-back-copy small, .card-back-copy span { font-size: var(--text-xs); }
-.card-generate-button { min-height: 44px; width: 100%; max-width: 340px; padding: 10px 14px; gap: 8px; font-size: var(--text-sm); }
-.card-generate-button span { font-size: var(--text-xs); }
-.card-form-column { padding: 24px; }
-.card-form-head { gap: 12px; margin-bottom: 20px; }
-.card-form-head h3 { font-size: 22px; }
-.card-form-head .ghost-button { font-size: var(--text-xs); }
-.card-form-grid { gap: 0 16px; }
-.card-stats-editor { gap: 12px; margin-bottom: 20px; }
-.card-stats-editor label { gap: 8px; font-size: var(--text-sm); }
-.card-stats-editor span { font-size: var(--text-xs); }
-.card-stats-editor input { min-height: 40px; padding: 8px; font-size: var(--text-md); }
-.card-back-editor { padding: 20px 0 0; }
-.card-back-editor h4 { font-size: 18px; }
-.card-form-actions { flex-wrap: wrap; gap: 12px; }
-.card-form-actions span { width: 100%; font-size: var(--text-xs); }
-.generation-copy, .generation-price { font-size: var(--text-sm); line-height: 1.8; }
-.generation-price { padding: 20px; border-radius: 10px; background: var(--violet-mist); }
-.generation-price strong { font-size: 26px; color: var(--violet-strong); }
-.small-empty { font-size: var(--text-sm); }
-button:disabled { opacity: .5; cursor: not-allowed; }
-@media (max-width: 1280px) { .card-editor-main { grid-template-columns: 1fr; } .card-form-column { border-left: 0; border-top: 1px solid var(--line); } .card-top-actions { width: 100%; } }
-@media (max-width: 960px) { .card-start-page { grid-template-columns: 1fr; } .card-start-form { width: 100%; } .card-theme-detail-grid { grid-template-columns: 1fr; } }
-@media (max-width: 700px) {
-  .card-theme-option { grid-template-columns: 110px minmax(0,1fr); }
-  .card-theme-copy { padding: 16px; }
-  .card-theme-copy strong { font-size: 18px; }
-  .card-editor-step { grid-template-columns: 1fr; }
-  .card-editor-list { display: flex; overflow-x: auto; }
-  .card-editor-list-head { display: none; }
-  .card-editor-list > button { flex: 0 0 160px; }
-  .card-form-column, .card-preview-column { padding: 20px 16px; }
-  .card-title-block input { width: 100%; }
-  .card-set-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; padding-inline: 16px; }
-  .mini-card-art { height: 145px; }
-  .mini-card-copy { padding: 12px; }
-  .card-start-form { padding: 24px 18px; }
-  .card-start-options, .card-form-grid { grid-template-columns: 1fr; }
+.tarot-skill p, .card-back-copy p { color: var(--muted-strong); font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+.tarot-card.card-back {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--card-color, var(--violet));
+}
+.card-back::before { inset: 10px; border: 3px double rgb(255 255 255 / 70%); }
+.card-back-copy {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+  width: 100%;
+  max-height: min(100%, 390px);
+  padding: 22px 14px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+}
+.card-back-copy svg { color: var(--gold); }
+.card-back-copy :is(span, small) { opacity: 1; color: var(--muted-strong); font-size: var(--text-xs); }
+.card-back-copy h3 { font-size: 21px; line-height: 1.4; }
+.card-generate-button {
+  width: min(100%, 308px);
+  min-height: 44px;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-color: var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--violet-strong);
+  font-size: var(--text-sm);
+}
+.card-generate-button span { color: var(--muted-strong); font-size: var(--text-xs); }
+
+.card-form-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  padding: var(--card-pad);
+  background: var(--surface);
+}
+.card-form-head { margin: 0; padding-bottom: 10px; }
+.card-form-head h3 { font-family: var(--font-ui); margin: 0; font-size: 19px; }
+.card-form-head .ghost-button { color: #a53147; }
+.card-form-head .ghost-button:hover:enabled { background: var(--rose-soft); }
+.card-stats-editor, .card-back-editor { margin: 0; padding: 0; background: transparent; border: 0; }
+.card-stats-editor { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.card-stats-editor .field input { padding: 4px 8px; border-radius: var(--radius-sm); font-size: var(--text-md); }
+.card-back-editor { display: grid; gap: 18px; }
+.back-color-picker { display: flex; align-items: center; gap: 12px; color: var(--muted-strong); }
+.back-color-picker input[type="color"] { width: 84px; min-height: 44px; cursor: pointer; }
+.card-form-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.card-form-actions > span { flex: 1 0 100%; color: var(--muted-strong); font-size: 13px; }
+.card-form-actions > button { width: auto; flex: 1 1 auto; padding-inline: 12px; }
+.generation-copy, .generation-price, .small-empty { font-size: var(--text-sm); line-height: 1.75; overflow-wrap: anywhere; }
+.generation-price {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+  padding: 14px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--violet-mist);
+}
+.generation-price strong { color: var(--violet-strong); font-size: 24px; }
+
+@container workshop (max-width: 920px) {
+  .card-editor-step { grid-template-columns: minmax(0, 1fr); }
+  .card-editor-list {
+    position: static;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    max-height: none;
+    border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+  .card-editor-list-head { justify-content: flex-start; align-items: center; gap: 10px; padding: 6px; border: 0; }
+  .card-editor-list > .card-editor-add { grid-area: 1 / 2; padding-inline: 14px; }
+  .card-list-items { grid-column: 1 / -1; display: flex; gap: 8px; overscroll-behavior: auto; }
+  .card-list-items button { flex: 0 0 164px; background: var(--surface); border-color: var(--line); }
+  .card-editor-main { border-left: 0; }
+  .card-form-column { border-top: 0; border-left: 1px solid var(--line); }
+}
+@container workshop (max-width: 729px) {
+  .card-start-page { grid-template-columns: minmax(0, 1fr); }
+  .card-topbar { flex-wrap: wrap; gap: 10px; }
+  .card-top-actions { width: 100%; }
+  .card-top-actions .balance-note { display: none; }
+  .card-top-actions > button { flex: 1; padding-inline: 6px; }
+  .card-set-head { flex-direction: row; }
+  .card-job-banner .job-progress-track { order: 1; width: 100%; }
+}
+@container workshop (max-width: 630px) {
+  .card-workshop-shell { gap: 14px; }
+  .card-progress button { min-height: 46px; gap: 4px; }
+  .card-progress small { display: none; }
+  .card-theme-hero, .card-theme-detail-grid { grid-template-columns: minmax(0, 1fr); }
+  .card-set-metrics { width: 100%; }
+  .card-set-metrics span { flex: 1; padding-inline: 6px; }
+  .card-set-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .card-editor-main { grid-template-columns: minmax(0, 1fr); }
+  .card-preview-column { position: static; padding-block: 16px; gap: 12px; }
+  .card-form-column { border-left: 0; border-top: 1px solid var(--line); }
+  .card-foot-actions { gap: 8px; }
+  .card-foot-actions :is(button, .ghost-button) { padding-inline: 9px; }
+}
+@container workshop (max-width: 420px) {
+  .card-loading-grid, .card-start-options { grid-template-columns: minmax(0, 1fr); }
+  .card-loading-grid > div { height: 220px; }
+  .card-start-head { grid-template-columns: minmax(0, 1fr) 36%; gap: 10px; }
+  .card-theme-option { gap: 10px; padding: 9px; }
+  .card-theme-art { min-height: 86px; }
+  .card-theme-copy strong { font-size: var(--text-md); }
+  .card-theme-copy > span { font-size: 13px; }
+  .card-set-grid { gap: 10px; padding-inline: 12px; }
+  .mini-card-copy { padding: 10px; }
+  .mini-stats > span { display: grid; justify-items: center; }
+  .card-form-grid, .card-stats-editor { gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-theme-option, .mini-card, .add-card-tile, .job-progress-track i { transition: none; }
+  .card-loading .skeleton::after { animation: none; }
 }

@@ -34,8 +34,14 @@ const router = createRouter({
   ],
 });
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   const session = useOrgSession();
+  // 页面离开守卫放行且导航仍有效时，才能撤销发起退出的会话。
+  const logoutGeneration = from.meta.orgLogoutGeneration;
+  if (to.fullPath === '/login' && session.signedIn && typeof logoutGeneration === 'number') {
+    if (session.generation !== logoutGeneration) return false;
+    return session.logout();
+  }
   if (!session.signedIn && session.loading) await session.hydrate();
   if (to.meta.publicLayout) {
     if (session.signedIn && ['/login','/session'].includes(to.path)) return orgRedirect(to.query.redirect,permission=>session.can(permission));

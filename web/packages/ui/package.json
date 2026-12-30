@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./typography.css": "./src/typography.css",
+    "./art/*": "./src/art/*",
+    "./app-head": "./src/app-head.ts",
+    "./canvas": "./src/canvas.ts",
     "./document-fonts": "./src/document-fonts.ts",
     "./document-fonts.css": "./src/document-fonts.css",
     "./media": "./src/media.ts"

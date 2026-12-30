@@ -1,17 +1,15 @@
 export default defineNuxtConfig({
   compatibilityDate: "2026-11-08",
   devtools: { enabled: true },
-  css: [
-    "~/assets/css/main.css",
-    "~/assets/css/home.css",
-    "~/assets/css/pages.css",
-    "~/assets/css/reader.css",
-    "~/assets/css/public-refresh.css",
-    "~/assets/css/reading-refresh.css",
-    "~/assets/css/editorial-refresh.css",
-    "~/assets/css/academy-refresh.css",
-    "~/assets/css/information-refresh.css",
-  ],
+  css: ["~/assets/css/main.css", "~/assets/css/public-refresh.css"],
+  hooks: {
+    "build:manifest"(manifest) {
+      // 图片由实际出现的组件和媒体查询按需加载，避免预取未展示的空态插画。
+      for (const chunk of Object.values(manifest)) {
+        if (chunk.file.endsWith(".webp")) chunk.prefetch = false;
+      }
+    },
+  },
   runtimeConfig: {
     public: {
       apiBase: process.env.NUXT_PUBLIC_API_BASE || "http://localhost:8080",

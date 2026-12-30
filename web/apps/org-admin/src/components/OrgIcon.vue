@@ -3,15 +3,44 @@ defineProps<{ name: string; size?: number }>();
 </script>
 
 <template>
-  <svg :width="size ?? 19" :height="size ?? 19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <svg
+    class="org-icon"
+    :width="size ?? 19"
+    :height="size ?? 19"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  >
     <template v-if="name === 'dashboard'"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="3" y="14" width="8" height="7" rx="2"/><rect x="13" y="11" width="8" height="10" rx="2"/></template>
     <template v-else-if="name === 'users'"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.4a5.5 5.5 0 0 1 3.5 5.1"/></template>
     <template v-else-if="name === 'book'"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M8 7h8M8 11h6"/></template>
     <template v-else-if="name === 'courses'"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/></template>
-    <template v-else-if="name === 'works'"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></template>
-    <template v-else-if="name === 'quota'"><circle cx="12" cy="12" r="9"/><path d="M8 9h8M8 12h8M8 15h5"/></template>
+    <template v-else-if="name === 'works'">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9" r="1.5" />
+      <path d="m4 19 5-5 3 3 5-6 4 5" />
+    </template>
+    <template v-else-if="name === 'audio'">
+      <path d="M3 9v6h4l5 4V5L7 9zM16 9a4.5 4.5 0 0 1 0 6M19 6a8.5 8.5 0 0 1 0 12" />
+    </template>
+    <template v-else-if="name === 'quota'">
+      <path d="M10 3.5A9 9 0 1 0 20.5 14H10zM14 3v7h7a8 8 0 0 0-7-7Z" />
+    </template>
     <template v-else-if="name === 'settings'"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></template>
-    <template v-else-if="name === 'logout'"><path d="M10 4H4v16h6M14 8l4 4-4 4M8 12h10"/></template>
+    <template v-else-if="name === 'logout'"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m7-12 4 4-4 4M9 12h12"/></template>
+    <template v-else-if="name === 'collapse' || name === 'expand'">
+      <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+      <path d="M9 4v16" />
+      <path :d="name === 'collapse' ? 'm17 9-3 3 3 3' : 'm14 9 3 3-3 3'" />
+    </template>
+    <template v-else-if="name === 'external'">
+      <path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14" />
+    </template>
     <template v-else-if="name === 'search'"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></template>
     <template v-else-if="name === 'menu'"><path d="M4 6h16M4 12h16M4 18h16"/></template>
     <template v-else-if="name === 'close'"><path d="m6 6 12 12M18 6 6 18"/></template>

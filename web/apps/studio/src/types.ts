@@ -265,7 +265,13 @@ export type VideoProject = {
   updatedAt: string;
 };
 
+export type VideoExportOptions = {
+  server: boolean;
+  audio: { id: string; name: string }[];
+};
+
 export type VideoExportTicket = {
+  ticketId: string;
   allowed: boolean;
   format: string;
   width: number;
