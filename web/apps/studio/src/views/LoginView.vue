@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ApiError, formatApiError } from "@starpage/api-client";
+import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import { api, SITE_BASE_URL } from "../lib/api";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
+import { smsUnconfirmed, useSmsCode } from "./account/useSmsCode";
 
 const route = useRoute();
 const router = useRouter();
@@ -27,18 +28,26 @@ const resetPassword = ref("");
 const showResetPassword = ref(false);
 const resetSubmitting = ref(false);
 const resetError = ref("");
-const resetUnconfirmed = ref(false);
 let disposed = false;
 
-const { phone, validPhone, code: smsCode, sending, countdown, message: smsMessage, send: sendSMSCode } =
-  useSMSCode("login", loading, errorMessage);
+const {
+  phone, validPhone, code: smsCode, sending, countdown, retryPending, retryNotice, message: smsMessage,
+  send: sendSMSCode, clearCode: clearLoginCode, restoring: loginRestoring,
+} = useSmsCode("login", () => busy.value || mode.value !== "sms", errorMessage);
 const {
   phone: resetPhone, validPhone: validResetPhone, code: resetCode, sending: resetSending,
-  countdown: resetCountdown, message: resetSMSMessage, send: sendResetCode,
-} = useSMSCode("reset", computed(() => resetSubmitting.value || resetUnconfirmed.value), resetError);
+  countdown: resetCountdown, retryPending: resetRetryPending, message: resetSMSMessage,
+  send: sendResetCode, clearCode: clearResetCode, retryNotice: resetRetryNotice,
+  restoring: resetRestoring, resetUnconfirmed, setResetPending, resolveReset,
+} = useSmsCode("reset", () => !resetMode.value || resetBusy.value || resetUnconfirmed.value, resetError);
 
-const busy = computed(() => loading.value || sending.value);
-const resetBusy = computed(() => resetSubmitting.value || resetSending.value);
+const busy = computed<boolean>(() => session.loading || session.signedIn || resetMode.value || loading.value || sending.value);
+const resetBusy = computed<boolean>(() => session.loading || session.signedIn || resetSubmitting.value || resetSending.value);
+const loginWarning = computed(() => {
+  if (errorMessage.value || retryNotice.value) return errorMessage.value || retryNotice.value;
+  return mode.value === "password" && !busy.value && resetUnconfirmed.value && phone.value === resetPhone.value && !password.value
+    ? "重置结果暂未确认，请先尝试使用新密码登录。" : "";
+});
 const validPassword = computed(() => [...password.value].length >= 8);
 const validCode = computed(() => /^[0-9]{6}$/.test(smsCode.value.trim()));
 const canSubmit = computed(() => {
@@ -46,53 +55,10 @@ const canSubmit = computed(() => {
   return mode.value === "password" ? validPassword.value : validCode.value;
 });
 
-function useSMSCode(purpose: "login" | "reset", blocked: Ref<boolean>, error: Ref<string>) {
-  const phone = ref("");
-  const validPhone = computed(() => /^1[0-9]{10}$/.test(phone.value.trim()));
-  const code = ref("");
-  const sending = ref(false);
-  const message = ref("");
-  const countdown = ref(0);
-  let timer: number | undefined;
-
-  watch(phone, () => {
-    code.value = "";
-    message.value = "";
-  }, { flush: "sync" });
-
-  async function send() {
-    if (!validPhone.value || blocked.value || sending.value || countdown.value > 0) return;
-    sending.value = true;
-    error.value = "";
-    message.value = "";
-    const sentPhone = phone.value.trim();
-    try {
-      const response = await api.post<{ devCode?: string }>("/api/v1/auth/sms/send", {
-        phone: sentPhone,
-        purpose,
-      });
-      if (disposed || phone.value.trim() !== sentPhone) return;
-      code.value = response.devCode ?? "";
-      message.value = response.devCode ? "当前为开发环境，测试验证码已填入。" : "验证码已发送，5 分钟内有效。";
-      countdown.value = 60;
-      timer = window.setInterval(() => {
-        countdown.value--;
-        if (countdown.value <= 0) window.clearInterval(timer);
-      }, 1000);
-    } catch (reason) {
-      if (!disposed && phone.value.trim() === sentPhone) error.value = formatApiError(reason);
-    } finally {
-      sending.value = false;
-    }
-  }
-
-  onBeforeUnmount(() => window.clearInterval(timer));
-  return { phone, validPhone, code, sending, countdown, message, send };
-}
-
 function switchMode(next: "password" | "sms") {
   if (busy.value || mode.value === next) return;
   mode.value = next;
+  clearLoginCode();
   showPassword.value = false;
   errorMessage.value = "";
   loginNotice.value = "";
@@ -111,11 +77,14 @@ async function submit() {
   smsMessage.value = "";
   loading.value = true;
   errorMessage.value = "";
+  const target = phone.value.trim();
   try {
     if (mode.value === "password") {
-      await session.login(phone.value.trim(), password.value);
+      await session.login(target, password.value);
+      await resolveReset(target);
     } else {
-      await session.loginWithSMS(phone.value.trim(), smsCode.value.trim());
+      await session.loginWithSMS(target, smsCode.value.trim());
+      clearLoginCode();
     }
     if (disposed) return;
     toast.success("欢迎回来，继续把灵感变成故事。");
@@ -124,38 +93,51 @@ async function submit() {
     await router.replace(redirect);
   } catch (error) {
     if (disposed) return;
-    errorMessage.value = error instanceof ApiError && error.commitUnconfirmed
-      ? "登录结果暂未确认，请稍后重新登录。"
-      : formatApiError(error);
+    if (mode.value === "sms" && error instanceof ApiError && [401, 409, 429].includes(error.status)) clearLoginCode();
+    if (error instanceof ApiError && error.status === 401 && mode.value === "password" && await resolveReset(target)) {
+      errorMessage.value = "新密码登录未成功，请核对密码或重新获取验证码找回密码。";
+    } else if (mode.value === "sms" && smsUnconfirmed(error)) {
+      clearLoginCode();
+      errorMessage.value = "登录结果暂未确认，请使用密码登录或重新获取验证码。";
+    } else if (mode.value === "sms" && error instanceof ApiError && error.status === 401) {
+      errorMessage.value = "请核对手机号和最新验证码，验证码可能已过期。";
+    } else {
+      errorMessage.value = smsUnconfirmed(error) ? "登录结果暂未确认，请稍后重新登录。" : formatApiError(error);
+    }
   } finally {
     loading.value = false;
   }
 }
 
+watch(resetPhone, () => {
+  resetPassword.value = "";
+  showResetPassword.value = false;
+}, { flush: "sync" });
+
 function openReset() {
-  if (busy.value) return;
+  if (busy.value || mode.value !== "password") return;
   showPassword.value = false;
   loginNotice.value = "";
-  if (!resetUnconfirmed.value) {
-    resetPhone.value = phone.value;
-    resetError.value = "";
-  }
+  resetPhone.value = phone.value;
+  resetError.value = "";
   resetMode.value = true;
 }
 
 function closeReset() {
+  if (resetBusy.value) return;
   resetMode.value = false;
   resetPassword.value = "";
   showResetPassword.value = false;
+  clearResetCode();
   if (resetUnconfirmed.value) {
     phone.value = resetPhone.value.trim();
     password.value = "";
-    errorMessage.value = "重置结果暂未确认，请先尝试使用新密码登录。";
+    errorMessage.value = "";
   }
 }
 
 async function submitReset() {
-  if (resetBusy.value || resetUnconfirmed.value) return;
+  if (!resetMode.value || resetBusy.value || resetRestoring.value || resetUnconfirmed.value) return;
   if (!validResetPhone.value || !/^[0-9]{6}$/.test(resetCode.value.trim()) || [...resetPassword.value].length < 8) {
     resetError.value = "请输入有效手机号、6 位数字验证码和至少 8 个字符的新密码";
     return;
@@ -164,29 +146,39 @@ async function submitReset() {
   showResetPassword.value = false;
   resetSMSMessage.value = "";
   resetError.value = "";
+  const target = resetPhone.value.trim();
+  const generation = session.generation;
   try {
-    await api.post("/api/v1/auth/password/reset", {
-      phone: resetPhone.value.trim(),
+    const key = createRequestKey();
+    setResetPending(true);
+    const result = await api.post<{ reset: boolean }>("/api/v1/auth/password/reset", {
+      phone: target,
       code: resetCode.value.trim(),
       newPassword: resetPassword.value,
-    });
-    if (disposed) return;
-    closeReset();
-    errorMessage.value = "";
-    loginNotice.value = "密码已重置，旧设备已退出，请使用新密码登录。";
-    phone.value = resetPhone.value.trim();
-    password.value = "";
-    resetCode.value = "";
-    mode.value = "password";
+    }, { headers: { "Idempotency-Key": key } });
+    if (result?.reset !== true) throw new ApiError("重置结果暂未确认", 200, 1504);
+    setResetPending(false);
   } catch (error) {
-    if (disposed) return;
-    resetUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
-    resetError.value = resetUnconfirmed.value
-      ? "重置结果暂未确认。请关闭弹窗，先尝试使用新密码登录，避免重复重置。"
-      : formatApiError(error);
+    if (disposed || generation !== session.generation) return;
+    if (smsUnconfirmed(error) || (error instanceof ApiError && error.status === 409)) {
+      clearResetCode();
+      resetPassword.value = "";
+      resetError.value = "重置结果暂未确认。请关闭弹窗，先尝试使用新密码登录，避免重复重置。";
+    } else {
+      setResetPending(false);
+      if (error instanceof ApiError && [401, 429].includes(error.status)) clearResetCode();
+      resetError.value = formatApiError(error);
+    }
+    return;
   } finally {
     resetSubmitting.value = false;
   }
+  if (disposed || generation !== session.generation) return;
+  closeReset();
+  phone.value = target;
+  password.value = "";
+  errorMessage.value = "";
+  loginNotice.value = "密码已重置，旧设备已退出，请使用新密码登录。";
 }
 
 onBeforeUnmount(() => { disposed = true; });
@@ -302,8 +294,8 @@ onBeforeUnmount(() => { disposed = true; });
                   placeholder="6 位验证码"
                   @input="smsMessage = ''"
                 />
-                <button type="button" class="sms-button" :disabled="!validPhone || countdown > 0 || sending" @click="sendSMSCode">
-                  {{ countdown > 0 ? countdown + "s 后重发" : sending ? "发送中…" : "发送验证码" }}
+                <button type="button" class="sms-button" :disabled="!validPhone || loginRestoring || countdown > 0 || sending" @click="sendSMSCode">
+                  {{ sending ? "发送中…" : countdown > 0 ? countdown + "s 后重发" : retryPending ? "重试发送" : "发送验证码" }}
                 </button>
               </div>
               <p v-if="smsMessage && !errorMessage" class="auth-message" role="status">{{ smsMessage }}</p>
@@ -319,8 +311,8 @@ onBeforeUnmount(() => { disposed = true; });
             </label>
           </fieldset>
 
-          <div v-if="errorMessage" class="form-error" role="alert">
-            <span>{{ errorMessage }}</span>
+          <div v-if="loginWarning" class="form-error" role="alert">
+            <span>{{ loginWarning }}</span>
             <button v-if="mode === 'sms'" type="button" class="text-button" @click="returnToPassword">切换到密码登录</button>
           </div>
           <button class="auth-submit" type="submit" :disabled="!canSubmit || busy">
@@ -335,7 +327,7 @@ onBeforeUnmount(() => { disposed = true; });
 
     <AppModal :open="resetMode" :closable="!resetBusy" title="重置密码" width="460px" @close="closeReset">
       <form id="studio-reset-form" class="auth-form auth-reset" :aria-busy="resetBusy" @input="resetError = ''" @submit.prevent="submitReset">
-        <fieldset class="auth-fields" :disabled="resetBusy || resetUnconfirmed">
+        <fieldset class="auth-fields" :disabled="resetBusy">
           <div class="field">
             <label for="reset-phone">手机号</label>
             <input
@@ -354,14 +346,15 @@ onBeforeUnmount(() => { disposed = true; });
               <input
                 id="reset-code"
                 v-model="resetCode"
+                :disabled="resetUnconfirmed"
                 inputmode="numeric"
                 maxlength="6"
                 autocomplete="one-time-code"
                 placeholder="6 位验证码"
                 @input="resetSMSMessage = ''"
               />
-              <button type="button" class="sms-button" :disabled="!validResetPhone || resetSending || resetCountdown > 0" @click="sendResetCode">
-                {{ resetCountdown > 0 ? resetCountdown + "s 后重发" : resetSending ? "发送中…" : "发送验证码" }}
+              <button type="button" class="sms-button" :disabled="!validResetPhone || resetRestoring || resetUnconfirmed || resetSending || resetCountdown > 0" @click="sendResetCode">
+                {{ resetSending ? "发送中…" : resetCountdown > 0 ? resetCountdown + "s 后重发" : resetRetryPending ? "重试发送" : "发送验证码" }}
               </button>
             </div>
             <p v-if="resetSMSMessage && !resetError" class="auth-message" role="status">{{ resetSMSMessage }}</p>
@@ -372,6 +365,7 @@ onBeforeUnmount(() => { disposed = true; });
               <input
                 id="reset-password"
                 v-model="resetPassword"
+                :disabled="resetUnconfirmed"
                 :type="showResetPassword ? 'text' : 'password'"
                 autocomplete="new-password"
                 placeholder="至少 8 个字符"
@@ -380,6 +374,7 @@ onBeforeUnmount(() => { disposed = true; });
                 type="button"
                 class="input-action"
                 :aria-label="showResetPassword ? '隐藏密码' : '显示密码'"
+                :disabled="resetUnconfirmed"
                 :aria-pressed="showResetPassword"
                 @click="showResetPassword = !showResetPassword"
               >
@@ -388,7 +383,9 @@ onBeforeUnmount(() => { disposed = true; });
             </div>
           </div>
         </fieldset>
-        <p v-if="resetError" class="form-error" role="alert">{{ resetError }}</p>
+        <p v-if="resetError || resetRetryNotice || (resetUnconfirmed && !resetSubmitting)" class="form-error" role="alert">
+          {{ resetError || resetRetryNotice || "上次重置结果暂未确认，请先尝试使用新密码登录。" }}
+        </p>
         <p class="auth-reset-tip">
           <AppIcon name="shield" :size="17" />
           重置成功后，所有旧登录设备将退出，需要使用新密码重新登录。
@@ -396,7 +393,7 @@ onBeforeUnmount(() => { disposed = true; });
       </form>
       <template #footer>
         <button type="button" class="secondary-button" :disabled="resetBusy" @click="closeReset">关闭</button>
-        <button type="submit" form="studio-reset-form" class="primary-button" :disabled="resetBusy || resetUnconfirmed">
+        <button type="submit" form="studio-reset-form" class="primary-button" :disabled="resetBusy || resetRestoring || resetUnconfirmed">
           {{ resetSubmitting ? "正在重置…" : "确认重置密码" }}
         </button>
       </template>

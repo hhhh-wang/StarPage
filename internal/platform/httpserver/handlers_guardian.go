@@ -2,8 +2,10 @@ package httpserver
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/hhhh-wang/starpage/internal/app"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *server) guardianConsent(w http.ResponseWriter, r *http.Request) {
@@ -17,6 +19,10 @@ func (s *server) guardianConsent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requestGuardianConsentCode(w http.ResponseWriter, r *http.Request) {
+	if !s.limiter.allow("sms:guardian:"+userID(r), 20, time.Minute) {
+		writeError(w, r, apperr.TooManyRequests("请求过于频繁，请稍后再试"))
+		return
+	}
 	input, err := decodeJSON[struct {
 		GuardianPhone string `json:"guardianPhone"`
 	}](w, r)
@@ -24,7 +30,12 @@ func (s *server) requestGuardianConsentCode(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, err)
 		return
 	}
-	result, err := s.service.RequestGuardianConsentCode(userID(r), input.GuardianPhone)
+	request, err := smsRequest(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result, err := s.service.RequestGuardianConsentCodeContext(r.Context(), userID(r), input.GuardianPhone, request)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -38,7 +49,12 @@ func (s *server) submitGuardianConsent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	consent, err := s.service.SubmitGuardianConsent(userID(r), input)
+	input.SMS, err = smsRequest(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	consent, err := s.service.SubmitGuardianConsentContext(r.Context(), userID(r), input)
 	if err != nil {
 		writeError(w, r, err)
 		return

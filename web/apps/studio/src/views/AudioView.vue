@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { ApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
+import { api } from "../lib/api";
 import {
   AUDIO_UPLOAD_ACCEPT, mediaAvailable, mediaDate as date, mediaSize as sizeLabel,
   mediaStatus as statusLabel, useMediaLibrary,
 } from "../lib/media-library";
-import type { Asset } from "../types";
+import { useSessionStore } from "../stores/session";
+import type { Asset, PersonalVoice, Tool, VoiceLibrary } from "../types";
 
+const session = useSessionStore();
 const {
   assets, loading, loadError, actionError, uncertain, uploading, busy, downloadingID, mutationID,
   load, upload, remove, download,
@@ -23,6 +27,12 @@ const durations = reactive<Record<string, number>>({});
 const fileInput = ref<HTMLInputElement | null>(null);
 const dragging = ref(false);
 const uploadingName = ref("");
+const personalVoices = ref<PersonalVoice[]>([]);
+const canManageVoices = ref(false);
+const ttsEnabled = ref<boolean>();
+const voiceStatus = ref("");
+const voiceLoadFailed = ref(false);
+let voiceRequest: AbortController | undefined;
 
 const audioAssets = computed(() =>
   assets.value.filter((asset) => asset.kind === "audio" && asset.mimeType.startsWith("audio/")),
@@ -40,6 +50,73 @@ const totals = computed(() => ({
   bytes: audioAssets.value.reduce((sum, asset) => sum + asset.size, 0),
   duration: audioAssets.value.reduce((sum, asset) => sum + (durations[asset.id] || 0), 0),
 }));
+
+async function loadTtsStatus(signal: AbortSignal) {
+  const tools = await api.get<Tool[]>("/api/v1/tools", undefined, { signal, cache: "no-store" }).catch(() => null);
+  if (signal.aborted || !Array.isArray(tools)) return;
+  ttsEnabled.value = tools.some((tool) => tool?.key === "tts" && tool.enabled === true && tool.runMode !== "unavailable");
+}
+
+async function loadPersonalVoices() {
+  voiceRequest?.abort();
+  personalVoices.value = [];
+  canManageVoices.value = false;
+  ttsEnabled.value = undefined;
+  voiceLoadFailed.value = false;
+  if (!session.signedIn || !session.user?.id) {
+    voiceStatus.value = "登录后可查看个人音色";
+    return;
+  }
+  voiceStatus.value = "正在加载个人音色…";
+  voiceRequest = new AbortController();
+  const { signal } = voiceRequest;
+  const ttsStatus = loadTtsStatus(signal);
+  try {
+    const library = await api.get<VoiceLibrary>("/api/v1/voice-clones", undefined, { signal, cache: "no-store" });
+    if (signal.aborted) return;
+    if (!Array.isArray(library?.items)) throw new Error("个人音色目录格式错误");
+    // 工具列表会隐藏暂停的克隆工具，已有授权仍可从音色库管理。
+    canManageVoices.value = library.enabled === true || library.items.length > 0;
+    if (library.enabled !== true) {
+      voiceStatus.value = library.reason?.trim() || "个人音色暂未开放";
+      return;
+    }
+    voiceStatus.value = "正在确认语音合成状态…";
+    await ttsStatus;
+    if (signal.aborted) return;
+    if (ttsEnabled.value === undefined) {
+      voiceStatus.value = "暂时无法确认语音合成状态";
+      voiceLoadFailed.value = true;
+      return;
+    }
+    if (!ttsEnabled.value) {
+      voiceStatus.value = "语音合成暂未开放";
+      return;
+    }
+    personalVoices.value = library.items.filter((voice) =>
+      voice?.available === true && typeof voice.id === "string" && /^vcl_[\w-]+$/.test(voice.id)
+      && typeof voice.name === "string" && voice.name.trim(),
+    );
+    voiceStatus.value = personalVoices.value.length ? "" : "暂无可用的个人音色";
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      voiceStatus.value = "当前账号无法访问个人音色";
+      return;
+    }
+    voiceStatus.value = "个人音色加载失败";
+    voiceLoadFailed.value = true;
+  }
+}
+
+function refresh() {
+  void load();
+  void loadPersonalVoices();
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === "visible") void loadPersonalVoices();
+}
 
 function pickFile() {
   if (!busy.value && !uncertain.value) fileInput.value?.click();
@@ -139,8 +216,14 @@ watch(filtered, (items) => {
   const ids = new Set(items.map((asset) => asset.id));
   players.forEach((player, id) => { if (!ids.has(id)) player.pause(); });
 });
-onMounted(load);
+watch([() => session.user?.id, () => session.generation], loadPersonalVoices);
+onMounted(() => {
+  refresh();
+  document.addEventListener("visibilitychange", onVisibilityChange);
+});
 onBeforeUnmount(() => {
+  voiceRequest?.abort();
+  document.removeEventListener("visibilitychange", onVisibilityChange);
   players.forEach((player) => player.pause());
   players.clear();
 });
@@ -162,10 +245,25 @@ onBeforeUnmount(() => {
         </dl>
       </div>
       <div class="heading-actions">
-        <RouterLink class="secondary-button" to="/tools/tts"><AppIcon name="mic" :size="17" />生成旁白</RouterLink>
-        <button class="secondary-button" :disabled="loading || busy" @click="load"><AppIcon name="refresh" :size="16" />刷新</button>
+        <RouterLink v-if="ttsEnabled" class="secondary-button" to="/tools/tts"><AppIcon name="mic" :size="17" />生成旁白</RouterLink>
+        <button class="secondary-button" :disabled="loading || busy" @click="refresh"><AppIcon name="refresh" :size="16" />刷新</button>
       </div>
     </header>
+
+    <section class="personal-voices" aria-labelledby="personal-voice-heading">
+      <strong id="personal-voice-heading">个人音色</strong>
+      <span v-if="voiceStatus" role="status">{{ voiceStatus }}</span>
+      <button v-if="voiceLoadFailed" class="text-button" @click="loadPersonalVoices">重试加载音色</button>
+      <RouterLink
+        v-for="voice in personalVoices" :key="voice.id" class="media-action"
+        :to="{ path: '/tools/tts', query: { voice: voice.id } }" :aria-label="`${voice.name}，去合成语音`"
+      >
+        <span>{{ voice.name }}</span>去合成
+      </RouterLink>
+      <RouterLink v-if="canManageVoices" class="text-button voice-management" to="/tools/voice-clone">
+        管理个人音色<AppIcon name="chevron-right" :size="16" />
+      </RouterLink>
+    </section>
 
     <div
       class="media-upload"
@@ -181,7 +279,7 @@ onBeforeUnmount(() => {
         <strong v-else-if="dragging">松开即可上传</strong>
         <strong v-else>{{ isEmpty ? '还没有音频素材' : '拖入或选择音频文件' }}</strong>
         <p>MP3、WAV、M4A<span>单个文件最大 10 MB</span></p>
-        <p v-if="isEmpty">拖入声音文件，或通过语音合成生成第一段旁白。</p>
+        <p v-if="isEmpty && ttsEnabled">拖入声音文件，或通过语音合成生成第一段旁白。</p>
       </div>
       <button class="primary-button" aria-describedby="audio-upload-info" :disabled="busy || uncertain" @click="pickFile">
         {{ uploading ? '上传中…' : isEmpty ? '上传第一条音频' : '上传音频' }}
@@ -285,3 +383,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped src="./media/library.css"></style>
+<style scoped>
+.personal-voices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.personal-voices > span { overflow-wrap: anywhere; color: var(--muted-strong); }
+.personal-voices .media-action { max-width: 100%; margin: 0; }
+.personal-voices .media-action:hover { color: white; background: var(--violet); }
+.personal-voices .media-action span { min-width: 0; overflow-wrap: anywhere; }
+.personal-voices .text-button { min-height: 40px; color: var(--violet-strong); }
+.voice-management { margin-left: auto; }
+</style>

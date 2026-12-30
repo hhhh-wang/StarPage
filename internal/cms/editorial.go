@@ -1,6 +1,7 @@
 package cms
 
 import (
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -12,6 +13,29 @@ import (
 type ArticleInput struct {
 	Article
 	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	WithdrawPublished bool       `json:"withdrawPublished,omitempty"`
+}
+
+func (input *ArticleInput) UnmarshalJSON(body []byte) error {
+	type articleInput ArticleInput
+	var decoded articleInput
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return err
+	}
+	// 撤下是独立命令。即使为空串或 null，也不能同时提交编辑字段。
+	if decoded.WithdrawPublished {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			return err
+		}
+		delete(fields, "withdrawPublished")
+		delete(fields, "expectedUpdatedAt")
+		if len(fields) != 0 {
+			return errors.New("撤下线上版本时不能同时编辑文章")
+		}
+	}
+	*input = ArticleInput(decoded)
+	return nil
 }
 
 func NormalizeArticleTags(values []string) []string {

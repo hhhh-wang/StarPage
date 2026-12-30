@@ -26,6 +26,7 @@ import type {
 } from "../types";
 
 type AgreementItem = { version: string; title: string; summary: string; effectiveAt: string };
+type CatalogVoice = Voice & { enabled?: boolean };
 
 const route = useRoute();
 const router = useRouter();
@@ -56,6 +57,16 @@ const coverInput = ref<HTMLInputElement | null>(null);
 const creating = ref(false);
 const saving = ref(false);
 const dirty = ref(false);
+const saveOutcome = ref<"unchanged" | "voice-reverted" | "partial">();
+const voiceReverted = computed(() => saveOutcome.value === "voice-reverted" || saveOutcome.value === "partial");
+const saveStatus = computed(() => {
+  if (saving.value) return "保存中…";
+  if (saveError.value) return voiceReverted.value ? "已保留原音色，保存尚未完成" : "保存尚未完成";
+  if (dirty.value) return autosavePaused.value ? "草稿待手动保存" : "等待自动保存…";
+  if (saveOutcome.value === "voice-reverted") return "新音色暂不可用，已保留原设置";
+  if (saveOutcome.value === "partial") return "新音色暂不可用，已保留原设置。其他修改已保存";
+  return saveOutcome.value === "unchanged" ? "没有新修改" : "进度已保存";
+});
 const autoSaveReady = ref(false);
 const generating = ref(false);
 const generateStage = ref("");
@@ -66,6 +77,9 @@ const step = ref(1);
 const workTitle = ref("");
 const shots = ref<VideoShot[]>([]);
 const voices = ref<Voice[]>([]);
+const voiceLoadFailed = ref(false);
+const voiceRequest = shallowRef<{ controller: AbortController; result: Promise<CatalogVoice[] | null> }>();
+const voiceLoading = computed(() => Boolean(voiceRequest.value));
 const music = ref<Music[]>([]);
 const styles = ref<Style[]>([]);
 const agreements = ref<AgreementItem[]>([]);
@@ -132,7 +146,7 @@ const form = reactive({
   moral: "",
   style: "柔光手绘",
   ratio: "16:9",
-  voice: "star-gentle",
+  voice: "",
   musicId: "",
   musicTitle: "",
   subtitleStyle: "candy",
@@ -153,6 +167,19 @@ const startForm = reactive({
 
 const workId = computed(() => String(route.params.id || ""));
 const work = computed(() => detail.value?.work);
+// 草稿保留原始引用，选择框只接受本次目录中的音色。
+const selectedVoiceId = computed({
+  get: () => voices.value.find((voice) => voice.id === form.voice)?.id ?? "",
+  set(id: string) {
+    if (voices.value.some((voice) => voice.id === id)) form.voice = id;
+  },
+});
+const voicePlaceholder = computed(() => {
+  if (voiceLoading.value) return "正在加载音色…";
+  if (voiceLoadFailed.value) return "音色待确认";
+  if (form.voice) return "原音色不可用";
+  return voices.value.length ? "请选择音色" : "暂无可用音色";
+});
 const readyShots = computed(() => shots.value.filter((shot) => shot.imageUrl));
 const firstMissingShot = computed(() => shots.value.findIndex(shot => !shot.imageUrl));
 const timeline = computed(() => {
@@ -206,26 +233,61 @@ const subtitlePositions = [
   { value: "bottom", label: "下方" },
 ];
 
+function clearVoices() {
+  voiceRequest.value?.controller.abort();
+  voiceRequest.value = undefined;
+  voices.value = [];
+  voiceLoadFailed.value = false;
+}
+
+async function loadVoices() {
+  if (!session.user?.id || !project.value || step.value !== 3) return;
+  clearVoices();
+  const scope = currentScope();
+  const controller = new AbortController();
+  const result = api.get<CatalogVoice[]>(
+    "/api/v1/catalog/voices", undefined, { signal: controller.signal, cache: "no-store" },
+  ).catch(() => null);
+  voiceRequest.value = { controller, result };
+  const catalog = await result;
+  if (controller.signal.aborted || !scopeActive(scope)) return;
+  voiceRequest.value = undefined;
+  if (!Array.isArray(catalog)) {
+    voiceLoadFailed.value = true;
+    return;
+  }
+  voices.value = catalog.filter((voice) => {
+    if (typeof voice?.id !== "string" || !voice.id.trim() || typeof voice.name !== "string" || !voice.name.trim()) return false;
+    if (voice.personal || voice.id.startsWith("vcl_")) {
+      return voice.personal === true && voice.enabled === true && /^vcl_[\w-]+$/.test(voice.id);
+    }
+    return voice.enabled === undefined || voice.enabled === true;
+  });
+}
+
+function refreshVisibleVoices() {
+  if (document.visibilityState === "visible" && step.value === 3) void loadVoices();
+}
+
 async function loadCatalogs() {
   if (!session.user?.id) return;
   const scope = currentScope();
   catalogError.value = "";
-  const [styleData, voiceData, musicData, agreementData] = await Promise.allSettled([
+  const [styleData, musicData, agreementData] = await Promise.allSettled([
     api.get<Style[]>("/api/v1/catalog/styles"),
-    api.get<Voice[]>("/api/v1/catalog/voices"),
     api.get<Music[]>("/api/v1/catalog/music"),
     api.get<AgreementItem[]>("/api/v1/me/agreements"),
   ]);
   if (!scopeActive(scope)) return;
   if (styleData.status === "fulfilled") styles.value = styleData.value;
-  if (voiceData.status === "fulfilled") voices.value = voiceData.value;
   if (musicData.status === "fulfilled") music.value = musicData.value;
   if (agreementData.status === "fulfilled") agreements.value = agreementData.value;
-  if ([styleData, voiceData, musicData, agreementData].some((result) => result.status === "rejected")) catalogError.value = "部分风格、声音或协议资料加载失败，请重试获取。";
+  if ([styleData, musicData, agreementData].some((result) => result.status === "rejected")) catalogError.value = "部分风格、音乐或协议资料加载失败，请重试获取。";
 }
 
 function applyProject(value: VideoProject) {
   applyingProject = true;
+  saveOutcome.value = undefined;
   project.value = value;
   step.value = Math.min(4, Math.max(1, value.step || 1));
   shots.value = (value.shots || []).map((shot) => ({ ...shot }));
@@ -237,7 +299,7 @@ function applyProject(value: VideoProject) {
     moral: value.moral || "",
     style: value.style || "柔光手绘",
     ratio: value.ratio || "16:9",
-    voice: value.voice || "star-gentle",
+    voice: value.voice || "",
     musicId: value.musicId || "",
     musicTitle: value.musicTitle || "",
     subtitleStyle: value.subtitleStyle || "candy",
@@ -255,7 +317,7 @@ function applyProject(value: VideoProject) {
 function videoSnapshot() { return JSON.stringify({ title: workTitle.value, project: videoPatch() }); }
 
 function serverVideoSnapshot(value: VideoProject, title: string) {
-  return JSON.stringify({ title, project: { step: Math.min(4, Math.max(1, value.step || 1)), theme: value.theme || "", genre: value.genre || "成长故事", script: value.script || "", summary: value.summary || "", moral: value.moral || "", style: value.style || "柔光手绘", ratio: value.ratio || "16:9", voice: value.voice || "star-gentle", musicId: value.musicId || "", musicTitle: value.musicTitle || "", subtitleStyle: value.subtitleStyle || "candy", subtitleFontSize: value.subtitleFontSize || 42, subtitlePosition: value.subtitlePosition || "bottom", coverTitle: value.coverTitle || title, coverSubtitle: value.coverSubtitle || "", coverUrl: value.coverUrl || "", shots: (value.shots || []).map(shot => ({ ...shot })) } });
+  return JSON.stringify({ title, project: { step: Math.min(4, Math.max(1, value.step || 1)), theme: value.theme || "", genre: value.genre || "成长故事", script: value.script || "", summary: value.summary || "", moral: value.moral || "", style: value.style || "柔光手绘", ratio: value.ratio || "16:9", voice: value.voice || "", musicId: value.musicId || "", musicTitle: value.musicTitle || "", subtitleStyle: value.subtitleStyle || "candy", subtitleFontSize: value.subtitleFontSize || 42, subtitlePosition: value.subtitlePosition || "bottom", coverTitle: value.coverTitle || title, coverSubtitle: value.coverSubtitle || "", coverUrl: value.coverUrl || "", shots: (value.shots || []).map(shot => ({ ...shot })) } });
 }
 
 async function load() {
@@ -263,6 +325,7 @@ async function load() {
   const scope = currentScope(), id = workId.value;
   const selectedId = currentShot.value?.id;
   stopPlayback();
+  clearVoices();
   clearDrag();
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   loading.value = true;
@@ -356,7 +419,6 @@ async function saveVideo(silent = false) {
     await saveFlight;
     if (!scopeActive(scope)) return;
     if (unconfirmed.value || contentAction.needsCheck) throw new Error("上次保存结果未确认，请先查询原请求。");
-    if (!silent) toast.success("视频进度已保存");
     return;
   }
   if (saveFlight && saveFlightScope !== scope) { saveFlight = null; saveFlightScope = ""; }
@@ -365,6 +427,8 @@ async function saveVideo(silent = false) {
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   if (!saveFlight) {
     const id = workId.value;
+    const previousState = savedState;
+    if (!silent && !dirty.value && !saveOutcome.value) saveOutcome.value = "unchanged";
     saving.value = true; saveError.value = "";
     const flight: Promise<void> = (async () => {
       while (scopeActive(scope) && videoSnapshot() !== savedState) {
@@ -376,7 +440,20 @@ async function saveVideo(silent = false) {
           if (!result?.work) throw new Error(contentAction.error || "标题保存结果未确认，请查询原请求。");
           if (detail.value) detail.value.work = result.work;
         }
-        const receipt = await contentAction.start({ operation: "patch_video", path: `/api/v1/works/${encodeURIComponent(id)}/video`, method: "PATCH", workId: id, expectedUpdatedAt: project.value?.updatedAt }, input.project);
+        // 原引用可以失效。只有本次改选需要等目录刷新并确认仍然可用。
+        const { voice, ...otherFields } = input.project;
+        const savedVoice = project.value?.voice || "";
+        if (voice !== savedVoice && !voices.value.some((item) => item.id === voice)) {
+          if (voiceRequest.value) {
+            await voiceRequest.value.result;
+          } else if (form.voice === voice) {
+            form.voice = savedVoice;
+            saveOutcome.value = "voice-reverted";
+          }
+          continue;
+        }
+        const patch = voice === savedVoice ? otherFields : input.project;
+        const receipt = await contentAction.start({ operation: "patch_video", path: `/api/v1/works/${encodeURIComponent(id)}/video`, method: "PATCH", workId: id, expectedUpdatedAt: project.value?.updatedAt }, patch);
         if (!scopeActive(scope)) return;
         const updated = receipt?.video;
         if (!updated) throw new Error(contentAction.error || "视频保存结果未确认，请查询原请求。");
@@ -388,7 +465,10 @@ async function saveVideo(silent = false) {
         if (!current.video || current.video.updatedAt !== updated.updatedAt) { requiresCurrentRead.value = true; throw new Error("视频又有新的修改。本页草稿已保留，请读取当前版本后手动保存。"); }
         detail.value = current;
       }
-      if (scopeActive(scope)) dirty.value = videoSnapshot() !== savedState;
+      if (scopeActive(scope)) {
+        dirty.value = videoSnapshot() !== savedState;
+        if (saveOutcome.value === "voice-reverted" && savedState !== previousState) saveOutcome.value = "partial";
+      }
     })().catch((error) => {
       if (scopeActive(scope)) { saveError.value = formatApiError(error); dirty.value = true; autosavePaused.value = true; requiresCurrentRead.value = !contentAction.needsCheck; }
       throw error;
@@ -396,7 +476,6 @@ async function saveVideo(silent = false) {
     saveFlight = flight; saveFlightScope = scope;
   }
   await saveFlight;
-  if (scopeActive(scope) && !silent) toast.success("视频进度已保存");
 }
 
 async function saveManually() {
@@ -420,7 +499,9 @@ async function readCurrentVideoVersions() {
     const current = await api.get<WorkDetail>(`/api/v1/works/${encodeURIComponent(id)}`);
     if (!scopeActive(scope)) return false;
     if (current.work.id !== id || current.work.type !== "video" || !current.video) throw new Error("当前视频版本无法读取");
+    if (form.voice === (project.value?.voice || "")) form.voice = current.video.voice || "";
     detail.value = current; project.value = current.video;
+    saveOutcome.value = undefined;
     savedState = serverVideoSnapshot(current.video, current.work.title);
     dirty.value = videoSnapshot() !== savedState;
     requiresCurrentRead.value = false; saveError.value = "";
@@ -497,6 +578,7 @@ function abandonVideoOperation() {
 
 function scheduleVideoAutosave() {
   if (!autoSaveReady.value || loading.value || applyingProject || !workId.value) return;
+  if (!saving.value || form.voice !== (project.value?.voice || "")) saveOutcome.value = undefined;
   dirty.value = videoSnapshot() !== savedState;
   if (autosaveTimer) window.clearTimeout(autosaveTimer);
   if (dirty.value && !busy.value && !unconfirmed.value && !contentAction.blocked && !autosavePaused.value && !videoReentry.value) autosaveTimer = window.setTimeout(() => void autoSaveVideo(), 1200);
@@ -946,17 +1028,25 @@ watch(() => [session.user?.id, session.generation, route.params.id], () => {
   activeJob.value = null; generationRequest.value = null; generationEstimate.value = null; estimating.value = false; observationInterrupted.value = false; unconfirmed.value = false;
   videoReentry.value = false; autosavePaused.value = true; requiresCurrentRead.value = false; recoveryNotice.value = ""; reentryAgreementVersion.value = "";
   saveError.value = ""; actionError.value = ""; createError.value = ""; estimateError.value = ""; generateStage.value = ""; exportProgress.value = 0; exportStatus.value = "";
-  styles.value = []; voices.value = []; music.value = []; agreements.value = [];
-  Object.assign(form, { theme: "", genre: "成长故事", script: "", summary: "", moral: "", style: "柔光手绘", ratio: "16:9", voice: "star-gentle", musicId: "", musicTitle: "", subtitleStyle: "candy", subtitleFontSize: 42, subtitlePosition: "bottom", coverTitle: "", coverSubtitle: "", coverUrl: "" });
+  styles.value = []; music.value = []; agreements.value = [];
+  Object.assign(form, { theme: "", genre: "成长故事", script: "", summary: "", moral: "", style: "柔光手绘", ratio: "16:9", voice: "", musicId: "", musicTitle: "", subtitleStyle: "candy", subtitleFontSize: 42, subtitlePosition: "bottom", coverTitle: "", coverSubtitle: "", coverUrl: "" });
   Object.assign(startForm, { title: "", theme: "", genre: "成长故事", style: "柔光手绘", ratio: "16:9", agreementAccepted: false });
   applyingProject = false;
   contentAction.restore(); void load();
 }, { flush: "sync" });
+watch([step, () => project.value?.workId], loadVoices);
 watch([form, shots, workTitle, step], scheduleVideoAutosave, { deep: true, flush: "sync" });
 onBeforeRouteLeave(beforeNavigate); onBeforeRouteUpdate(beforeNavigate);
-onMounted(() => { window.addEventListener("beforeunload", beforeUnload); contentAction.restore(); void load(); });
+onMounted(() => {
+  window.addEventListener("beforeunload", beforeUnload);
+  document.addEventListener("visibilitychange", refreshVisibleVoices);
+  contentAction.restore();
+  void load();
+});
 onBeforeUnmount(() => {
   disposed = true; scopeEpoch++; loadVersion++; estimateVersion++; contentAction.reset();
+  clearVoices();
+  document.removeEventListener("visibilitychange", refreshVisibleVoices);
   exportMediaRead.value?.abort();
   recording.value = null;
   videoExport.reset();
@@ -1079,8 +1169,8 @@ onBeforeUnmount(() => {
         <AppIcon name="chevron-left" :size="18" /> 我的作品
       </button>
       <input v-model="workTitle" class="video-title-input" :disabled="editLocked" maxlength="40" aria-label="视频标题" />
-      <span class="video-save-state" role="status" :class="{ pending: dirty || saving, failed: saveError }">
-        {{ saveError ? "保存尚未完成" : saving ? "保存中…" : autosavePaused && dirty ? "草稿待手动保存" : dirty ? "等待自动保存…" : "进度已保存" }}
+      <span class="video-save-state" role="status" :class="{ pending: dirty || saving || voiceReverted, failed: saveError, 'voice-reverted': voiceReverted }">
+        {{ saveStatus }}
       </span>
       <div class="video-top-actions">
         <span class="balance-note"><span class="points-gem">✦</span>{{ session.formattedBalance }} 积分</span>
@@ -1325,7 +1415,7 @@ onBeforeUnmount(() => {
         <div class="video-panel-head">
           <div>
             <h3>封面与字幕</h3>
-            <p>设置片头标题、字幕样式和试听声音。合成音轨在预览页选择。</p>
+            <p>旁白音色随草稿保存。本机朗读使用浏览器的声音，成片音轨在预览页选择。</p>
           </div>
           <button class="secondary-button" :disabled="locked" @click="runGeneration('cover')">
             <AppIcon name="sparkles" :size="16" /> AI 生成封面
@@ -1379,9 +1469,11 @@ onBeforeUnmount(() => {
             <div class="video-setting-grid">
               <label class="field">
                 <span>旁白音色</span>
-                <select v-model="form.voice">
-                  <option v-if="form.voice && !voices.some(voice => voice.id === form.voice)" :value="form.voice">当前音色 · {{ form.voice }}</option>
-                  <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }} · {{ voice.style }}</option>
+                <select v-model="selectedVoiceId" :disabled="!voices.length" :aria-busy="voiceLoading">
+                  <option v-if="!selectedVoiceId" value="" disabled>{{ voicePlaceholder }}</option>
+                  <option v-for="voice in voices" :key="voice.id" :value="voice.id">
+                    {{ voice.personal ? "个人音色 · " + voice.name : [voice.name, voice.style].filter(Boolean).join(" · ") }}
+                  </option>
                 </select>
               </label>
               <label class="field">
@@ -1393,9 +1485,16 @@ onBeforeUnmount(() => {
                 </select>
               </label>
             </div>
+            <div v-if="voiceLoadFailed" class="creation-error" role="alert">
+              <span>音色加载失败，已保留草稿中的音色。</span>
+              <button class="text-button" @click="loadVoices">重试加载音色</button>
+            </div>
+            <div v-else-if="!voiceLoading && form.voice && !selectedVoiceId" class="video-cover-actions" role="status">
+              <span>原音色暂不可用。可重新选择音色，或保留原设置继续编辑。</span>
+            </div>
             <div class="video-cover-actions">
               <button class="secondary-button" :disabled="!(form.script || form.summary || form.theme)" @click="previewVoice">
-                <AppIcon name="play" :size="16" /> 试听旁白
+                <AppIcon name="play" :size="16" /> 本机朗读
               </button>
               <span>{{ form.musicTitle || "未选择背景音乐" }}</span>
             </div>
@@ -1622,3 +1721,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped src="./video/workspace.css"></style>
+
+<style scoped>
+.video-save-state.voice-reverted {
+  order: 1;
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  color: var(--muted-strong);
+  text-wrap: balance;
+}
+.video-save-state.voice-reverted + .video-top-actions { grid-column: 1 / -1; }
+</style>

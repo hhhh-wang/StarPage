@@ -19,13 +19,15 @@ import {
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import PublicationRecovery from "../components/PublicationRecovery.vue";
-import { api, downloadPrivateFile } from "../lib/api";
+import { api } from "../lib/api";
 import { watchJob, type JobWatcher } from "../lib/jobs";
+import { usePageBatch } from "./editor/usePageBatch";
+import { exportFormats, useDocumentExport } from "./editor/useDocumentExport";
 import { mediaAvailable, mediaSize } from "../lib/media-library";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { usePublicationActions } from "../lib/publication";
-import type { Artifact, Asset, Job, JobEstimate, JobList, Music, Voice, WorkDetail } from "../types";
+import type { Asset, Job, JobEstimate, Music, Voice, WorkDetail } from "../types";
 
 type SaveStatus = "saved" | "dirty" | "saving" | "conflict";
 type Gesture = {
@@ -54,9 +56,8 @@ const saveError = ref("");
 const saveUnconfirmed = ref(false);
 const cloudLoading = ref(false);
 const recoveryError = ref("");
-const catalogError = ref("");
-const catalogLoading = ref(false);
-const exportError = ref("");
+const musicError = ref("");
+const musicLoading = ref(false);
 const aiError = ref("");
 const actionError = ref("");
 const pickerError = ref("");
@@ -69,7 +70,6 @@ const restoreCanRetry = ref(false);
 const restoreCanRefresh = ref(false);
 const restoreRequest = ref<{ requestKey: string; versionId: string; expectedRevision: number } | null>(null);
 const publishing = ref(false);
-const downloading = ref(false);
 const saveStatus = ref<SaveStatus>("saved");
 const lastSavedAt = ref<Date | null>(null);
 const selectedPageIndex = ref(0);
@@ -100,7 +100,8 @@ const lastSnapshot = ref("");
 const previewOpen = ref(false);
 const previewIndex = ref(0);
 const speaking = ref(false);
-const exportOpen = ref(false);
+let speechVersion = 0;
+let previewTurnTimer: number | undefined;
 const versionsOpen = ref(false);
 const publishOpen = ref(false);
 const conflictOpen = ref(false);
@@ -118,25 +119,6 @@ const aiGenerating = ref(false);
 const sceneEstimate = ref<JobEstimate | null>(null);
 const sceneEstimateLoading = ref(false);
 const sceneEstimateError = ref("");
-const batchEstimate = ref<{ pageCount: number; costPerPage: number; totalCost: number; originalCost: number; discountPercent: number; balance: number; canRun: boolean; blockedReason?: string } | null>(null);
-const batchLoading = ref(false);
-const batchGenerating = ref(false);
-const batchProgress = ref({ done: 0, total: 0, failed: 0 });
-const batchJobIDs = ref<string[]>([]);
-const batchCanceling = ref(false);
-let batchRunID = 0;
-const exportFormat = ref("pdf");
-const exportResolution = ref("1080p");
-const exportWatermark = ref(false);
-const exportJob = ref<Job | null>(null);
-const exportArtifact = ref<Artifact | null>(null);
-const exportGenerating = ref(false);
-const exportNeedsCheck = ref(false);
-const exportChecking = ref(false);
-const exportRequestKey = ref("");
-const exportEstimate = ref<JobEstimate | null>(null);
-const exportEstimateLoading = ref(false);
-const exportEstimateError = ref("");
 const versions = ref<Array<{ id: string; revision: number; label: string; automatic: boolean; createdAt: string }>>([]);
 const versionDiffOpen = ref(false);
 const versionDiff = ref<{
@@ -151,8 +133,11 @@ const versionDiff = ref<{
   truncated: boolean;
 } | null>(null);
 const versionDiffLoading = ref(false);
-const voices = ref<Voice[]>([]);
-const voiceCatalogReady = ref(false);
+const voices = ref<Voice[] | null>(null);
+const voiceError = ref("");
+const voiceLoading = computed(() => !voices.value && !voiceError.value);
+const catalogError = computed(() => voiceError.value + musicError.value);
+const catalogLoading = computed(() => voiceLoading.value || musicLoading.value);
 const music = ref<Music[]>([]);
 const narrating = ref(false);
 const filesUploading = ref(false);
@@ -169,16 +154,32 @@ let saveFlight: Promise<boolean> | null = null;
 let savedSnapshot = "";
 let disposed = false;
 let loadVersion = 0;
-let exportEstimateVersion = 0;
+let voiceRequest = 0;
 let sceneEstimateVersion = 0;
 let restoreEpoch = 0;
-const batchWatchers = new Set<JobWatcher>();
-const busy = computed(() => aiGenerating.value || batchGenerating.value || batchCanceling.value || exportGenerating.value || narrating.value || filesUploading.value || publishing.value || versionRestoring.value || restoreNeedsCheck.value || publicationAction.blocked);
-const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : publicationAction.blocked ? "正在核对发布操作…" : versionRestoring.value ? "正在恢复版本…" : restoreNeedsCheck.value ? "正在核对历史恢复…" : exportGenerating.value ? "正在生成导出文件…" : narrating.value ? "正在生成旁白…" : batchGenerating.value ? `正在生成页面：${batchProgress.value.done} / ${batchProgress.value.total}` : "正在生成场景…");
-const hasDialog = computed(() => previewOpen.value || exportOpen.value || versionsOpen.value || versionDiffOpen.value || publishOpen.value || assetPickerOpen.value || conflictOpen.value);
+const busy = computed(() => aiGenerating.value || batch.busy || delivery.busy || narrating.value || filesUploading.value || publishing.value || versionRestoring.value || restoreNeedsCheck.value || publicationAction.blocked);
+const busyLabel = computed(() => filesUploading.value ? "正在上传图片…" : publishing.value ? "正在提交审核…" : publicationAction.blocked ? "正在核对发布操作…" : versionRestoring.value ? "正在恢复版本…" : restoreNeedsCheck.value ? "正在核对历史恢复…" : delivery.busy ? "正在处理导出文件…" : narrating.value ? "正在生成旁白…" : batch.busy ? batchLabel.value : "正在生成场景…");
+const hasDialog = computed(() => previewOpen.value || delivery.open || versionsOpen.value || versionDiffOpen.value || publishOpen.value || assetPickerOpen.value || conflictOpen.value);
 
 const work = computed(() => workDetail.value?.work);
 const pages = computed(() => doc.value?.pages ?? []);
+const batch = usePageBatch({
+  scope: versionRestoreScope,
+  storageKey: () => `starpage.editor.batch.${session.user?.id || work.value?.ownerId}.${work.value?.id}`,
+  workId: () => work.value?.id || "",
+  revision: () => doc.value?.revision,
+  pageCount: () => pages.value.length,
+  clean: () => saveStatus.value === "saved",
+  save: saveDocument,
+  reload: scope => reloadDocument(scope, true),
+});
+const batchLabel = computed(() => {
+  if (batch.canceling) return "正在取消本批任务…";
+  if (batch.phase === "pricing") return "正在计算页面积分…";
+  if (batch.phase === "checking") return "正在核对本批任务…";
+  if (batch.phase === "submitting") return "正在提交页面…";
+  return `本批已处理 ${batch.finished} / ${batch.total} 页`;
+});
 const activePage = computed<BookPage | undefined>(() => pages.value[selectedPageIndex.value]);
 const pageSize = computed(() => RATIO_SIZES[activePage.value?.ratio ?? "4:3"]);
 const stageGutter = computed(() => windowWidth.value <= 720 || windowHeight.value <= 540
@@ -195,12 +196,11 @@ const canvasHeight = computed(() => pageSize.value.height * displayScale.value);
 const selectedObject = computed<CanvasObject | undefined>(() =>
   activePage.value?.objects.find((object) => object.id === selectedObjectID.value),
 );
-const sortedObjects = computed(() =>
-  [...(activePage.value?.objects ?? [])].filter((object) => object.visible).sort((a, b) => a.zIndex - b.zIndex),
+const orderedObjects = computed(() =>
+  [...(activePage.value?.objects ?? [])].sort((a, b) => a.zIndex - b.zIndex),
 );
-const layerObjects = computed(() =>
-  [...(activePage.value?.objects ?? [])].sort((a, b) => b.zIndex - a.zIndex),
-);
+const sortedObjects = computed(() => orderedObjects.value.filter((object) => object.visible));
+const layerObjects = computed(() => [...orderedObjects.value].reverse());
 const objectKinds = {
   text: { label: "文字", icon: "type" },
   image: { label: "图片", icon: "image" },
@@ -262,7 +262,13 @@ const narrationVoiceId = computed({
 });
 const narrationURL = computed(() => activePage.value?.audioUrl?.trim());
 const narrationLoadFailed = ref(false);
-const currentVoice = computed(() => voices.value.find((voice) => voice.id === narrationVoiceId.value));
+const defaultVoice = computed(() => resolveVoice());
+const defaultVoiceLabel = computed(() => {
+  if (!voices.value) return "音色待确认";
+  if (!voices.value.length) return "暂无可用音色";
+  return defaultVoice.value ? "默认音色" : "请选择音色";
+});
+const currentVoice = computed(() => resolveVoice(narrationVoiceId.value));
 const missingVoice = computed(() => Boolean(narrationVoiceId.value && !currentVoice.value));
 const currentMusic = computed(() => music.value.find((item) => item.id === (activePage.value?.musicId || doc.value?.musicId)));
 const pageProgress = computed(() => `${selectedPageIndex.value + 1} / ${pages.value.length}`);
@@ -280,6 +286,7 @@ const previewRatio = ref<PageRatio | "">("");
 const activePreviewRatio = computed<PageRatio>(() => previewRatio.value || previewPageData.value?.ratio || "4:3");
 const previewPageSize = computed(() => RATIO_SIZES[activePreviewRatio.value]);
 const previewRatioChanged = computed(() => Boolean(previewRatio.value && previewPageData.value && previewRatio.value !== previewPageData.value.ratio));
+const previewContainer = ref<HTMLElement | null>(null);
 const previewPageElement = ref<HTMLElement | null>(null);
 const previewWidth = ref(0);
 watch(previewPageElement, (element, _, onCleanup) => {
@@ -287,14 +294,16 @@ watch(previewPageElement, (element, _, onCleanup) => {
 }, { flush: "post" });
 const previewScale = computed(() => previewWidth.value / previewPageSize.value.width);
 const previewObjects = computed(() => previewPageData.value?.objects.filter((object) => object.visible) ?? []);
-const exportFormats = [
-  { value: "pdf", label: "PDF 星页", detail: "保留排版，适合阅读与打印", icon: "book", level: 0 },
-  { value: "png", label: "PNG 图片包", detail: "逐页高清图片，ZIP 下载", icon: "image", level: 0 },
-  { value: "ppt", label: "PowerPoint", detail: "逐页完整画布图片，保留比例用于演示", icon: "layers", level: 2 },
-  { value: "saddle", label: "骑马钉 PDF", detail: "按折页顺序拼版，含出血及必要空白页", icon: "printer", level: 2 },
-  { value: "capcut", label: "剪映草稿", detail: "包含页面图片和已生成音轨的时间线", icon: "video", level: 3 },
-];
 const memberLevel = computed(() => session.plan?.level ?? 0);
+const delivery = useDocumentExport({
+  scope: versionRestoreScope,
+  ownerId: () => session.user?.id || work.value?.ownerId || "",
+  workId: () => work.value?.id || "",
+  revision: () => doc.value?.revision,
+  memberLevel: () => memberLevel.value,
+  save: saveDocument,
+  reload: scope => reloadDocument(scope, true),
+});
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -550,7 +559,6 @@ async function loadEditor() {
     selectedPageIndex.value = 0;
     selectedObjectID.value = "";
     rightTab.value = "page";
-    restoreExport();
     restorePendingVersion();
     publicationAction.restore();
     nextTick(() => {
@@ -572,24 +580,43 @@ async function loadEditor() {
 
 async function loadAudioCatalog() {
   const version = loadVersion;
-  catalogLoading.value = true;
-  voiceCatalogReady.value = false;
-  catalogError.value = "";
-  const [voiceResult, musicResult] = await Promise.allSettled([
-    api.get<Array<Voice & { enabled?: boolean }>>("/api/v1/catalog/voices"),
-    api.get<Music[]>("/api/v1/catalog/music"),
-  ]);
+  void loadVoices();
+  musicLoading.value = true;
+  musicError.value = "";
+  const result = await api.get<Music[]>("/api/v1/catalog/music").catch(() => null);
   if (disposed || version !== loadVersion) return;
-  catalogLoading.value = false;
-  if (voiceResult.status === "fulfilled" && Array.isArray(voiceResult.value)) {
-    voices.value = voiceResult.value.filter((voice) => voice.enabled !== false);
-    voiceCatalogReady.value = true;
-  } else {
-    voices.value = [];
-    catalogError.value = "音色列表加载失败，请重试后再生成旁白。";
+  musicLoading.value = false;
+  if (Array.isArray(result)) music.value = result;
+  else musicError.value = "背景音乐列表加载失败。";
+}
+
+function resolveVoice(id?: string) {
+  return voices.value?.find((voice) => voice.id === (id || "star-gentle"));
+}
+
+async function loadVoices() {
+  const request = ++voiceRequest;
+  const scope = versionRestoreScope();
+  voices.value = null;
+  voiceError.value = "";
+  if (!session.signedIn || !session.user?.id || session.user.id !== work.value?.ownerId) {
+    voiceError.value = "请切换回作品所属账号后再选择音色。";
+    return;
   }
-  if (musicResult.status === "fulfilled") music.value = musicResult.value;
-  else catalogError.value += "背景音乐列表加载失败。";
+  const result = await api.get<Array<Voice & { enabled?: boolean }>>("/api/v1/catalog/voices").catch(() => null);
+  if (disposed || request !== voiceRequest || scope !== versionRestoreScope()) return;
+  if (!Array.isArray(result)) {
+    voiceError.value = "音色列表加载失败，请重试后再生成旁白。";
+    return;
+  }
+  voices.value = result.filter((voice) => {
+    if (typeof voice?.id !== "string" || !voice.id.trim() || typeof voice.name !== "string" || !voice.name.trim()) return false;
+    // 旧系统音色可以省略 enabled，个人音色必须由本次目录明确授权。
+    if (voice.personal || voice.id.startsWith("vcl_")) {
+      return voice.personal === true && voice.enabled === true && /^vcl_[\w-]+$/.test(voice.id);
+    }
+    return voice.enabled === undefined || voice.enabled === true;
+  });
 }
 
 function updateViewport() {
@@ -624,6 +651,7 @@ function closePanel() {
 }
 
 function onPageKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
   const index = selectedPageIndex.value;
   const targets: Record<string, number> = {
     ArrowLeft: index - 1, ArrowUp: index - 1,
@@ -982,12 +1010,18 @@ function toggleLocked(object: CanvasObject) {
   if (object.locked && selectedObjectID.value === object.id) selectedObjectID.value = "";
 }
 
-function moveLayer(object: CanvasObject, direction: number) {
-  if (object.locked || busy.value) return;
-  const next = object.zIndex + direction;
-  const collision = activePage.value?.objects.find((item) => item.id !== object.id && item.zIndex === next);
-  if (collision) collision.zIndex = object.zIndex;
-  object.zIndex = Math.max(0, next);
+function moveLayer(object: CanvasObject, direction: 1 | -1) {
+  const page = activePage.value;
+  if (!page || object.locked || busy.value) return;
+  const index = layerObjects.value.findIndex((item) => item.id === object.id);
+  const neighbor = layerObjects.value[index - direction];
+  if (index < 0 || !neighbor) return;
+  // 同层按数组顺序绘制。一次交换两个位置及其层级，只记录一次历史。
+  page.objects = page.objects.map((item) => {
+    if (item.id === object.id) return { ...neighbor, zIndex: item.zIndex };
+    if (item.id === neighbor.id) return { ...object, zIndex: item.zIndex };
+    return item;
+  });
 }
 
 function pageLabel(page: BookPage, index: number) {
@@ -1039,43 +1073,57 @@ async function copyLocalDocument() {
   } catch (error) { recoveryError.value = `复制失败：${formatApiError(error)}`; }
 }
 
-function speak(text: string) {
+function speak(page?: BookPage) {
+  const text = page?.narration;
   if (!text || typeof speechSynthesis === "undefined") {
     toast.info("当前浏览器不支持朗读预览");
     return;
   }
-  window.speechSynthesis.cancel();
+  stopSpeaking();
+  const version = speechVersion;
+  const fromPreview = previewOpen.value && previewPageData.value === page;
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "zh-CN";
   utterance.rate = 0.92;
   utterance.pitch = 1.02;
-  const preferred = currentVoice.value;
-  const voice = window.speechSynthesis.getVoices().find((item) =>
-    preferred?.gender === "男" ? /male|yunxi|kangkang/i.test(item.name) : /female|xiaoxiao|tingting/i.test(item.name),
-  );
-  if (voice) utterance.voice = voice;
+  const preferred = resolveVoice(page.audioVoiceId);
+  if (preferred?.gender && !preferred.personal) {
+    const voice = window.speechSynthesis.getVoices().find((item) =>
+      preferred.gender === "男" ? /male|yunxi|kangkang/i.test(item.name) : /female|xiaoxiao|tingting/i.test(item.name),
+    );
+    if (voice) utterance.voice = voice;
+  }
   speaking.value = true;
   navigator.vibrate?.(10);
   utterance.onend = () => {
+    if (version !== speechVersion) return;
     speaking.value = false;
-    if (previewOpen.value && previewIndex.value < pages.value.length - 1) {
-      window.setTimeout(() => {
+    if (!fromPreview || previewIndex.value >= pages.value.length - 1) return;
+    previewTurnTimer = window.setTimeout(() => {
+      if (version !== speechVersion) return;
+      previewTurnTimer = undefined;
+      if (previewOpen.value && previewPageData.value === page && previewIndex.value < pages.value.length - 1) {
         previewIndex.value++;
-      }, 600);
-    }
+      }
+    }, 600);
   };
   utterance.onerror = () => {
+    if (version !== speechVersion) return;
     speaking.value = false;
   };
   window.speechSynthesis.speak(utterance);
 }
 
 function stopSpeaking() {
-  window.speechSynthesis?.cancel();
+  speechVersion++;
+  window.clearTimeout(previewTurnTimer);
+  previewTurnTimer = undefined;
+  if (speaking.value) window.speechSynthesis?.cancel();
   speaking.value = false;
 }
 
 function openPreview(index = selectedPageIndex.value) {
+  stopSpeaking();
   previewIndex.value = index;
   previewRatio.value = "";
   previewOpen.value = true;
@@ -1087,13 +1135,25 @@ function closePreview() {
   previewRatio.value = "";
 }
 
+watch([() => route.params.id, () => session.user?.id, () => session.generation], closePreview);
+
+// 弹窗初始焦点和标题栏的关闭按钮都在预览内容之外。
+watch(previewContainer, (container, _, onCleanup) => {
+  const dialog = container?.closest<HTMLElement>('[role="dialog"]');
+  if (!dialog) return;
+  dialog.addEventListener("keydown", onPreviewKeydown);
+  onCleanup(() => dialog.removeEventListener("keydown", onPreviewKeydown));
+}, { flush: "post" });
+
 function turnPreview(direction: number) {
   stopSpeaking();
   previewIndex.value = Math.max(0, Math.min(pages.value.length - 1, previewIndex.value + direction));
 }
 
 function onPreviewKeydown(event: KeyboardEvent) {
-  if ((event.target as HTMLElement).matches("input, select, textarea")) return;
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.isContentEditable || target.closest("input, select, textarea, audio, video")) return;
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     event.preventDefault();
     turnPreview(event.key === "ArrowLeft" ? -1 : 1);
@@ -1125,28 +1185,38 @@ async function generateScene() {
     toast.info("先描述你想要的画面");
     return;
   }
-  if (activePage.value.background && !window.confirm(`本次生成预计 ${sceneEstimate.value.cost} 积分，将替换当前页面背景。继续生成？`)) return;
+  const scope = versionRestoreScope();
+  const workId = work.value.id;
+  const page = activePage.value;
+  const expectedCost = sceneEstimate.value.cost;
+  if (page.background && !window.confirm(`本次生成预计 ${expectedCost} 积分，将替换当前页面背景。继续生成？`)) return;
   aiGenerating.value = true;
   aiError.value = "";
   try {
     if (!await saveDocument()) { aiError.value = "请先解决保存问题，再生成画面。"; return; }
-    const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${activePage.value.id}/generate`, {
+    if (disposed || scope !== versionRestoreScope() || activePage.value !== page) return;
+    const job = await api.post<Job>(`/api/v1/works/${workId}/pages/${page.id}/generate`, {
+      expectedCost,
+      expectedRevision: doc.value?.revision,
       // 角色一致性由服务端统一注入，避免前端重复拼接造成漂移。
       prompt: aiPrompt.value,
       style: aiStyle.value,
-      ratio: activePage.value.ratio,
+      ratio: page.ratio,
     });
+    if (disposed || scope !== versionRestoreScope()) return;
     aiJob.value = job;
     jobWatcher?.cancel();
     jobWatcher = watchJob(job.id, (progress) => {
-      aiJob.value = progress;
+      if (!disposed && scope === versionRestoreScope()) aiJob.value = progress;
     });
     await jobWatcher.promise;
-    await reloadDocument();
+    if (disposed || scope !== versionRestoreScope()) return;
+    await reloadDocument(scope, true);
+    if (disposed || scope !== versionRestoreScope()) return;
     toast.success("场景画面已生成并应用");
     aiPanelOpen.value = false;
   } catch (error) {
-    aiError.value = formatApiError(error);
+    if (!disposed && scope === versionRestoreScope()) aiError.value = formatApiError(error);
   } finally {
     aiGenerating.value = false;
     aiJob.value = null;
@@ -1154,93 +1224,22 @@ async function generateScene() {
   }
 }
 
-async function openBatchPanel() {
+function openBatchPanel() {
   if (!work.value || busy.value) return;
   aiPanelOpen.value = true;
-  batchLoading.value = true;
-  batchEstimate.value = null;
   aiError.value = "";
-  try {
-    if (!await saveDocument()) { aiError.value = "保存完成后才能计算最新页面的积分。"; return; }
-    batchEstimate.value = await api.get(`/api/v1/works/${work.value.id}/pages/generation-estimate`);
-  } catch (error) {
-    aiError.value = formatApiError(error);
-  } finally {
-    batchLoading.value = false;
-  }
+  void batch.refresh();
 }
 
-async function generateAllPages() {
-  if (!work.value || busy.value || !batchEstimate.value?.canRun) return;
-  if (!window.confirm(`生成全部 ${batchEstimate.value.pageCount} 页，预计 ${batchEstimate.value.totalCost} 积分。已有页面背景会被替换，是否继续？`)) return;
-  batchGenerating.value = true;
-  aiError.value = "";
-  batchProgress.value = { done: 0, total: batchEstimate.value.pageCount, failed: 0 };
-  const runID = ++batchRunID;
-  try {
-    if (!await saveDocument()) { aiError.value = "保存失败，尚未提交批量生成。"; return; }
-    const result = await api.post<{ jobs: Job[]; totalCost: number; pageCount: number }>(
-      `/api/v1/works/${work.value.id}/pages/generate-all`,
-    );
-    batchProgress.value.total = result.jobs.length;
-    batchJobIDs.value = result.jobs.map((job) => job.id);
-    for (const job of result.jobs) {
-      if (runID !== batchRunID) break;
-      const watcher = watchJob(job.id, () => undefined);
-      batchWatchers.add(watcher);
-      try {
-        await watcher.promise;
-        if (runID === batchRunID) batchProgress.value.done += 1;
-      } catch {
-        if (runID === batchRunID) batchProgress.value.failed += 1;
-      } finally {
-        batchWatchers.delete(watcher);
-      }
-    }
-    if (runID !== batchRunID) return;
-    await reloadDocument();
-    await session.refreshProfile();
-    batchEstimate.value = await api.get(`/api/v1/works/${work.value.id}/pages/generation-estimate`);
-    if (batchProgress.value.failed) toast.info(`已完成 ${batchProgress.value.done} 页，${batchProgress.value.failed} 页失败，失败积分已退回`);
-    else toast.success(`已生成全部 ${batchProgress.value.done} 页场景`);
-  } catch (error) {
-    aiError.value = formatApiError(error);
-  } finally {
-    if (runID === batchRunID) {
-      batchGenerating.value = false;
-      batchJobIDs.value = [];
-    }
-  }
-}
-
-async function cancelBatchGeneration() {
-  if (!work.value || !batchGenerating.value || batchCanceling.value) return;
-  batchCanceling.value = true;
-  try {
-    const result = await api.post<{ canceled: number; skipped: number; jobIds: string[] }>(
-      `/api/v1/works/${work.value.id}/pages/generation-cancel`,
-    );
-    batchRunID += 1;
-    batchWatchers.forEach((watcher) => watcher.cancel());
-    batchWatchers.clear();
-    batchGenerating.value = false;
-    batchJobIDs.value = [];
-    await reloadDocument();
-    await session.refreshProfile();
-    toast.info(`已取消 ${result.canceled} 个生成任务，冻结积分已退回`);
-  } catch (error) {
-    toast.error(formatApiError(error));
-  } finally {
-    batchCanceling.value = false;
-  }
-}
-
-async function reloadDocument(expectedRestoreScope?: string) {
+async function reloadDocument(expectedRestoreScope?: string, requireClean = false) {
   if (!work.value) return;
   const workID = work.value.id;
   const next = await api.get<BookDocument>(`/api/v1/works/${workID}/editor`);
   if (disposed || work.value?.id !== workID || (expectedRestoreScope && expectedRestoreScope !== versionRestoreScope())) return;
   if (!next || next.workId !== workID || !Array.isArray(next.pages) || !next.pages.length) throw new Error("已保存文档无法读取，请继续查询核对。");
+  if (requireClean && (saveStatus.value !== "saved" || snapshot() !== savedSnapshot || (doc.value && next.revision < doc.value.revision))) {
+    throw new Error("本地页面已更新，请先处理当前修改，再加载云端生成结果。");
+  }
   suppressed = true;
   const pageID = activePage.value?.id;
   doc.value = clone(next);
@@ -1260,10 +1259,15 @@ async function reloadDocument(expectedRestoreScope?: string) {
 }
 
 async function generateNarration() {
-  if (!work.value || !activePage.value || busy.value || !voiceCatalogReady.value || missingVoice.value) return;
+  const selected = currentVoice.value;
+  if (!work.value || !activePage.value || busy.value || !selected) return;
+  const scope = versionRestoreScope();
+  const workID = work.value.id;
   const page = activePage.value;
   const text = page.narration.trim();
-  const voice = narrationVoiceId.value || "star-gentle";
+  const voice = selected.id;
+  const isCurrent = () => !disposed && scope === versionRestoreScope();
+  const inputMatches = () => isCurrent() && activePage.value === page && page.narration.trim() === text && currentVoice.value?.id === voice;
   if (!text) {
     toast.info("先写下这一页的旁白");
     return;
@@ -1271,24 +1275,33 @@ async function generateNarration() {
   narrating.value = true;
   actionError.value = "";
   try {
-    const estimate = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "tts", prompt: text, parameters: { voice, speed: 0.92 } });
+    if (selected.personal) await loadVoices();
+    if (!inputMatches()) return;
+    const estimate = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: workID, capability: "tts", prompt: text, parameters: { voice, speed: 0.92 } });
+    if (!inputMatches()) return;
     if (!estimate.canRun) { actionError.value = estimate.blockedReason || "当前积分不足，无法生成旁白。"; return; }
     if (!window.confirm(`为当前页生成旁白，预计 ${estimate.cost} 积分，是否继续？`)) return;
     if (!await saveDocument()) { actionError.value = "保存失败，尚未提交旁白生成。"; return; }
-    const job = await api.post<Job>(`/api/v1/works/${work.value.id}/pages/${page.id}/tts`, {
+    if (!inputMatches()) return;
+    const job = await api.post<Job>(`/api/v1/works/${workID}/pages/${page.id}/tts`, {
       text,
       voice,
       speed: 0.92,
+      expectedCost: estimate.cost,
+      expectedRevision: doc.value?.revision,
     });
+    if (!isCurrent()) return;
     jobWatcher?.cancel();
     jobWatcher = watchJob(job.id);
     await jobWatcher.promise;
-    if (disposed) return;
+    if (!isCurrent()) return;
     // TTS 在服务端更新页面和文档版本，必须一起取回，避免后续保存误报版本冲突。
-    await reloadDocument();
-    toast.success("旁白已准备好，可在预览中朗读");
+    await reloadDocument(scope, true);
+    if (isCurrent()) toast.success("旁白已生成，可在「旁白与声音」中试听");
   } catch (error) {
+    if (!isCurrent()) return;
     actionError.value = formatApiError(error);
+    if (selected.personal) void loadVoices();
   } finally {
     narrating.value = false;
     jobWatcher = null;
@@ -1472,125 +1485,6 @@ async function publish() {
   }
 }
 
-function exportScope() { return `${session.user?.id || work.value?.ownerId || ''}:${work.value?.id || ''}`; }
-function exportStorageKey(scope = exportScope()) { return `starpage.editor.export.${scope}`; }
-function rememberExport(scope:string,value:{requestKey:string;jobId?:string}|null) { try { if(value)sessionStorage.setItem(exportStorageKey(scope),JSON.stringify(value));else sessionStorage.removeItem(exportStorageKey(scope)); } catch {} }
-function restoreExport() {
-  exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;
-  try { const pending=JSON.parse(sessionStorage.getItem(exportStorageKey())||'null');if(!pending||typeof pending.requestKey!=='string'||pending.requestKey.length>100||!pending.requestKey)return;if(pending.jobId!==undefined&&(typeof pending.jobId!=='string'||pending.jobId.length>200))return;exportRequestKey.value=pending.requestKey;exportNeedsCheck.value=true;exportOpen.value=true;exportError.value='上次导出结果尚未确认，请查询原任务继续核对。'; } catch {}
-}
-
-async function observeExport(job:Job,scope:string,confirmedRead=false) {
-  if(!job?.id)throw new ApiError('导出响应缺少任务标识，请查询原请求',0,1504);
-  exportJob.value=job;rememberExport(scope,{requestKey:exportRequestKey.value,jobId:job.id});
-  let finished=job;
-  if(!['succeeded','failed','canceled'].includes(job.status)) {
-    jobWatcher?.cancel();jobWatcher=watchJob(job.id,progress=>{if(!disposed&&scope===exportScope())exportJob.value=progress;});
-    try { finished=await jobWatcher.promise; }
-    catch(error) { if(exportJob.value?.id===job.id&&['failed','canceled'].includes(exportJob.value.status))finished=exportJob.value;else throw error; }
-  }
-  if(disposed||scope!==exportScope())return;
-  exportJob.value=finished;
-  if(finished.status==='failed'||finished.status==='canceled') { exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);throw new Error(finished.error||'导出未完成，已结束原任务。'); }
-  const artifact=finished.output?.artifact as Artifact|undefined;
-  if(!artifact?.url){if(confirmedRead){exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);}throw new Error('导出任务未返回可下载文件，已保留原任务供核对后显式重新导出。');}
-  exportArtifact.value=artifact;exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);toast.success('导出完成，原版本文件已生成');
-}
-
-async function inspectExport() {
-  if(!work.value||busy.value||exportChecking.value||exportGenerating.value||!exportRequestKey.value)return;
-  const scope=exportScope();exportChecking.value=true;exportError.value='';
-  try {
-    const result=await api.get<JobList>('/api/v1/jobs',{requestKey:exportRequestKey.value,capability:'export',page:1,pageSize:20});
-    if(disposed||scope!==exportScope())return;
-    const original=result.items.find(job=>job.requestKey===exportRequestKey.value&&job.workId===work.value?.id);
-    if(!original){exportError.value='尚未找到原任务，请继续查询核对；当前不会重复创建导出。';return;}
-    exportGenerating.value=true;await observeExport(original,scope,true);
-  } catch(error) { if(!disposed&&scope===exportScope())exportError.value=formatApiError(error); }
-  finally { if(!disposed&&scope===exportScope()){exportChecking.value=false;exportGenerating.value=false;}jobWatcher=null; }
-}
-
-async function startExport() {
-  if (!work.value || busy.value || exportArtifact.value || exportNeedsCheck.value || exportChecking.value || exportEstimateLoading.value || !exportEstimate.value?.canRun) return;
-  const scope=exportScope();
-  exportGenerating.value = true;
-  exportJob.value = null;
-  exportError.value = "";
-  try {
-    if (!await saveDocument()) { exportError.value = "保存失败，尚未创建导出任务。请返回编辑器处理保存问题。"; return; }
-    exportRequestKey.value=createRequestKey();exportNeedsCheck.value=true;rememberExport(scope,{requestKey:exportRequestKey.value});
-    const job = await api.post<Job>("/api/v1/exports", {
-      workId: work.value.id,
-      format: exportFormat.value,
-      resolution: exportResolution.value,
-      watermark: exportWatermark.value,
-      bleed: exportFormat.value === "saddle",
-      includeAudio: exportFormat.value === 'capcut',
-      requestKey: exportRequestKey.value,
-    });
-    if(disposed||scope!==exportScope())return;
-    await observeExport(job,scope);
-  } catch (error) {
-    if(!disposed&&scope===exportScope()){
-      exportError.value = formatApiError(error);
-      if(error instanceof ApiError && !error.commitUnconfirmed && !exportJob.value){exportNeedsCheck.value=false;exportRequestKey.value='';rememberExport(scope,null);}
-    }
-  } finally {
-    if(!disposed&&scope===exportScope())exportGenerating.value = false;
-    jobWatcher = null;
-  }
-}
-
-async function downloadArtifact() {
-  if (!exportArtifact.value || downloading.value) return;
-  downloading.value = true;
-  exportError.value = "";
-  try {
-    await downloadPrivateFile(exportArtifact.value.url, exportArtifact.value.name);
-  } catch (error) {
-    exportError.value = formatApiError(error);
-  } finally {
-    downloading.value = false;
-  }
-}
-
-function openExport() {
-  if (busy.value) return;
-  exportOpen.value = true;
-  if (exportArtifact.value || exportNeedsCheck.value) return;
-  if (memberLevel.value < 2 && exportFormat.value !== "pdf" && exportFormat.value !== "png") {
-    exportFormat.value = "pdf";
-  }
-  if (memberLevel.value < 2) exportWatermark.value = true;
-  if (memberLevel.value < 3 && exportResolution.value === "4k") {
-    exportResolution.value = "1080p";
-  }
-  void refreshExportEstimate();
-}
-
-function prepareRegeneration() {
-  if (!exportArtifact.value || downloading.value || busy.value || exportChecking.value) return;
-  exportArtifact.value = null;
-  exportJob.value = null;
-  exportError.value = "";
-  openExport();
-}
-
-async function refreshExportEstimate() {
-  if (!work.value || !exportOpen.value || exportArtifact.value || exportGenerating.value || exportNeedsCheck.value) return;
-  const version = ++exportEstimateVersion;
-  exportEstimateLoading.value = true;
-  exportEstimateError.value = "";
-  exportEstimate.value = null;
-  try {
-    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: work.value.id, capability: "export", parameters: { format: exportFormat.value, resolution: exportResolution.value } });
-    if (version === exportEstimateVersion && !disposed) exportEstimate.value = result;
-  } catch (error) {
-    if (version === exportEstimateVersion && !disposed) exportEstimateError.value = formatApiError(error);
-  } finally {
-    if (version === exportEstimateVersion && !disposed) exportEstimateLoading.value = false;
-  }
-}
 
 async function loadCloudVersion() {
   if (busy.value || cloudLoading.value) return;
@@ -1608,31 +1502,22 @@ async function loadCloudVersion() {
   }
 }
 
-function chooseExportFormat(format: (typeof exportFormats)[number]) {
-  if (exportArtifact.value || exportNeedsCheck.value || exportChecking.value || exportGenerating.value) return;
-  if (memberLevel.value < format.level) {
-    toast.info(format.level >= 3 ? "剪映草稿需要全能版会员权益" : "该格式需要畅享版或更高会员权益");
-    return;
-  }
-  exportFormat.value = format.value;
-}
-
 function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || busy.value || hasDialog.value) return;
-  if (event.key === "Escape" && !event.isComposing && (panelOverlay.value || aiPanelOpen.value)) {
+  if (event.defaultPrevented || event.isComposing || busy.value || hasDialog.value) return;
+  if (event.key === "Escape" && (panelOverlay.value || aiPanelOpen.value)) {
     event.preventDefault();
     closePanel();
     return;
   }
-  const tag = (event.target as HTMLElement)?.tagName?.toLowerCase();
-  const editing = ["input", "textarea", "select"].includes(tag) || (event.target as HTMLElement)?.isContentEditable;
   const command = event.ctrlKey || event.metaKey;
   if (command && event.key.toLowerCase() === "s") {
     event.preventDefault();
     void saveDocument(true);
     return;
   }
-  if (editing) return;
+  const target = event.target;
+  if (panelOverlay.value || gesture.value || event.altKey || !(target instanceof HTMLElement)) return;
+  if (target.isContentEditable || target.closest("input, textarea, select, audio, video")) return;
   if (command && event.key.toLowerCase() === "z") {
     event.preventDefault();
     if (event.shiftKey) redo();
@@ -1654,11 +1539,13 @@ function onKeydown(event: KeyboardEvent) {
     zoomPercent.value = 100;
     return;
   }
-  if (command && event.key.toLowerCase() === "d" && selectedObject.value) {
+  if (target !== canvasViewport.value) return;
+  if (command && event.key.toLowerCase() === "d" && selectedObject.value && !selectedObject.value.locked) {
     event.preventDefault();
     duplicateSelectedObject();
     return;
   }
+  if (command) return;
   if ((event.key === "Delete" || event.key === "Backspace") && selectedObjectID.value) {
     event.preventDefault();
     deleteSelectedObject();
@@ -1684,7 +1571,10 @@ function flushDraftBeforeExit(event?: BeforeUnloadEvent) {
   if (event) { event.preventDefault(); event.returnValue = ""; }
 }
 
-function onVisibilityChange() { if (document.visibilityState === "hidden") flushDraftBeforeExit(); }
+function onVisibilityChange() {
+  if (document.visibilityState === "hidden") flushDraftBeforeExit();
+  else if (work.value && !loading.value && !narrating.value) void loadVoices();
+}
 
 watch(canvasViewport, (element) => {
   resizeObserver?.disconnect();
@@ -1725,12 +1615,7 @@ watch(pageList, (list) => {
   }
 });
 watch(conflictOpen, () => { recoveryError.value = ""; });
-watch([exportFormat, exportResolution], () => {
-  if (!exportOpen.value || exportArtifact.value || exportNeedsCheck.value || exportGenerating.value) return;
-  exportJob.value = null;
-  void refreshExportEstimate();
-});
-watch([aiPanelOpen, aiStyle, () => activePage.value?.id, () => activePage.value?.ratio], () => void refreshSceneEstimate());
+watch([aiPanelOpen, aiStyle, () => batch.busy, () => activePage.value?.id, () => activePage.value?.ratio], () => void refreshSceneEstimate());
 
 watchEffect(() => {
   if (pages.value.some(page => usesDocumentFonts(page.objects ?? []))) void loadDocumentFonts();
@@ -1751,9 +1636,7 @@ onBeforeUnmount(() => {
   disposed = true;
   publicationAction.reset();
   loadVersion += 1;
-  exportEstimateVersion += 1;
   sceneEstimateVersion += 1;
-  batchRunID += 1;
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("resize", updateViewport);
   window.removeEventListener("beforeunload", flushDraftBeforeExit);
@@ -1761,8 +1644,6 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   thumbnailObserver?.disconnect();
   jobWatcher?.cancel();
-  batchWatchers.forEach((watcher) => watcher.cancel());
-  batchWatchers.clear();
   if (saveTimer) window.clearTimeout(saveTimer);
   if (saveRetryTimer) window.clearTimeout(saveRetryTimer);
   stopSpeaking();
@@ -1783,7 +1664,10 @@ watch(() => route.params.id, async () => {
   await loadEditor();
 });
 watch(() => session.generation, () => publicationAction.restore());
-watch([() => session.user?.id, () => session.generation], ([next], [previous]) => { if(!previous&&next===work.value?.ownerId)return;restoreEpoch++;jobWatcher?.cancel();exportNeedsCheck.value=false;exportRequestKey.value='';exportJob.value=null;exportArtifact.value=null;exportChecking.value=false;restoreNeedsCheck.value=false;restoreRequest.value=null;restoreChecking.value=false;versionRestoring.value=false;restoreCanRetry.value=false;restoreCanRefresh.value=false;versionsOpen.value=false;versionsLoading.value=false;versionsError.value='';if(next&&next===work.value?.ownerId)restorePendingVersion(); });
+watch([() => session.user?.id, () => session.generation], () => {
+  if (work.value && !loading.value) void loadVoices();
+}, { flush: "post" });
+watch([() => session.user?.id, () => session.generation], ([next], [previous]) => { if(!previous&&next===work.value?.ownerId)return;restoreEpoch++;jobWatcher?.cancel();restoreNeedsCheck.value=false;restoreRequest.value=null;restoreChecking.value=false;versionRestoring.value=false;restoreCanRetry.value=false;restoreCanRefresh.value=false;versionsOpen.value=false;versionsLoading.value=false;versionsError.value='';if(next&&next===work.value?.ownerId)restorePendingVersion(); });
 </script>
 
 <template>
@@ -1836,7 +1720,7 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
           <AppIcon name="save" :size="17" /><span>保存</span>
         </button>
         <button class="top-tool labeled" aria-label="预览" title="预览" @click="openPreview()"><AppIcon name="play" :size="17" /><span>预览</span></button>
-        <button class="top-tool labeled" aria-label="导出" title="导出" :disabled="busy" @click="openExport"><AppIcon name="download" :size="17" /><span>导出</span></button>
+        <button class="top-tool labeled" aria-label="导出" title="导出" :disabled="busy" @click="delivery.show"><AppIcon name="download" :size="17" /><span>导出</span></button>
         <button class="publish-button" :disabled="busy || work.status === 'pending'" @click="actionError = ''; publishOpen = true">
           <AppIcon name="upload" :size="16" /> {{ work.status === "published" ? "更新发布" : work.status === "pending" ? "审核中" : "发布" }}
         </button>
@@ -2089,22 +1973,23 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
             </label>
             <label class="field compact">
               <span>朗读音色</span>
-              <select v-model="narrationVoiceId" :disabled="!voiceCatalogReady" :aria-describedby="missingVoice && voiceCatalogReady ? 'voice-unavailable' : undefined">
-                <option value="">默认音色</option>
+              <select v-model="narrationVoiceId" :disabled="!voices?.length" :aria-describedby="missingVoice && voices ? 'voice-unavailable' : undefined">
+                <option value="" :disabled="!defaultVoice">{{ defaultVoiceLabel }}</option>
                 <option v-if="missingVoice" :value="narrationVoiceId" disabled>
-                  {{ catalogLoading ? "正在加载原音色…" : voiceCatalogReady ? "原音色不可用" : "原音色待确认" }}
+                  {{ voiceLoading ? "正在加载原音色…" : voices ? "原音色不可用" : "原音色待确认" }}
                 </option>
-                <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.name }}</option>
+                <option v-for="voice in voices" :key="voice.id" :value="voice.id">{{ voice.personal ? "个人音色 · " : "" }}{{ voice.name }}</option>
               </select>
             </label>
-            <p v-if="missingVoice && voiceCatalogReady" id="voice-unavailable" class="editor-inline-error" role="alert">原音色不可用，请重新选择朗读音色。</p>
+            <p v-if="missingVoice && voices" id="voice-unavailable" class="editor-inline-error" role="alert">原音色不可用，请重新选择后再生成旁白。</p>
+            <p v-else-if="currentVoice?.personal" class="editor-inline-note">生成旁白后即可试听个人音色。本机朗读使用浏览器的声音。</p>
             <div class="property-pair">
-              <button class="voice-preview-button" :disabled="narrating || !activePage.narration.trim() || !voiceCatalogReady || missingVoice" @click="generateNarration">
+              <button class="voice-preview-button" :disabled="narrating || !activePage.narration.trim() || !currentVoice" @click="generateNarration">
                 <AppIcon :name="narrating ? 'refresh' : 'mic'" :size="16" :class="{ spin: narrating }" />
                 {{ narrating ? "正在生成旁白…" : narrationURL ? "重新生成旁白" : "生成旁白" }}
               </button>
-              <button class="voice-preview-button soft" :disabled="!activePage.narration" @click="speak(activePage.narration)">
-                <AppIcon name="play" :size="15" />浏览器试听
+              <button class="voice-preview-button soft" :disabled="!activePage.narration" @click="speak(activePage)">
+                <AppIcon name="play" :size="15" />本机朗读
               </button>
             </div>
             <div v-if="narrationLoadFailed" class="editor-inline-error" role="alert">
@@ -2166,8 +2051,8 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
             <div class="property-title"><h3>图层顺序</h3><span class="muted-label">层级 {{ selectedObject.zIndex }}</span></div>
             <label class="field compact"><span>图层名称</span><input v-model="selectedObject.name" maxlength="60" :disabled="selectedObject.locked" /></label>
             <div class="layer-actions">
-              <button :disabled="selectedObject.locked" @click="moveLayer(selectedObject, 1)"><AppIcon name="chevron-up" :size="16" />上移一层</button>
-              <button :disabled="selectedObject.locked || selectedObject.zIndex === 0" @click="moveLayer(selectedObject, -1)"><AppIcon name="chevron-down" :size="16" />下移一层</button>
+              <button :disabled="selectedObject.locked || selectedObject.id === layerObjects[0]?.id" @click="moveLayer(selectedObject, 1)"><AppIcon name="chevron-up" :size="16" />上移一层</button>
+              <button :disabled="selectedObject.locked || selectedObject.id === layerObjects.at(-1)?.id" @click="moveLayer(selectedObject, -1)"><AppIcon name="chevron-down" :size="16" />下移一层</button>
               <button @click="showProperties('style')"><AppIcon name="palette" :size="16" />编辑样式</button>
               <button :disabled="selectedObject.locked" class="danger-text" @click="deleteSelectedObject"><AppIcon name="trash" :size="16" />删除对象</button>
             </div>
@@ -2300,12 +2185,32 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
             <p v-if="sceneEstimate && !sceneEstimate.canRun" class="editor-inline-error">{{ sceneEstimate.blockedReason || '当前积分不足' }}</p>
             <button class="ai-generate-submit" :disabled="busy || sceneEstimateLoading || !sceneEstimate?.canRun" @click="generateScene"><AppIcon :name="aiGenerating ? 'refresh' : 'sparkles'" :size="17" :class="{ spin: aiGenerating }" />{{ aiGenerating ? "正在生成画面…" : sceneEstimateLoading ? "计算积分中…" : sceneEstimate ? `生成场景 · ${sceneEstimate.cost} 积分` : '积分暂不可用' }}</button>
             <div class="ai-batch-block">
-              <div class="ai-batch-head"><strong>一键生成全部页面</strong><button class="ghost-button small" :disabled="busy || batchLoading" @click="openBatchPanel">{{ batchLoading ? "计算中…" : "刷新预估" }}</button></div>
-              <div v-if="batchEstimate" class="ai-batch-summary"><span>{{ batchEstimate.pageCount }} 页 · 每页 {{ batchEstimate.costPerPage }} 积分</span><strong>{{ batchEstimate.totalCost }} 积分</strong></div>
-              <div v-if="batchEstimate && !batchEstimate.canRun" class="ai-batch-warning">{{ batchEstimate.blockedReason || `余额 ${batchEstimate.balance} 积分不足，请先充值或减少页面。` }}</div>
-              <div v-if="batchGenerating" class="ai-generation-progress"><div><span>批量生成中</span><b>{{ batchProgress.done }} / {{ batchProgress.total }}</b></div><div class="job-progress-track"><i :style="{ width: `${batchProgress.total ? Math.round((batchProgress.done / batchProgress.total) * 100) : 0}%` }" /></div></div>
-              <button v-if="batchGenerating" class="ghost-button small batch-cancel-button" :disabled="batchCanceling" @click="cancelBatchGeneration"><AppIcon name="close" :size="13" />{{ batchCanceling ? "取消中…" : `取消整批生成（${batchJobIDs.length} 个任务）` }}</button>
-              <button class="ai-generate-submit secondary" :disabled="busy || batchLoading || !batchEstimate?.canRun" @click="generateAllPages"><AppIcon :name="batchGenerating ? 'refresh' : 'layers'" :size="16" :class="{ spin: batchGenerating }" />{{ batchGenerating ? "正在批量生成…" : "一键生成全部页面" }}</button>
+              <div class="ai-batch-head">
+                <strong>一键生成全部页面</strong>
+                <button class="ghost-button small" :disabled="busy" @click="openBatchPanel">{{ batch.pending ? "查询本批" : batch.phase === "pricing" ? "计算中…" : "刷新预估" }}</button>
+              </div>
+              <div v-if="batch.estimate" class="ai-batch-summary">
+                <span>{{ batch.estimate.pageCount }} 页 · 每页 {{ batch.estimate.costPerPage }} 积分</span>
+                <strong>{{ batch.estimate.totalCost }} 积分</strong>
+              </div>
+              <div v-if="batch.estimate && !batch.estimate.canRun" class="ai-batch-warning">{{ batch.estimate.blockedReason || `余额 ${batch.estimate.balance} 积分不足，请先充值或减少页面。` }}</div>
+              <div v-if="batch.phase === 'running'" class="ai-generation-progress" role="status">
+                <div><span>已处理</span><b>{{ batch.finished }} / {{ batch.total }} 页</b></div>
+                <div class="job-progress-track"><i :style="{ width: `${batch.finished / batch.total * 100}%` }" /></div>
+              </div>
+              <div v-if="batch.summary" class="ai-batch-result" role="status">{{ batch.summary }}</div>
+              <div v-if="batch.error" class="ai-batch-warning" role="alert">{{ batch.error }}</div>
+              <button v-if="batch.phase === 'running' && batch.active.length" class="ghost-button small batch-cancel-button" :disabled="batch.canceling" @click="batch.cancel">
+                <AppIcon name="close" :size="13" />{{ batch.canceling ? "取消中…" : `取消本批剩余任务（${batch.active.length}）` }}
+              </button>
+              <template v-if="batch.pending && !batch.busy">
+                <span v-if="!batch.summary" class="ai-batch-result">上次提交的 {{ batch.pending.pageCount }} 页仍待核对，请查询本批进度。</span>
+                <button v-else-if="batch.canRetry" class="text-button" :disabled="busy" @click="batch.generate">用原请求重试</button>
+                <button v-else-if="!batch.active.length" class="text-button" @click="batch.dismiss">已核实任务，结束核对</button>
+              </template>
+              <button v-else-if="!batch.pending" class="ai-generate-submit secondary" :disabled="busy || !batch.estimate?.canRun" @click="batch.generate">
+                <AppIcon name="layers" :size="16" />一键生成全部页面
+              </button>
             </div>
             <div class="ai-drawer-tip"><AppIcon name="shield" :size="14" /><span>生成会替换页面背景，参考当前角色设定。建议先保存需要保留的版本。</span></div>
           </div>
@@ -2315,7 +2220,7 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
 
     <AppModal :open="previewOpen" :title="`预览 · ${doc.meta.title}`" fullscreen @close="closePreview">
         <template #header><h2 class="editor-preview-title" :title="doc.meta.title">预览 · {{ doc.meta.title }}</h2></template>
-        <div class="editor-preview" @keydown="onPreviewKeydown">
+        <div ref="previewContainer" class="editor-preview">
           <div class="preview-ratio-switcher" role="group" aria-label="预览画面比例"><button :class="{ active: !previewRatio }" :aria-pressed="!previewRatio" @click="previewRatio = ''">原比例</button><button v-for="ratio in editorRatios" :key="ratio" :class="{ active: previewRatio === ratio }" :aria-pressed="previewRatio === ratio" @click="previewRatio = ratio">{{ ratio }}</button></div>
           <div v-if="previewRatioChanged" class="preview-reflow-note"><AppIcon name="layers" :size="15" /> 正在以 {{ activePreviewRatio }} 临时预览。比例变化可能需要回到编辑器重新排版文字和图片。</div>
           <div v-if="previewPageData" class="preview-media-error" role="alert">
@@ -2342,49 +2247,60 @@ watch([() => session.user?.id, () => session.generation], ([next], [previous]) =
             <button class="preview-arrow" :disabled="previewIndex >= pages.length - 1" aria-label="下一页" @click="turnPreview(1)"><AppIcon name="chevron-right" :size="28" /></button>
           </div>
           <footer class="preview-foot">
-            <button class="preview-narration" :disabled="!previewPageData?.narration" @click="speaking ? stopSpeaking() : speak(previewPageData?.narration || '')"><span><AppIcon :name="speaking ? 'pause' : 'play'" :size="17" /></span><span><strong>{{ speaking ? "停止朗读" : "朗读这一页" }}</strong><small>{{ previewPageData?.narration || "这一页没有旁白" }}</small></span></button>
+            <button class="preview-narration" :disabled="!previewPageData?.narration" @click="speaking ? stopSpeaking() : speak(previewPageData)"><span><AppIcon :name="speaking ? 'pause' : 'play'" :size="17" /></span><span><strong>{{ speaking ? "停止朗读" : "本机朗读这一页" }}</strong><small>{{ previewPageData?.narration || "这一页没有旁白" }}</small></span></button>
             <label class="preview-page-select">跳转到<select :value="previewIndex" @change="stopSpeaking(); previewIndex = inputNumber($event)"><option v-for="(page, index) in pages" :key="page.id" :value="index">第 {{ index + 1 }} 页</option></select></label>
-            <span class="preview-page-count">{{ previewIndex + 1 }} / {{ pages.length }}</span>
+            <span class="preview-page-count" aria-live="polite" aria-atomic="true">{{ previewIndex + 1 }} / {{ pages.length }}</span>
           </footer>
         </div>
     </AppModal>
 
-    <AppModal :open="exportOpen" title="导出作品" :closable="!exportGenerating && !exportChecking" width="760px" @close="exportOpen = false">
-      <div v-if="!exportArtifact" class="export-grid" :inert="exportGenerating || exportNeedsCheck || exportChecking">
-        <button v-for="format in exportFormats" :key="format.value" class="export-format" :aria-pressed="exportFormat === format.value" :class="{ active: exportFormat === format.value, locked: memberLevel < format.level }" @click="chooseExportFormat(format)">
+    <AppModal :open="delivery.open" title="导出作品" :closable="!delivery.busy" width="760px" @close="delivery.open = false">
+      <div v-if="!delivery.artifact" class="export-grid" :inert="delivery.busy || !!delivery.pending">
+        <button v-for="format in exportFormats" :key="format.value" class="export-format" :aria-pressed="delivery.format === format.value" :class="{ active: delivery.format === format.value, locked: memberLevel < format.level }" @click="delivery.choose(format)">
           <span class="export-icon"><AppIcon :name="format.icon" :size="22" /></span>
           <span><strong>{{ format.label }}</strong><small>{{ memberLevel < format.level ? (format.level >= 3 ? "需要全能版" : "需要畅享版") : format.detail }}</small></span>
-          <i aria-hidden="true"><AppIcon v-if="exportFormat === format.value" name="check" :size="14" /></i>
+          <i aria-hidden="true"><AppIcon v-if="delivery.format === format.value" name="check" :size="14" /></i>
         </button>
       </div>
-      <div v-if="!exportArtifact" class="export-options" :inert="exportGenerating || exportNeedsCheck || exportChecking">
-        <label class="field compact"><span>清晰度</span><select v-model="exportResolution"><option value="720p">标准 720P</option><option value="1080p">高清 1080P</option><option value="2k">超清 2K</option><option value="4k" :disabled="memberLevel < 3">专业 4K（全能版）</option></select></label>
-        <label class="setting-check"><input v-model="exportWatermark" type="checkbox" :disabled="memberLevel < 2" /><span><strong>{{ memberLevel >= 2 && session.user?.exportWatermark ? "添加自定义水印" : "添加星页水印" }}</strong><small>{{ memberLevel < 2 ? "当前权益导出会强制带平台水印" : session.user?.exportWatermark ? `将使用「${session.user.exportWatermark}」` : "可在个人资料中设置自定义水印" }}</small></span></label>
+      <div v-if="!delivery.artifact" class="export-options" :inert="delivery.busy || !!delivery.pending">
+        <label class="field compact"><span>清晰度</span><select v-model="delivery.resolution"><option value="720p">标准 720P</option><option value="1080p">高清 1080P</option><option value="2k">超清 2K</option><option value="4k" :disabled="memberLevel < 3">专业 4K（全能版）</option></select></label>
+        <label class="setting-check"><input v-model="delivery.watermark" type="checkbox" :disabled="memberLevel < 2" /><span><strong>{{ memberLevel >= 2 && session.user?.exportWatermark ? "添加自定义水印" : "添加星页水印" }}</strong><small>{{ memberLevel < 2 ? "当前权益导出会强制带平台水印" : session.user?.exportWatermark ? `将使用「${session.user.exportWatermark}」` : "可在个人资料中设置自定义水印" }}</small></span></label>
       </div>
-      <p v-if="exportError" class="editor-inline-error" role="alert">{{ exportError }}</p>
-      <p v-if="exportNeedsCheck && !exportGenerating" class="modal-foot-note">
-        已保留原请求标识，查询不会重复创建导出。
-        <button class="text-button" :disabled="exportChecking" @click="inspectExport">{{ exportChecking ? '查询中…' : '查询原导出任务' }}</button>
-      </p>
-      <p v-if="exportJob?.output?.sourceRevision" class="modal-foot-note">导出使用已保存的版本 {{ exportJob.output.sourceRevision }}，后续编辑会保留在当前草稿。</p>
-      <div v-if="!exportArtifact && exportEstimateError" class="editor-inline-error" role="alert"><p>{{ exportEstimateError }}</p><button class="text-button" @click="refreshExportEstimate">重新计算积分</button></div>
-      <p v-if="!exportArtifact && exportEstimate && !exportEstimate.canRun" class="editor-inline-error">{{ exportEstimate.blockedReason || "当前余额不足" }}</p>
-      <div v-if="exportJob && exportGenerating" class="export-progress" role="status">
-        <div><span>{{ exportJob.stage || "正在排队" }}</span><b>{{ exportJob.progress }}%</b></div>
-        <div class="job-progress-track"><i :style="{ width: `${exportJob.progress}%` }" /></div>
+      <p v-if="delivery.error" class="editor-inline-error" role="alert">{{ delivery.error }}</p>
+      <p v-else-if="delivery.stale" class="editor-inline-error" role="alert">云端作品已更新到版本 {{ delivery.estimate?.revision }}，请刷新作品后再生成文件。</p>
+      <div v-if="delivery.pending && !delivery.busy" class="modal-foot-note export-recovery">
+        <span v-if="delivery.pending.settings">版本 {{ delivery.pending.settings.expectedRevision }} · 预计 {{ delivery.pending.settings.expectedCost }} 积分</span>
+        <button class="text-button" :disabled="delivery.busy" @click="delivery.inspect">查询原导出任务</button>
+        <button v-if="delivery.missing && delivery.pending.settings && !delivery.pending.jobId" class="text-button" :disabled="delivery.busy" @click="delivery.start">用原请求重试</button>
+        <button v-else-if="delivery.missing" class="text-button" :disabled="delivery.busy" @click="delivery.dismiss">已核实任务，结束核对</button>
       </div>
-      <div v-if="exportArtifact" class="export-result" role="status">
+      <p v-if="delivery.job?.output?.sourceRevision" class="modal-foot-note">导出使用已保存的版本 {{ delivery.job.output.sourceRevision }}，后续编辑会保留在当前草稿。</p>
+      <div v-if="!delivery.artifact && delivery.priceError" class="editor-inline-error" role="alert"><p>{{ delivery.priceError }}</p><button class="text-button" @click="delivery.quote">重新计算积分</button></div>
+      <p v-if="!delivery.artifact && delivery.estimate && !delivery.estimate.canRun" class="editor-inline-error">{{ delivery.estimate.blockedReason || "当前余额不足" }}</p>
+      <div v-if="delivery.job && (delivery.phase === 'exporting' || delivery.phase === 'canceling')" class="export-progress" role="status">
+        <div><span>{{ delivery.phase === 'canceling' ? '正在取消导出…' : delivery.job.stage || "正在排队" }}</span><b>{{ delivery.job.progress }}%</b></div>
+        <div class="job-progress-track"><i :style="{ width: `${delivery.job.progress}%` }" /></div>
+      </div>
+      <div v-if="delivery.artifact" class="export-result" role="status">
         <span class="export-result-icon"><AppIcon name="check" :size="18" /></span>
-        <div><strong>文件已准备好</strong><small>{{ exportArtifact.name }} · {{ mediaSize(exportArtifact.size) }}</small></div>
+        <div><strong>文件已准备好</strong><small>{{ delivery.artifact.name }} · {{ mediaSize(delivery.artifact.size) }}</small></div>
       </div>
       <template #footer>
-        <span v-if="!exportArtifact && !exportNeedsCheck" class="modal-foot-note export-estimate">{{ exportEstimateLoading ? "正在计算积分…" : exportEstimate ? `预计 ${exportEstimate.cost} 积分` : "积分暂不可用" }}</span>
-        <button class="secondary-button" :disabled="exportGenerating || exportChecking" @click="exportOpen = false">关闭</button>
-        <template v-if="exportArtifact">
-          <button class="secondary-button" :disabled="downloading" @click="prepareRegeneration">重新生成</button>
-          <button class="primary-button" :disabled="downloading" @click="downloadArtifact"><AppIcon name="download" :size="16" />{{ downloading ? "下载中…" : "下载" }}</button>
+        <span v-if="!delivery.artifact && !delivery.pending" class="modal-foot-note export-estimate">{{ delivery.pricing ? "正在计算积分…" : delivery.estimate ? `预计 ${delivery.estimate.cost} 积分` : "积分暂不可用" }}</span>
+        <template v-if="delivery.canManage">
+          <button class="secondary-button" @click="delivery.cancel">取消导出</button>
+          <button class="primary-button" @click="delivery.background">后台继续</button>
         </template>
-        <button v-else class="primary-button" :disabled="exportGenerating || exportChecking || exportNeedsCheck || exportEstimateLoading || !exportEstimate?.canRun" @click="startExport"><AppIcon :name="exportGenerating ? 'refresh' : 'download'" :size="16" :class="{ spin: exportGenerating }" />{{ exportGenerating ? "正在导出…" : "生成文件" }}</button>
+        <button v-else class="secondary-button" :disabled="delivery.busy" @click="delivery.open = false">{{ delivery.phase === "checking" ? "查询中…" : "关闭" }}</button>
+        <template v-if="delivery.artifact">
+          <button class="secondary-button" :disabled="delivery.phase === 'downloading'" @click="delivery.regenerate">重新生成</button>
+          <button class="primary-button" :disabled="delivery.phase === 'downloading'" @click="delivery.download"><AppIcon name="download" :size="16" />{{ delivery.phase === 'downloading' ? "下载中…" : "下载" }}</button>
+        </template>
+        <button v-else-if="delivery.stale" class="primary-button" :disabled="delivery.busy" @click="delivery.refreshDocument">
+          <AppIcon name="refresh" :size="16" :class="{ spin: delivery.phase === 'refreshing' }" />
+          {{ delivery.phase === "refreshing" ? "正在刷新…" : "刷新作品" }}
+        </button>
+        <button v-else-if="!delivery.pending || (delivery.phase === 'exporting' && !delivery.canManage)" class="primary-button" :disabled="delivery.busy || delivery.pricing || !delivery.estimate?.canRun" @click="delivery.start"><AppIcon :name="delivery.phase === 'exporting' ? 'refresh' : 'download'" :size="16" :class="{ spin: delivery.phase === 'exporting' }" />{{ delivery.phase === 'exporting' ? "正在导出…" : "生成文件" }}</button>
       </template>
     </AppModal>
 

@@ -182,12 +182,8 @@ func (s *Service) generateCardArtLocked(ownerID, workID string, parameters map[s
 	prompt := strings.Join([]string{card.Name, card.Title, card.Element, theme.Prompt, theme.Faction, "单张卡牌主图，正面构图，无文字"}, "，")
 	style := firstNonEmpty(stringParameter(parameters, "style", ""), "卡牌幻想插画")
 	imageURL := ""
-	if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
-		if urls := gatewayImageURLs(gateway.Images); len(urls) > 0 {
-			imageURL = urls[0]
-		} else if urls := gatewayImageURLs([]string{gateway.ImageURL}); len(urls) > 0 {
-			imageURL = urls[0]
-		}
+	if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
+		imageURL = gateway.Images[0]
 	} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 		s.logger.Warn("AI gateway card generation failed; using local generator", "error", gatewayErr)
 	}

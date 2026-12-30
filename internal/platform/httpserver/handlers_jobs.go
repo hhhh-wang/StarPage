@@ -56,7 +56,15 @@ func (s *server) retryJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	job, err := s.service.RetryJob(userID(r), jobID, requestID(r))
+	var confirmed app.JobRetryConfirmation
+	if r.ContentLength != 0 {
+		confirmed, err = decodeStrictJSON[app.JobRetryConfirmation](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	job, err := s.service.RetryJobConfirmed(userID(r), jobID, requestID(r), confirmed)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -186,28 +194,34 @@ func (s *server) runTool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if tool.Key == "voice-clone" {
+		s.createVoiceClone(w, r)
+		return
+	}
 	input, err := decodeJSON[struct {
-		RequestKey string         `json:"requestKey"`
-		WorkID     string         `json:"workId"`
-		Prompt     string         `json:"prompt"`
-		Provider   string         `json:"provider"`
-		Model      string         `json:"model"`
-		Parameters map[string]any `json:"parameters"`
+		RequestKey   string         `json:"requestKey"`
+		ExpectedCost *int64         `json:"expectedCost"`
+		WorkID       string         `json:"workId"`
+		Prompt       string         `json:"prompt"`
+		Provider     string         `json:"provider"`
+		Model        string         `json:"model"`
+		Parameters   map[string]any `json:"parameters"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
-		RequestID:  requestID(r),
-		RequestKey: input.RequestKey,
-		WorkID:     input.WorkID,
-		Capability: tool.Capability,
-		Tool:       tool.Key,
-		Prompt:     input.Prompt,
-		Provider:   input.Provider,
-		Model:      input.Model,
-		Parameters: input.Parameters,
+		RequestID:    requestID(r),
+		RequestKey:   input.RequestKey,
+		ExpectedCost: input.ExpectedCost,
+		WorkID:       input.WorkID,
+		Capability:   tool.Capability,
+		Tool:         tool.Key,
+		Prompt:       input.Prompt,
+		Provider:     input.Provider,
+		Model:        input.Model,
+		Parameters:   input.Parameters,
 	})
 	if err != nil {
 		writeError(w, r, err)
@@ -297,13 +311,13 @@ func (s *server) adminDeleteOfficialPreset(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) voices(w http.ResponseWriter, r *http.Request) {
-	catalog, err := s.service.CreativeCatalogContext(r.Context(), actorFrom(r))
+	options, err := s.service.VoiceOptionsContext(r.Context(), actorFrom(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeSuccess(w, r, http.StatusOK, catalog.Voices)
+	writeSuccess(w, r, http.StatusOK, options)
 }
 
 func (s *server) music(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +362,8 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		Bleed             bool   `json:"bleed"`
 		IncludeAudio      bool   `json:"includeAudio"`
 		RequestKey        string `json:"requestKey"`
+		ExpectedCost      *int64 `json:"expectedCost"`
+		ExpectedRevision  *int64 `json:"expectedRevision"`
 		ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
 		NarrationAssetID  string `json:"narrationAssetId"`
 		MusicAssetID      string `json:"musicAssetId"`
@@ -367,6 +383,10 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 	}
 	switch format {
 	case "mp4":
+		if input.ExpectedRevision != nil {
+			writeError(w, r, apperr.BadRequest("视频导出请使用视频项目的更新时间"))
+			return
+		}
 		parameters["expectedUpdatedAt"] = input.ExpectedUpdatedAt
 		parameters["narrationAssetId"] = input.NarrationAssetID
 		parameters["musicAssetId"] = input.MusicAssetID
@@ -380,12 +400,14 @@ func (s *server) createExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
-		RequestID:  requestID(r),
-		RequestKey: input.RequestKey,
-		WorkID:     input.WorkID,
-		Capability: ai.CapExport,
-		Prompt:     "导出 " + format,
-		Parameters: parameters,
+		RequestID:        requestID(r),
+		RequestKey:       input.RequestKey,
+		ExpectedCost:     input.ExpectedCost,
+		ExpectedRevision: input.ExpectedRevision,
+		WorkID:           input.WorkID,
+		Capability:       ai.CapExport,
+		Prompt:           "导出 " + format,
+		Parameters:       parameters,
 	})
 	if err != nil {
 		writeError(w, r, err)

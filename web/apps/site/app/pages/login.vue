@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { ApiError, formatApiError } from '@starpage/api-client';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { ApiError, createRequestKey, formatApiError } from '@starpage/api-client';
+import { codeLifetimeSeconds, createSmsRecovery, resendIntervalMs, type SmsRecoveryEntry } from '../../../../packages/api-client/src/identity';
 import SiteIcon from '~/components/SiteIcon.vue';
 import { useSiteApi, useSiteAuth } from '~/composables/useSiteApi';
 import { loginRedirect } from '~/utils/public-navigation';
@@ -8,6 +9,7 @@ import { queryText } from '~/utils/editorial';
 
 type Mode = 'login' | 'register' | 'reset';
 type LoginType = 'password' | 'sms';
+type SmsResult = { expiresIn: number; message: string; devCode?: string };
 
 const route = useRoute();
 const router = useRouter();
@@ -35,16 +37,61 @@ const invalidField = ref('');
 const form = ref<HTMLFormElement | null>(null);
 const heading = ref<HTMLHeadingElement | null>(null);
 const codeInput = ref<HTMLInputElement | null>(null);
-const uncertain = reactive({ register: false, reset: false });
-const countdowns = reactive({ login: 0, reset: 0 });
-const countdown = computed(() => mode.value === 'reset' ? countdowns.reset : countdowns.login);
-const busy = computed(() => loading.value || sending.value);
+const registerUnconfirmed = ref(false);
+const resetUnconfirmed = ref(false);
+const changingMode = ref(false);
+const smsPurpose = computed(() => mode.value === 'reset' ? 'reset' : 'login');
+const smsTarget = computed(() => `${smsPurpose.value}:${account.value.trim()}`);
+const recovery = { login: createSmsRecovery('site', 'login'), reset: createSmsRecovery('site', 'reset') };
+const selected = shallowRef<SmsRecoveryEntry>();
+const countdown = ref(0);
+const retryPending = ref(false);
+const busy = computed(() => auth.loading.value || loading.value || sending.value || changingMode.value);
 const validPhone = computed(() => /^1[0-9]{10}$/.test(account.value.trim()));
-const blocked = computed(() => mode.value !== 'login' && uncertain[mode.value]);
+const restoring = computed(() => validPhone.value && !selected.value);
+const blocked = computed(() => mode.value === 'register' ? registerUnconfirmed.value :
+  mode.value === 'reset' && resetUnconfirmed.value);
 const needsCode = computed(() => mode.value === 'reset' || (mode.value === 'login' && loginType.value === 'sms'));
 const needsPassword = computed(() => mode.value !== 'login' || loginType.value === 'password');
 let timer: number | undefined;
+let expiresAt = 0;
+let filledCode = '';
 let disposed = false;
+
+function smsUnconfirmed(error: unknown) {
+  // 写请求的 503/1505 可能被客户端统一映射为 1504，保留短信通道不可用提示。
+  return error instanceof ApiError && error.commitUnconfirmed &&
+    !(error.status === 503 && /短信.*(?:未配置|不可用|未启用|未接入)/.test(error.message));
+}
+
+function clearCode() {
+  smsCode.value = '';
+  filledCode = '';
+  message.value = '';
+  expiresAt = 0;
+}
+
+function updateTime() {
+  const now = Date.now();
+  const record = selected.value;
+  record?.expire(now);
+  const current = record?.attempt;
+  resetUnconfirmed.value = !!record?.resetUntil;
+  retryPending.value = !!current?.retryKey;
+  countdown.value = current && !current.retryKey ? Math.ceil((current.until - now) / 1000) : 0;
+  if (expiresAt && expiresAt <= now) {
+    if (smsCode.value === filledCode) smsCode.value = '';
+    filledCode = '';
+    message.value = '';
+    expiresAt = 0;
+  }
+  const ticking = current || expiresAt || resetUnconfirmed.value;
+  if (ticking && !disposed && timer === undefined) timer = window.setInterval(updateTime, 1000);
+  if (!ticking && timer !== undefined) {
+    window.clearInterval(timer);
+    timer = undefined;
+  }
+}
 
 function clearError() {
   invalidField.value = '';
@@ -56,26 +103,32 @@ function fieldFeedback(field: string) {
 }
 
 function changeMode(next: Mode) {
+  if (next === 'login' && mode.value === 'reset' && blocked.value) loginType.value = 'password';
   mode.value = next;
-  smsCode.value = '';
+  clearCode();
+  updateTime();
   password.value = '';
   showPassword.value = false;
   clearError();
-  message.value = '';
 }
 
-function switchMode(next: Mode) {
+async function switchMode(next: Mode) {
   if (busy.value || mode.value === next) return;
-  changeMode(next);
-  void router.replace({ query: { ...route.query, mode: next === 'login' ? undefined : next } });
+  // 由路由确认后统一切换，避免快速发码的回执被旧路由清空。
+  changingMode.value = true;
+  try {
+    await router.replace({ query: { ...route.query, mode: next === 'login' ? undefined : next } });
+  } finally {
+    changingMode.value = false;
+  }
 }
 
 function switchLoginType(next: LoginType) {
   if (busy.value || loginType.value === next) return;
   loginType.value = next;
+  clearCode();
   showPassword.value = false;
   clearError();
-  message.value = '';
 }
 
 function validation(kind: Mode) {
@@ -87,7 +140,7 @@ function validation(kind: Mode) {
 }
 
 async function submit(kind: Mode) {
-  if (busy.value || kind !== mode.value || blocked.value) return;
+  if (busy.value || kind !== mode.value || blocked.value || (kind === 'reset' && restoring.value)) return;
   clearError();
   message.value = '';
   const issue = validation(kind);
@@ -100,13 +153,22 @@ async function submit(kind: Mode) {
   }
   loading.value = true;
   const phone = account.value.trim(), secret = password.value, code = smsCode.value.trim();
+  const record = selected.value;
   try {
     if (kind === 'reset') {
-      await api.post('/api/v1/auth/password/reset', { phone, code, newPassword: secret });
+      const key = createRequestKey();
+      record?.setResetPending(true);
+      const result = await api.post<{ reset: boolean }>('/api/v1/auth/password/reset', { phone, code, newPassword: secret }, {
+        headers: { 'Idempotency-Key': key },
+      });
+      if (result?.reset !== true) throw new ApiError('密码更新结果暂未确认', 200, 1504);
+      record?.setResetPending(false);
+      if (auth.user.value?.phone === phone) await auth.logout();
       if (disposed) return;
       changeMode('login');
       loginType.value = 'password';
       message.value = '密码已重置，旧设备已退出，请使用新密码登录。';
+      await router.replace({ query: { ...route.query, mode: undefined } });
     } else {
       if (kind === 'register') {
         await auth.register({
@@ -117,8 +179,10 @@ async function submit(kind: Mode) {
         });
       } else if (loginType.value === 'password') {
         await auth.login(phone, secret);
+        await recovery.reset.resolveReset(phone);
       } else {
         await auth.loginWithSMS(phone, code);
+        clearCode();
       }
       if (!disposed) {
         password.value = '';
@@ -127,18 +191,29 @@ async function submit(kind: Mode) {
     }
   } catch (failure) {
     if (disposed) return;
-    const unknown = !(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500;
-    if (kind !== 'login' && unknown) {
-      uncertain[kind] = true;
+    if (needsCode.value && failure instanceof ApiError && [401, 409, 429].includes(failure.status)) clearCode();
+    if (kind === 'register' && (!(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500)) {
+      registerUnconfirmed.value = true;
       showPassword.value = false;
-      errorMessage.value = kind === 'register'
-        ? '账号创建结果暂未确认，请先尝试登录，避免重复注册。'
-        : '密码更新结果暂未确认，请先用新密码登录，避免重复重置。';
+      errorMessage.value = '账号创建结果暂未确认，请先尝试登录，避免重复注册。';
+    } else if (kind === 'reset' && (smsUnconfirmed(failure) || (failure instanceof ApiError && failure.status === 409))) {
+      clearCode();
+      password.value = '';
+      showPassword.value = false;
+    } else if (kind === 'login' && loginType.value === 'sms' && smsUnconfirmed(failure)) {
+      clearCode();
+      errorMessage.value = '登录结果暂未确认，请使用密码登录或重新获取验证码。';
+    } else if (kind === 'login' && failure instanceof ApiError && failure.status === 401 && loginType.value === 'sms') {
+      errorMessage.value = '请核对手机号和最新验证码，验证码可能已过期。';
+    } else if (kind === 'login' && failure instanceof ApiError && failure.status === 401 && await recovery.reset.resolveReset(phone)) {
+      errorMessage.value = '新密码登录未成功，请核对密码或重新获取验证码找回密码。';
     } else {
+      if (kind === 'reset') record?.setResetPending(false);
       errorMessage.value = formatApiError(failure);
     }
   } finally {
     loading.value = false;
+    if (!disposed) updateTime();
   }
 }
 
@@ -147,44 +222,79 @@ function submitRegister() { return submit('register'); }
 function submitReset() { return submit('reset'); }
 
 async function sendCode() {
-  const purpose = mode.value === 'reset' ? 'reset' : 'login';
-  if (busy.value || blocked.value || countdowns[purpose] > 0) return;
+  if (disposed || !needsCode.value || busy.value) return;
+  updateTime();
+  if (blocked.value || countdown.value) return;
   if (!validPhone.value) { errorMessage.value = '请先填写有效的 11 位手机号。'; return; }
+  const record = selected.value;
+  if (!record) return;
+  const phone = account.value.trim();
+  const purpose = smsPurpose.value;
+  const target = smsTarget.value;
+  const previous = record.attempt;
+  const freshUntil = Date.now() + resendIntervalMs;
+  const until = previous?.until ?? freshUntil;
+  let key = previous?.retryKey;
   sending.value = true;
   clearError();
   message.value = '';
-  const phone = account.value.trim();
   try {
-    const result = await api.post<{ devCode?: string }>('/api/v1/auth/sms/send', { phone, purpose });
-    if (disposed) return;
-    if (result.devCode && account.value.trim() === phone) {
-      smsCode.value = result.devCode;
-      message.value = '当前是开发环境，测试验证码已填入。';
-    } else {
-      message.value = '验证码已发送，5 分钟内有效。';
+    key ??= createRequestKey();
+    record.setAttempt({ until, retryKey: key });
+    const result = await api.post<SmsResult>('/api/v1/auth/sms/send', { phone, purpose }, {
+      headers: { 'Idempotency-Key': key },
+    });
+    if (disposed || target !== smsTarget.value || !needsCode.value) return;
+    if (!Number.isInteger(result?.expiresIn) || result.expiresIn <= 0 || result.expiresIn > codeLifetimeSeconds ||
+      typeof result.message !== 'string' || !result.message.trim()) {
+      throw new ApiError('发送结果暂未确认', 200, 1504);
     }
-    countdowns[purpose] = 60;
-    if (timer === undefined) {
-      timer = window.setInterval(() => {
-        countdowns.login = Math.max(0, countdowns.login - 1);
-        countdowns.reset = Math.max(0, countdowns.reset - 1);
-        if (!countdowns.login && !countdowns.reset) {
-          window.clearInterval(timer);
-          timer = undefined;
-        }
-      }, 1000);
-    }
+    // 首次请求可能未送达。重试收到完整有效期时，从本次实际发码重新计时。
+    record.setAttempt({ until: result.expiresIn === codeLifetimeSeconds ? freshUntil : until });
+    expiresAt = Date.now() + result.expiresIn * 1000;
+    const duration = result.expiresIn % 60 === 0 ? `${result.expiresIn / 60} 分钟` : `${result.expiresIn} 秒`;
+    filledCode = import.meta.dev && typeof result.devCode === 'string' && /^[0-9]{6}$/.test(result.devCode)
+      ? result.devCode : '';
+    smsCode.value = filledCode;
+    message.value = `${result.message}，${duration}内有效。${filledCode ? '开发验证码已填入。' : ''}`;
   } catch (failure) {
-    if (!disposed) errorMessage.value = formatApiError(failure);
+    if (disposed || target !== smsTarget.value || !needsCode.value) return;
+    if (key && smsUnconfirmed(failure)) {
+      // 用户在重发间隔内重试时沿用原键，避免重复下发短信。
+      clearCode();
+    } else {
+      record.setAttempt(failure instanceof ApiError && failure.status === 429 ? { until } : undefined);
+      errorMessage.value = formatApiError(failure);
+    }
   } finally {
     sending.value = false;
+    if (!disposed) updateTime();
   }
   await nextTick();
   if (message.value) codeInput.value?.focus();
 }
 
-watch(routeMode, next => {
-  if (!busy.value && mode.value !== next) changeMode(next);
+watch(smsTarget, (target) => {
+  clearCode();
+  clearError();
+  if (mode.value === 'reset') {
+    password.value = '';
+    showPassword.value = false;
+  }
+  selected.value = undefined;
+  updateTime();
+  if (!validPhone.value) return;
+  const record = recovery[smsPurpose.value].select(account.value.trim());
+  function restore() {
+    if (disposed || target !== smsTarget.value) return;
+    selected.value = record;
+    updateTime();
+  }
+  if (record.ready) void record.ready.then(restore);
+  else restore();
+}, { flush: 'sync' });
+watch([routeMode, busy], ([next, pending]) => {
+  if (!pending && mode.value !== next) changeMode(next);
 });
 watch(mode, () => heading.value?.focus(), { flush: 'post' });
 onMounted(async () => {
@@ -236,18 +346,18 @@ useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账�
         {{ auth.loadError.value }}
         <button type="button" :disabled="auth.loading.value || busy" @click="auth.load()">重新读取登录状态</button>
       </div>
-      <p v-if="blocked" class="site-error" role="alert">
-        {{ errorMessage || (mode === 'register' ? '上次注册结果尚未确认，请先尝试登录。' : '上次重置结果尚未确认，请先尝试用新密码登录。') }}
+      <p v-if="blocked && !loading" class="site-error" role="alert">
+        {{ errorMessage || (mode === 'register' ? '上次注册结果尚未确认，请先尝试登录。' : '上次重置结果暂未确认，请先尝试用新密码登录，避免重复重置。') }}
       </p>
 
       <form ref="form" :aria-busy="busy" @submit.prevent="submit(mode)" @input="clearError">
-        <fieldset :disabled="busy || blocked">
+        <fieldset :disabled="busy || (mode === 'register' && blocked)">
           <div class="account-field">
             <label for="account-phone">手机号</label>
             <input
               id="account-phone" v-model="account" v-bind="fieldFeedback('phone')"
               type="tel" inputmode="numeric" maxlength="11" autocomplete="tel" aria-required="true"
-              placeholder="请输入 11 位手机号" @input="message = ''; smsCode = ''"
+              placeholder="请输入 11 位手机号"
             />
           </div>
 
@@ -258,11 +368,11 @@ useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账�
             </div>
             <div class="account-code-row">
               <input
-                id="account-code" ref="codeInput" v-model="smsCode" v-bind="fieldFeedback('code')"
-                inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-required="true" placeholder="6 位数字"
+                id="account-code" ref="codeInput" v-model="smsCode" v-bind="fieldFeedback('code')" :disabled="blocked"
+                inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-required="true" placeholder="6 位数字" @input="message = ''"
               />
-              <button type="button" :disabled="sending || countdown > 0 || !validPhone" @click="sendCode">
-                {{ sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : '发送验证码' }}
+              <button type="button" :disabled="blocked || restoring || sending || countdown > 0 || !validPhone" @click="sendCode">
+                {{ sending ? '发送中…' : countdown > 0 ? `${countdown} 秒后重发` : retryPending ? '重试发送' : '发送验证码' }}
               </button>
             </div>
           </div>
@@ -274,12 +384,12 @@ useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账�
             </div>
             <div class="account-password-row">
               <input
-                id="account-password" v-model="password" v-bind="fieldFeedback('password')"
+                id="account-password" v-model="password" v-bind="fieldFeedback('password')" :disabled="blocked"
                 :type="showPassword ? 'text' : 'password'" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
                 aria-required="true" placeholder="至少 8 个字符"
               />
               <button
-                type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                type="button" :disabled="blocked" :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                 :aria-pressed="showPassword" aria-controls="account-password" @click="showPassword = !showPassword"
               >
                 <SiteIcon name="eye" :size="20" />
@@ -314,10 +424,13 @@ useSeoMeta({ title: '登录与注册 · 星页', description: '登录星页账�
         </fieldset>
 
         <p v-if="errorMessage && !blocked" id="account-error" class="site-error" role="alert">{{ errorMessage }}</p>
+        <p v-else-if="needsCode && retryPending && !busy && !blocked && !smsCode" class="site-error" role="alert">
+          发送结果暂未确认，请先查看短信，未收到可重试本次发送。
+        </p>
         <p v-if="message" class="account-message" role="status">
           <SiteIcon name="check" :size="18" />{{ message }}
         </p>
-        <button class="account-submit" :disabled="busy || blocked" type="submit">
+        <button class="account-submit" :disabled="busy || blocked || (mode === 'reset' && restoring)" type="submit">
           {{ loading ? '提交中…' : mode === 'login' ? '登录星页' : mode === 'register' ? '创建账号' : '确认重置密码' }}
           <SiteIcon v-if="!loading" name="arrow-right" :size="20" />
         </button>

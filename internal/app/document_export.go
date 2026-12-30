@@ -61,7 +61,7 @@ type preparedExport struct {
 	Err        error
 }
 
-func (s *Service) captureExportSourceLocked(ownerID, workID string, parameters map[string]any) (*editor.ExportSource, error) {
+func (s *Service) documentForExportLocked(ownerID, workID string, parameters map[string]any) (*editor.Document, error) {
 	work, err := s.currentWorkLocked(ownerID, workID)
 	if err != nil {
 		return nil, err
@@ -71,6 +71,18 @@ func (s *Service) captureExportSourceLocked(ownerID, workID string, parameters m
 	}
 	if err := s.validateExportEntitlementLocked(ownerID, parameters); err != nil {
 		return nil, apperr.Forbidden(err.Error())
+	}
+	document := s.documents[workID]
+	if document.SchemaVersion != editor.DocumentSchemaVersion || len(document.Pages) == 0 {
+		return nil, apperr.BadRequest("没有可导出的完整文档")
+	}
+	return document, nil
+}
+
+func (s *Service) captureExportSourceLocked(ownerID, workID string, parameters map[string]any) (*editor.ExportSource, error) {
+	source, err := s.documentForExportLocked(ownerID, workID, parameters)
+	if err != nil {
+		return nil, err
 	}
 	options := editor.RenderOptions{Format: strings.ToLower(stringParameter(parameters, "format", "pdf")), Resolution: strings.ToLower(stringParameter(parameters, "resolution", "1080p")),
 		Bleed: boolParameter(parameters, "bleed", false), IncludeAudio: boolParameter(parameters, "includeAudio", false)}
@@ -91,7 +103,7 @@ func (s *Service) captureExportSourceLocked(ownerID, workID string, parameters m
 	brand := s.exportBrandLocked(ownerID)
 	options.BrandName = brand.Name
 	options.BrandColor = fmt.Sprintf("#%02x%02x%02x", brand.Color.R, brand.Color.G, brand.Color.B)
-	encoded, encodeErr := json.Marshal(s.documents[workID])
+	encoded, encodeErr := json.Marshal(source)
 	if encodeErr != nil {
 		return nil, apperr.BadRequest("文档包含无法导出的内容")
 	}
@@ -99,10 +111,7 @@ func (s *Service) captureExportSourceLocked(ownerID, workID string, parameters m
 	if json.Unmarshal(encoded, &document) != nil {
 		return nil, apperr.BadRequest("文档内容无法读取")
 	}
-	if document.SchemaVersion != editor.DocumentSchemaVersion || len(document.Pages) == 0 {
-		return nil, apperr.BadRequest("没有可导出的完整文档")
-	}
-	return &editor.ExportSource{SchemaVersion: 1, OwnerID: ownerID, WorkID: workID, Title: work.Title, Document: document, Options: options, CapturedAt: time.Now().UTC()}, nil
+	return &editor.ExportSource{SchemaVersion: 1, OwnerID: ownerID, WorkID: workID, Title: s.works[workID].Title, Document: document, Options: options, CapturedAt: time.Now().UTC()}, nil
 }
 
 func (s *Service) prepareDocumentExportLocked(job ai.Job) (*documentExportPlan, error) {
@@ -186,7 +195,7 @@ func (s *Service) lookupExportResourceLocked(ownerID, source string) (exportReso
 	}
 	for id, artwork := range s.artworks {
 		if media.ReferencesURL(source, s.generatedURL(id)) {
-			if artwork.OwnerID != "" && artwork.OwnerID != ownerID && !s.mediaPubliclyReferencedLocked(media.ResourceArtwork, id, "") {
+			if artwork.OwnerID != "" && artwork.OwnerID != ownerID && !s.mediaPubliclyReferencedLocked(media.ResourceArtwork, id) {
 				return exportResource{}, apperr.Forbidden("导出包含无权使用的私有画面")
 			}
 			return exportResource{Body: artwork.Body, MimeType: artwork.MimeType, Hash: artwork.Hash, Size: int64(len(artwork.Body))}, nil

@@ -380,7 +380,7 @@ onBeforeUnmount(() => { disposed = true; generation++; loadVersion++; setup.valu
 .admin-security-intro p { margin: 4px 0 0; line-height: 1.75; color: var(--a-body); }
 .admin-security-intro.danger { background: var(--a-rose-soft); }
 .admin-security-intro.danger p { color: var(--a-rose); }
-.admin-security-code { letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+.admin-security-code { letter-spacing: .2em; font-variant-numeric: lining-nums tabular-nums; }
 .admin-security-code::placeholder { letter-spacing: normal; }
 .admin-security-form .admin-mfa-actions { justify-content: flex-end; border-top: 1px solid var(--a-line); padding-top: 16px; }
 

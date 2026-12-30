@@ -31,9 +31,13 @@ type Config struct {
 	PaymentWebhookKey          string
 	TTSProviderURL             string
 	TTSProviderToken           string
+	VoiceCloneProviderURL      string
+	VoiceCloneProviderToken    string `json:"-"`
 	AlertWebhookURL            string
 	AlertWebhookToken          string
 	SlowRequest                time.Duration
+	SMSProviderURL             string
+	SMSProviderToken           string `json:"-"`
 	SMSWebhookURL              string
 	SMSWebhookToken            string
 	WeChatWebhookURL           string
@@ -109,9 +113,13 @@ func Load() Config {
 		PaymentWebhookKey:          valueOrDefault("PAYMENT_WEBHOOK_KEY", "starpage-local-payment-webhook-key"),
 		TTSProviderURL:             strings.TrimRight(valueOrDefault("TTS_PROVIDER_URL", ""), "/"),
 		TTSProviderToken:           os.Getenv("TTS_PROVIDER_TOKEN"),
+		VoiceCloneProviderURL:      strings.TrimSpace(os.Getenv("VOICE_CLONE_PROVIDER_URL")),
+		VoiceCloneProviderToken:    strings.TrimSpace(os.Getenv("VOICE_CLONE_PROVIDER_TOKEN")),
 		AlertWebhookURL:            strings.TrimRight(valueOrDefault("ALERT_WEBHOOK_URL", ""), "/"),
 		AlertWebhookToken:          os.Getenv("ALERT_WEBHOOK_TOKEN"),
 		SlowRequest:                time.Duration(intValueOrDefault("SLOW_REQUEST_MS", 2000, 1)) * time.Millisecond,
+		SMSProviderURL:             strings.TrimSpace(os.Getenv("SMS_PROVIDER_URL")),
+		SMSProviderToken:           strings.TrimSpace(os.Getenv("SMS_PROVIDER_TOKEN")),
 		SMSWebhookURL:              strings.TrimRight(valueOrDefault("SMS_WEBHOOK_URL", ""), "/"),
 		SMSWebhookToken:            os.Getenv("SMS_WEBHOOK_TOKEN"),
 		WeChatWebhookURL:           strings.TrimRight(valueOrDefault("WECHAT_WEBHOOK_URL", ""), "/"),
@@ -173,6 +181,23 @@ func (c Config) MockPaymentsEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(c.Environment), "production") && !c.DisableMockPayments
 }
 
+func (c Config) ValidateSMSProvider() error {
+	if c.SMSProviderURL != "" {
+		target, err := url.Parse(c.SMSProviderURL)
+		policy := upstream.Policy{PrivateHosts: c.NotificationPrivateHosts}
+		if err != nil || policy.CheckURL(target) != nil || target.ForceQuery {
+			return fmt.Errorf("SMS_PROVIDER_URL must use an allowed address without credentials or query parameters")
+		}
+		if target.Scheme != "https" && c.Environment != "development" && c.Environment != "test" {
+			return fmt.Errorf("SMS_PROVIDER_URL must use HTTPS outside development and test")
+		}
+	}
+	if strings.ContainsAny(c.SMSProviderToken, "\r\n") {
+		return fmt.Errorf("SMS_PROVIDER_TOKEN must be a single line")
+	}
+	return nil
+}
+
 // Validate prevents production from silently starting with local demo secrets
 // or without the persistence and task infrastructure required by the contracts.
 func (c Config) Validate() error {
@@ -189,6 +214,9 @@ func (c Config) Validate() error {
 	}
 	if err := upstream.ValidatePrivateHosts(c.NotificationPrivateHosts); err != nil {
 		return fmt.Errorf("NOTIFICATION_UPSTREAM_PRIVATE_HOSTS must contain exact host names or IP addresses")
+	}
+	if err := c.ValidateSMSProvider(); err != nil {
+		return err
 	}
 	notificationPolicy := upstream.Policy{PrivateHosts: c.NotificationPrivateHosts}
 	for name, value := range map[string]string{"SMS_WEBHOOK_URL": c.SMSWebhookURL, "WECHAT_WEBHOOK_URL": c.WeChatWebhookURL, "EXPRESS_WEBHOOK_URL": c.ExpressWebhookURL, "EXPORT_ARCHIVE_URL": c.ExportArchiveURL} {

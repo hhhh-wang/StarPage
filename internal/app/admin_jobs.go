@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"strings"
 	"time"
 
@@ -74,7 +73,9 @@ func (s *Service) AdminRetryEstimate(actor identity.Actor, jobID string) (*JobEs
 	if err == nil {
 		owner = job.OwnerID
 		input, err = ai.RetryInput(*job)
-		if err == nil {
+		if err != nil {
+			err = apperr.Conflict(err.Error())
+		} else {
 			err = s.adminRetryRouteLocked(job)
 		}
 		if err == nil {
@@ -83,9 +84,6 @@ func (s *Service) AdminRetryEstimate(actor identity.Actor, jobID string) (*JobEs
 	}
 	s.mu.RUnlock()
 	if err != nil {
-		if errors.Is(err, ai.ErrJobNotRetryable) || errors.Is(err, ai.ErrInvalidRetryInput) {
-			return nil, apperr.Conflict(err.Error())
-		}
 		return nil, err
 	}
 	return s.EstimateJob(owner, input)
@@ -122,13 +120,7 @@ func (s *Service) adminRetryRouteLocked(job *ai.Job) error {
 		if !model.Enabled || model.ProviderID != job.Provider {
 			return apperr.Conflict("原任务模型已停用或变更渠道，请核对配置")
 		}
-		supported := false
-		for _, capability := range model.Capabilities {
-			if capability == job.Capability {
-				supported = true
-			}
-		}
-		if !supported {
+		if !s.jobModelSupportsLocked(model, job.Capability) {
 			return apperr.Conflict("原任务模型不再支持该能力")
 		}
 	}

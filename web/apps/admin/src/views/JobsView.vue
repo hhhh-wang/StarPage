@@ -44,7 +44,8 @@ const detailLoading = ref(false);
 const detailError = ref('');
 const actionOpen = ref(false);
 const action = ref<'retry' | 'cancel'>('retry');
-const target = ref<Pick<Job, 'id' | 'ownerId'> | null>(null);
+type ActionTarget = Pick<Job, 'id' | 'ownerId'> & { retryable: boolean };
+const target = ref<ActionTarget | null>(null);
 const reason = ref('');
 const confirmed = ref(false);
 const saving = ref(false);
@@ -58,7 +59,7 @@ const estimating = ref(false);
 const estimateError = ref('');
 const found = ref<Job[]>([]);
 const storageKey = computed(() => 'starpage.admin.pendingJob.' + (session.admin?.id || 'unknown'));
-const canConfirm = computed(() => action.value === 'cancel' || (estimate.value?.canRun && !estimateError.value && !estimating.value));
+const canConfirm = computed(() => action.value === 'cancel' || (target.value?.retryable && estimate.value?.canRun && !estimateError.value && !estimating.value));
 
 let disposed = false;
 let listVersion = 0;
@@ -68,6 +69,20 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 function label(value: string) {
   return statuses[value] || capabilities[value] || value;
+}
+
+function jobTool(job: Job) {
+  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
+  return typeof parameters?.tool === 'string' ? parameters.tool : '';
+}
+
+function jobLabel(job: Job) {
+  const tool = jobTool(job);
+  if (tool === 'voice-clone') return '语音克隆';
+  if (job.output?.mode === 'local-preview' && ['doodle', 'eraser', 'inpaint', 'outpaint'].includes(tool)) {
+    return label(job.capability) + ' · 本地预览';
+  }
+  return label(job.capability);
 }
 
 function date(value?: string) {
@@ -141,12 +156,28 @@ function payloadSummary(data: Record<string, unknown>) {
 const payloads = computed(() => {
   const job = selected.value;
   if (!job) return [];
+  if (jobTool(job) === 'voice-clone') {
+    const input: Record<string, string> = { 工具: '语音克隆' };
+    if (typeof job.input.prompt === 'string' && job.input.prompt) input['音色名称'] = [...job.input.prompt].length + ' 字';
+    const sections = [{ title: '输入参数', fields: input }];
+    const output = job.output;
+    if (job.status === 'succeeded' && output) {
+      const hasVoiceId = typeof output.voiceId === 'string' && output.voiceId.trim() !== '';
+      if (hasVoiceId && output.mode === 'voice-clone' && output.status === 'ready') {
+        sections.push({ title: '输出结果', fields: { 处理结果: '已创建个人音色' } });
+      } else if (!hasVoiceId && typeof output.audioUrl === 'string' && output.audioUrl.trim()) {
+        sections.push({ title: '输出结果', fields: { 合成音频: '1 项' } });
+      }
+    }
+    return sections;
+  }
   const sections = [{ title: '输入参数', fields: payloadSummary(job.input || {}) }];
   if (job.output) sections.push({ title: '输出结果', fields: payloadSummary(job.output) });
   return sections;
 });
 
 function retryable(job: Job) {
+  if (jobTool(job) === 'voice-clone' || job.input?.systemKind === 'publication_moderation') return false;
   return ['failed', 'canceled'].includes(job.status) || (job.status === 'succeeded' && job.capability === 'export');
 }
 
@@ -237,7 +268,7 @@ function closeDetail() {
 }
 
 async function getEstimate() {
-  if (!target.value || action.value !== 'retry' || needsCheck.value) return;
+  if (!target.value?.retryable || action.value !== 'retry' || needsCheck.value) return;
   const version = ++estimateVersion;
   estimating.value = true;
   estimateError.value = '';
@@ -255,6 +286,8 @@ async function getEstimate() {
 
 async function openAction(kind: 'retry' | 'cancel', job: Job) {
   if (saving.value || checking.value || !session.can('jobs.write')) return;
+  const canRetry = retryable(job);
+  if (kind === 'retry' && !canRetry) return;
   if (needsCheck.value) {
     actionOpen.value = true;
     return;
@@ -264,7 +297,7 @@ async function openAction(kind: 'retry' | 'cancel', job: Job) {
   estimateError.value = '';
   estimate.value = null;
   action.value = kind;
-  target.value = { id: job.id, ownerId: job.ownerId };
+  target.value = { id: job.id, ownerId: job.ownerId, retryable: canRetry };
   reason.value = '';
   confirmed.value = false;
   actionError.value = '';
@@ -378,7 +411,7 @@ onMounted(() => {
       const pending = JSON.parse(raw);
       if (typeof pending.jobId === 'string' && ['retry', 'cancel'].includes(pending.action) && typeof pending.requestKey === 'string') {
         action.value = pending.action;
-        target.value = { id: pending.jobId, ownerId: '' };
+        target.value = { id: pending.jobId, ownerId: '', retryable: false };
         requestKey.value = pending.requestKey;
         needsCheck.value = true;
         actionOpen.value = true;
@@ -429,7 +462,7 @@ onBeforeUnmount(() => {
         生成能力
         <select v-model="capability" :disabled="saving">
           <option value="all">全部能力</option>
-          <option v-for="(name, value) in capabilities" :key="value" :value="value">{{ name }}</option>
+          <option v-for="(name, value) in capabilities" :key="value" :value="value">{{ value === 'tts' ? '配音与语音克隆' : name }}</option>
         </select>
       </label>
       <button type="submit" class="admin-primary" :disabled="saving"><AdminIcon name="search" :size="17" />搜索</button>
@@ -477,7 +510,7 @@ onBeforeUnmount(() => {
                 <small>创建于 {{ date(job.createdAt) }}</small>
               </td>
               <td class="ai-scope">
-                <strong>{{ label(job.capability) }}</strong>
+                <strong>{{ jobLabel(job) }}</strong>
                 <small>{{ job.model || '—' }}</small>
                 <small v-if="job.provider">{{ job.provider }}</small>
               </td>
@@ -539,7 +572,7 @@ onBeforeUnmount(() => {
         <template v-if="selected">
           <header class="ai-job-heading" :data-status="selected.status">
             <div class="ai-target">
-              <h3>{{ label(selected.capability) }}<template v-if="selected.stage"> · {{ selected.stage }}</template></h3>
+              <h3>{{ jobLabel(selected) }}<template v-if="selected.stage"> · {{ selected.stage }}</template></h3>
               <code>任务 ID {{ selected.id }}</code>
             </div>
             <div class="ai-console-progress">
@@ -556,8 +589,11 @@ onBeforeUnmount(() => {
           </dl>
           <div v-if="selected.error || selected.deadLetter" class="console-error" role="alert">
             <span v-if="selected.error">{{ safeMessage(selected.error) }}</span>
-            <span v-if="selected.deadLetter">已停止自动重试，请核对失败原因和上游状态再决定是否重新生成。</span>
+            <span v-if="selected.deadLetter">已停止自动重试。<template v-if="retryable(selected)">请核对失败原因和上游状态再决定是否重新生成。</template></span>
           </div>
+          <p v-if="jobTool(selected) === 'voice-clone' && ['failed', 'canceled'].includes(selected.status)" class="ai-console-note">
+            再次创建个人音色需要用户本人重新授权并录制。
+          </p>
           <dl class="ai-facts ai-job-facts">
             <div><dt>用户 ID</dt><dd>{{ selected.ownerId }}</dd></div>
             <div><dt>作品 ID</dt><dd>{{ selected.workId || '无关联作品' }}</dd></div>

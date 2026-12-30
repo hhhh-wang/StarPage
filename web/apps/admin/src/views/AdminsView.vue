@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRouter } from 'vue-router';
-import { ApiError, formatApiError } from '@starpage/api-client';
+import { ApiError, createRequestKey, formatApiError } from '@starpage/api-client';
+import { queryAccountOperation, rememberOperation, restoreOperation, validateAccount, type AccountOperation } from './admins/commands';
 import AdminIcon from '../components/AdminIcon.vue';
 import AdminModal from '../components/AdminModal.vue';
 import { api } from '../lib/api';
@@ -9,7 +10,7 @@ import { useAdminSession } from '../stores/session';
 import type { AdminAccountRow, AdminProfile } from '../types';
 import './admins/accounts.css';
 
-type Mode = 'detail' | 'create' | 'edit' | 'password';
+type Mode = 'detail' | AccountOperation['mode'];
 const session = useAdminSession(), router = useRouter();
 const accounts = ref<AdminAccountRow[]>([]), loading = ref(false), loaded = ref(false), loadError = ref('');
 const query = ref(''), roleFilter = ref('all'), statusFilter = ref('all'), page = ref(1), message = ref('');
@@ -20,6 +21,12 @@ const pendingAction = ref<HTMLButtonElement | null>(null);
 const modalOpen = ref(false), mode = ref<Mode>('detail'), selected = ref<AdminProfile | null>(null), discardOpen = ref(false);
 const saving = ref(false), checking = ref(false), needsCheck = ref(false), checked = ref(false), formError = ref(''), confirmed = ref(false);
 const inspected = ref<AdminProfile | null>(null), pendingUsername = ref('');
+const pending = ref<AccountOperation | null>(null);
+const receipt = ref<Awaited<ReturnType<typeof queryAccountOperation>>>(null);
+const pendingTarget = computed(() => {
+  const username = receipt.value?.admin.username || selected.value?.username || pendingUsername.value;
+  return username ? `账号 ${username} 的操作` : title.value;
+});
 const form = reactive({ username: '', displayName: '', role: 'reviewer', status: 'active', dataScope: 'all', twoFactor: true, password: '', passwordConfirm: '', reason: '' });
 let disposed = false, version = 0;
 const original = ref('');
@@ -111,10 +118,20 @@ function date(value?: string) { return !value || value.startsWith('0001-') ? '�
 function canEdit(account: AdminProfile) { return session.can('admins.write') && (isSuper.value || account.role !== 'super_admin'); }
 async function load() {
   if (saving.value || checking.value) return;
-  const current = ++version; loading.value = true; loadError.value = '';
-  try { const rows = await api.get<AdminAccountRow[]>('/api/admin/v1/admins'); if (!disposed && current === version) { accounts.value = rows; loaded.value = true; page.value = Math.min(page.value, pages.value); } }
-  catch (error) { if (!disposed && current === version) loadError.value = formatApiError(error); }
-  finally { if (current === version) loading.value = false; }
+  const current = ++version;
+  loading.value = true;
+  loadError.value = '';
+  try {
+    const rows = await api.get<AdminAccountRow[]>('/api/admin/v1/admins');
+    if (disposed || current !== version) return;
+    accounts.value = rows;
+    loaded.value = true;
+    page.value = Math.min(page.value, pages.value);
+  } catch (error) {
+    if (!disposed && current === version) loadError.value = formatApiError(error);
+  } finally {
+    if (current === version) loading.value = false;
+  }
 }
 function openEditor(nextMode: Mode, account?: AdminProfile) {
   if (saving.value || checking.value) return;
@@ -127,7 +144,9 @@ function openEditor(nextMode: Mode, account?: AdminProfile) {
 function clearPasswords() { form.password = ''; form.passwordConfirm = ''; }
 function closeEditor() {
   if (saving.value || checking.value) return;
-  if (needsCheck.value) {
+  if (pending.value) {
+    needsCheck.value = true;
+    clearPasswords();
     modalOpen.value = false;
     void nextTick(() => pendingAction.value?.focus());
     return;
@@ -151,55 +170,154 @@ function validate() {
   if (mode.value === 'edit' && !changes.value.length) return '尚未修改任何内容。';
   return '';
 }
+function remember(command: AccountOperation | null) {
+  pending.value = command;
+  rememberOperation(session.admin?.id || '', command);
+}
+
+function requestPayload(command: AccountOperation) {
+  const base = { requestKey: command.requestKey, expectedUpdatedAt: command.expectedUpdatedAt, reason: form.reason.trim() };
+  if (command.mode === 'password') return { ...base, password: form.password };
+  const profile = {
+    ...base, displayName: form.displayName.trim(), role: form.role,
+    dataScope: form.dataScope.trim(), twoFactor: form.twoFactor,
+  };
+  if (command.mode === 'edit') return { ...profile, status: form.status };
+  return { ...profile, username: form.username.trim().toLowerCase(), password: form.password };
+}
+
+function endOperation() {
+  remember(null);
+  clearPasswords();
+  original.value = JSON.stringify(form);
+  needsCheck.value = false;
+  modalOpen.value = false;
+  receipt.value = null;
+  inspected.value = null;
+  checked.value = false;
+  pendingUsername.value = '';
+}
+
 async function save() {
-  if (saving.value || checking.value || needsCheck.value || mode.value === 'detail' || !session.can('admins.write') || selected.value && !canEdit(selected.value)) return;
-  formError.value = validate(); if (formError.value) return;
-  const current = selected.value, currentMode = mode.value, self = isSelf.value;
-  const reason = form.reason.trim();
-  const payload = currentMode === 'create' ? { username: form.username.trim().toLowerCase(), displayName: form.displayName.trim(), password: form.password, role: form.role, dataScope: form.dataScope.trim(), twoFactor: form.twoFactor, reason } : currentMode === 'password' ? { password: form.password, expectedUpdatedAt: current?.updatedAt || '0001-01-01T00:00:00Z', reason } : { displayName: form.displayName.trim(), role: form.role, status: form.status, dataScope: form.dataScope.trim(), twoFactor: form.twoFactor, expectedUpdatedAt: current?.updatedAt || '0001-01-01T00:00:00Z', reason };
-  pendingUsername.value = form.username.trim().toLowerCase(); saving.value = true; version++; loading.value = false; message.value = '';
+  if (saving.value || checking.value || needsCheck.value || mode.value === 'detail' || !session.can('admins.write')) return;
+  const target = selected.value;
+  if (mode.value !== 'create' && (!target || !canEdit(target))) return;
+  formError.value = validate();
+  if (formError.value) return;
+  const current = ++version;
+  const retrying = !!pending.value;
+  loading.value = false;
+  saving.value = true;
+  message.value = '';
   try {
-    const result = currentMode === 'create' ? await api.post<AdminProfile>('/api/admin/v1/admins', payload) : await api.patch<AdminProfile>(`/api/admin/v1/admins/${encodeURIComponent(current!.id)}`, payload);
-    if (disposed) return;
-    clearPasswords(); original.value = JSON.stringify(form); modalOpen.value = false;
-    accounts.value = currentMode === 'create' ? [...accounts.value, { admin: result }] : accounts.value.map(row => row.admin.id === result.id ? { admin: result } : row);
+    const command: AccountOperation = pending.value || {
+      mode: mode.value, requestKey: createRequestKey(), adminId: target?.id,
+      expectedUpdatedAt: target ? target.updatedAt || '0001-01-01T00:00:00Z' : undefined,
+    };
+    const payload = requestPayload(command);
+    pendingUsername.value = form.username.trim().toLowerCase();
+    remember(command);
+    const result = command.mode === 'create'
+      ? await api.post<AdminProfile>('/api/admin/v1/admins', payload)
+      : await api.patch<AdminProfile>(`/api/admin/v1/admins/${encodeURIComponent(command.adminId!)}`, payload);
+    if (disposed || current !== version) return;
+    validateAccount(result, command, pendingUsername.value);
+    const signOut = isSelf.value && (command.mode === 'password' || result.twoFactor !== target?.twoFactor || result.dataScope !== target?.dataScope);
+    endOperation();
+    accounts.value = accounts.value.some(row => row.admin.id === result.id)
+      ? accounts.value.map(row => row.admin.id === result.id ? { admin: result } : row)
+      : [...accounts.value, { admin: result }];
     page.value = Math.min(page.value, pages.value);
-    message.value = currentMode === 'create' ? '管理员账号已创建。' : currentMode === 'password' ? '密码已重置，该账号已有会话已失效。' : '管理员资料已更新。';
-    if (self && (currentMode === 'password' || result.twoFactor !== current?.twoFactor || result.dataScope !== current?.dataScope)) {
+    message.value = command.mode === 'create' ? '管理员账号已创建。'
+      : command.mode === 'password' ? '密码已重置，该账号已有会话已失效。' : '管理员资料已更新。';
+    if (signOut) {
       session.clear();
-      saving.value = false;
       await router.replace({ path: '/login', query: { redirect: '/admins' } });
       return;
     }
-    if (self) session.applyProfile(result);
+    if (isSelf.value) session.applyProfile(result);
   } catch (error) {
-    if (disposed) return;
-    needsCheck.value = !(error instanceof ApiError) || error.commitUnconfirmed || error.status >= 500 || error.status === 409;
-    formError.value = needsCheck.value ? '结果未确认或账号已变化，请先查询最新账号并核对；当前操作不会自动重放。' : formatApiError(error);
-    if (needsCheck.value) { clearPasswords(); checked.value = false; inspected.value = null; }
-  } finally { saving.value = false; }
-}
-async function inspect() {
-  if (saving.value || checking.value) return;
-  checking.value = true; checked.value = false; formError.value = '';
-  const current = ++version; loading.value = false;
-  try {
-    const rows = await api.get<AdminAccountRow[]>('/api/admin/v1/admins');
     if (disposed || current !== version) return;
-    accounts.value = rows; loaded.value = true; loadError.value = ''; page.value = Math.min(page.value, pages.value);
-    inspected.value = rows.find(row => selected.value ? row.admin.id === selected.value.id : row.admin.username.toLowerCase() === pendingUsername.value)?.admin || null;
-    checked.value = true;
-  } catch (error) { if (!disposed) formError.value = `查询失败：${formatApiError(error)}`; }
-  finally { checking.value = false; }
+    const rejected = error instanceof ApiError && !error.commitUnconfirmed && error.status >= 400 && error.status < 500;
+    if (!pending.value || rejected && !retrying && error.status !== 409) {
+      remember(null);
+      formError.value = formatApiError(error);
+      return;
+    }
+    needsCheck.value = true;
+    clearPasswords();
+    checked.value = false;
+    inspected.value = null;
+    receipt.value = null;
+    formError.value = rejected ? formatApiError(error) : '提交结果待确认，请先查询原操作和最新账号。';
+  } finally {
+    if (current === version) saving.value = false;
+  }
 }
+
+async function inspect() {
+  const command = pending.value;
+  if (!command || saving.value || checking.value) return;
+  checking.value = true;
+  checked.value = false;
+  formError.value = '';
+  receipt.value = null;
+  const current = ++version;
+  loading.value = false;
+  try {
+    const [result, rows] = await Promise.all([
+      queryAccountOperation(command),
+      api.get<AdminAccountRow[]>('/api/admin/v1/admins'),
+    ]);
+    if (disposed || current !== version) return;
+    const targetId = result?.adminId || command.adminId;
+    const account = rows.find(({ admin }) => targetId ? admin.id === targetId : admin.username.toLowerCase() === pendingUsername.value)?.admin;
+    if (account) validateAccount(account, command, result?.admin.username.toLowerCase() || pendingUsername.value);
+    accounts.value = rows;
+    loaded.value = true;
+    loadError.value = '';
+    page.value = Math.min(page.value, pages.value);
+    receipt.value = result;
+    inspected.value = account || null;
+    checked.value = true;
+  } catch (error) {
+    if (!disposed && current === version) formError.value = `查询失败：${formatApiError(error)}`;
+  } finally {
+    if (current === version) checking.value = false;
+  }
+}
+
+const canRetry = computed(() => {
+  const command = pending.value;
+  if (!checked.value || receipt.value || !command || !session.can('admins.write')) return false;
+  if (command.mode === 'create') return !inspected.value;
+  const account = inspected.value;
+  return !!account && canEdit(account) && account.updatedAt === command.expectedUpdatedAt;
+});
+
+function editOriginal() {
+  if (!canRetry.value || !pending.value) return;
+  needsCheck.value = false;
+  if (!pendingUsername.value) openEditor(pending.value.mode, inspected.value || undefined);
+  confirmed.value = false;
+  formError.value = '';
+}
+
 function acceptInspection() {
   if (!checked.value || checking.value) return;
-  if (isSelf.value && inspected.value) session.applyProfile(inspected.value);
-  needsCheck.value = false; clearPasswords(); original.value = JSON.stringify(form); modalOpen.value = false;
-  message.value = mode.value === 'password'
-    ? '已更新查询结果。密码是否重置需结合审计或重新登录核对；继续修改请重新打开操作。'
-    : '已更新查询结果。继续修改请重新打开操作。';
+  const account = inspected.value;
+  if (account && account.id === session.admin?.id) session.applyProfile(account);
+  message.value = receipt.value ? receiptMessage.value : '已结束本次核对。原操作暂未查到回执，可通过审计记录继续确认。';
+  endOperation();
 }
+
+const receiptMessage = computed(() => {
+  const value = receipt.value;
+  if (!value) return '';
+  if (value.passwordReset) return '原请求已重置密码，原有会话已失效。';
+  if (value.operation === 'create') return '原请求已创建管理员账号。';
+  return value.sessionsInvalidated ? '原请求已更新账号，原有会话已失效。' : '原请求已更新账号。';
+});
 watch([query, roleFilter, statusFilter], () => { page.value = 1; });
 watch(formError, value => { if (value) errorNotice.value?.focus(); }, { flush: 'post' });
 watch(form, () => {
@@ -208,10 +326,22 @@ watch(form, () => {
 }, { flush: 'sync' });
 onBeforeRouteLeave(() => {
   if (session.signedIn === false) return true;
-  if (saving.value || checking.value || needsCheck.value || modalOpen.value && dirty.value) { message.value = '请先完成查询核对，或关闭弹窗并放弃未保存修改，再离开本页。'; return false; }
+  if (saving.value || checking.value || pending.value || modalOpen.value && dirty.value) { message.value = '请先完成查询核对，或关闭弹窗并放弃未保存修改，再离开本页。'; return false; }
   return true;
 });
-onMounted(load);
+watch(() => session.admin?.id, actor => {
+  version++;
+  accounts.value = [];
+  loaded.value = loading.value = saving.value = checking.value = checked.value = false;
+  selected.value = inspected.value = receipt.value = null;
+  modalOpen.value = discardOpen.value = false;
+  message.value = loadError.value = formError.value = pendingUsername.value = '';
+  clearPasswords();
+  pending.value = actor && session.can('admins.write') ? restoreOperation(actor) : null;
+  needsCheck.value = !!pending.value;
+  mode.value = pending.value?.mode || 'detail';
+  if (actor) void load();
+}, { immediate: true });
 onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
 </script>
 
@@ -246,7 +376,7 @@ onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
 
     <div v-if="message" class="console-message" role="status">{{ message }}</div>
     <div v-if="needsCheck && !modalOpen" class="console-error" role="alert">
-      <span>{{ selected?.username || pendingUsername }} 的操作结果待核对。</span>
+      <span>{{ pendingTarget }}结果待核对。</span>
       <button ref="pendingAction" @click="modalOpen = true">打开待核对操作</button>
     </div>
     <div v-if="loadError" class="console-error" role="alert">
@@ -365,15 +495,23 @@ onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
         </div>
         <div v-if="formError" ref="errorNotice" class="console-error" role="alert" tabindex="-1">{{ formError }}</div>
 
-        <div v-if="needsCheck" class="console-reconcile accounts-reconcile">
-          <h3>核对{{ selected?.username || pendingUsername }} 的最新资料</h3>
-          <p v-if="mode === 'password'">密码不会从服务器返回，请结合审计记录或重新登录确认。</p>
-          <ul v-else class="accounts-changes">
+        <div v-if="needsCheck" class="console-reconcile accounts-reconcile" :class="{ 'has-receipt': receipt }">
+          <div class="accounts-reconcile-heading">
+            <h3>{{ receipt ? '原操作回执' : '核对操作结果' }}</h3>
+            <button class="admin-secondary" :disabled="checking" @click="inspect">
+              <AdminIcon name="search" :size="17" />{{ checking ? '查询中…' : receipt ? '重新查询' : '查询原操作与最新账号' }}
+            </button>
+          </div>
+          <ul v-if="pendingUsername && !checked" class="accounts-changes">
             <li v-for="change in changes" :key="change">{{ change }}</li>
           </ul>
-          <button class="admin-secondary" :disabled="checking" @click="inspect">
-            <AdminIcon name="search" :size="17" />{{ checking ? '查询中…' : '查询最新账号' }}
-          </button>
+          <div v-if="receipt" class="accounts-receipt" role="status">
+            <strong>{{ receiptMessage }}</strong>
+            <span>{{ receipt.admin.username }} · {{ date(receipt.createdAt) }}</span>
+            <p v-if="pending?.mode === 'create' && pendingUsername && receipt.admin.username.toLowerCase() !== pendingUsername">重新填写的账号与原请求不同，请按回执中的账号核对。</p>
+            <p v-if="inspected && inspected.updatedAt !== receipt.admin.updatedAt">账号后来有过修改，下方显示最新资料。</p>
+          </div>
+          <p v-else-if="checked" role="status">暂未查到原请求回执。请稍后再查，或结合审计记录核对。</p>
           <dl v-if="checked && inspected" class="accounts-details" aria-label="最新账号资料">
             <div><dt>账号</dt><dd>{{ inspected.username }}</dd></div>
             <div><dt>姓名</dt><dd>{{ inspected.displayName }}</dd></div>
@@ -382,7 +520,8 @@ onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
             <div><dt>范围备注</dt><dd>{{ inspected.dataScope || '未填写' }}</dd></div>
             <div><dt>最近修改</dt><dd>{{ date(inspected.updatedAt) }}</dd></div>
           </dl>
-          <p v-else-if="checked" role="status">本次查询未找到对应账号。这不能证明先前请求一定未执行，重新创建前请核对审计记录。</p>
+          <p v-else-if="checked && (pending?.adminId || pendingUsername || receipt)">最新名录中未找到对应账号。</p>
+          <button v-if="canRetry" class="admin-secondary" @click="editOriginal">沿用原请求重新填写</button>
           <a v-if="session.can('audit.read')" href="/system" target="_blank" rel="noopener">
             在新标签页核对审计记录 <AdminIcon name="external" :size="15" />
           </a>
@@ -414,6 +553,7 @@ onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
         </template>
 
         <template v-else>
+          <p v-if="pending" class="console-help">正在沿用原请求，请填写原来的资料和原因。提交时会再次核对账号版本。</p>
           <fieldset class="accounts-fields" :disabled="saving">
             <legend>{{ mode === 'password' ? '设置新密码' : '账号资料' }}</legend>
             <label v-if="mode === 'create'" class="admin-field">
@@ -501,7 +641,9 @@ onBeforeUnmount(() => { disposed = true; version++; clearPasswords(); });
           </button>
         </template>
         <button class="admin-secondary" :disabled="saving || checking" @click="closeEditor">关闭</button>
-        <button v-if="needsCheck" class="admin-primary" :disabled="!checked || checking" @click="acceptInspection">已核对，关闭本次操作</button>
+        <button v-if="needsCheck" class="admin-primary" :disabled="!checked || checking" @click="acceptInspection">
+          {{ receipt ? '已核对，关闭本次操作' : '结束本次核对' }}
+        </button>
       </template>
     </AdminModal>
 

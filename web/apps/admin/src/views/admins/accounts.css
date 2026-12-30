@@ -24,7 +24,7 @@
 
 .accounts-summary > div + div { padding-left: var(--a-panel-space); border-left: 1px solid var(--a-line); }
 .accounts-summary dd { margin: 4px 0 0; }
-.accounts-summary strong { font: 700 26px/1.25 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--a-ink); }
+.accounts-summary strong { font: 700 26px/1.25 var(--font-ui); font-variant-numeric: lining-nums tabular-nums; color: var(--a-ink); }
 .accounts-summary > div:first-child strong { color: var(--a-violet); }
 .accounts-boundary {
   display: flex;
@@ -173,9 +173,30 @@
 .accounts-new-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); column-gap: 28px; }
 .accounts-confirm { flex: 1 1 300px; min-width: 0; padding-block: 8px; }
 .accounts-reconcile { grid-template-columns: minmax(0, 1fr); }
+.accounts-reconcile.has-receipt {
+  background: var(--a-surface);
+  border-color: var(--a-line);
+}
+.accounts-reconcile-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .accounts-reconcile :is(p, ul) { margin-block: 0; }
 .accounts-reconcile :is(button, a) { justify-self: start; }
 .accounts-reconcile .accounts-details { padding-block: 12px; border-block: 1px solid var(--a-control-line); }
+.accounts-receipt {
+  display: grid;
+  gap: 5px;
+  padding: 12px 16px;
+  border-left: 3px solid var(--a-green);
+  background: var(--a-green-soft);
+  color: var(--a-ink);
+  overflow-wrap: anywhere;
+}
+.accounts-receipt span { font-size: .875rem; font-variant-numeric: lining-nums tabular-nums; }
 
 @container accounts (max-width: 920px) {
   .accounts-overview { grid-template-columns: minmax(0, 1fr); gap: 14px; }

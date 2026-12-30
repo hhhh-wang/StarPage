@@ -1402,21 +1402,11 @@ func (s *Service) UpdateModel(actor identity.Actor, modelID string, input ModelU
 	}
 	if model.Enabled {
 		for _, capability := range model.Capabilities {
-			covered := false
-			if next.Enabled {
-				for _, value := range next.Capabilities {
-					if value == capability {
-						covered = true
-					}
-				}
-			}
+			covered := s.jobModelSupportsLocked(&next, capability)
 			for _, candidate := range s.models {
-				if candidate.ID != model.ID && candidate.Enabled {
-					for _, value := range candidate.Capabilities {
-						if value == capability {
-							covered = true
-						}
-					}
+				if candidate.ID != model.ID && s.jobModelSupportsLocked(candidate, capability) {
+					covered = true
+					break
 				}
 			}
 			if !covered {

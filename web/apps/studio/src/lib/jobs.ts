@@ -1,4 +1,4 @@
-import type { Job } from "../types";
+import type { Job, JobStatus } from "../types";
 import { ApiError } from "@starpage/api-client";
 import { api, API_BASE_URL, TOKEN_KEY } from "./api";
 
@@ -8,6 +8,10 @@ export type JobWatcher = {
 };
 
 export type JobConnection = "connecting" | "streaming" | "polling" | "reconnecting";
+
+export function isJobStatus(value: unknown): value is JobStatus {
+  return value === "queued" || value === "running" || value === "succeeded" || value === "failed" || value === "canceled";
+}
 
 export class JobObservationError extends Error {
   constructor(message = "任务进度连接中断，可重新连接或到任务中心查询，勿重复提交生成。") {
@@ -38,7 +42,7 @@ export function watchJob(jobID: string, onProgress?: (job: Job) => void, onConne
   function receive(value: unknown): boolean {
     if (stopped) return false;
     const job = value as Job;
-    if (!job || job.id !== jobID || !["queued", "running", "succeeded", "failed", "canceled"].includes(job.status)) return false;
+    if (!job || job.id !== jobID || !isJobStatus(job.status)) return false;
     onProgress?.(job);
     if (job.status === "succeeded") { stop(); resolve(job); }
     else if (job.status === "failed" || job.status === "canceled") fail(new Error(job.error || (job.status === "canceled" ? "任务已取消" : "任务执行失败")));

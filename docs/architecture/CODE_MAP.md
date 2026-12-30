@@ -164,6 +164,34 @@ HTTP 写入口要求有效`requestKey`，课程/模板、展映、积分恢复�
 | 旧存档兼容 | `internal/app/persistence.go`、`media.go`、`media_access.go`、`creative_commands_memory.go` | 启动时先恢复历史画稿，再初始化缺失的创作目录。历史作品与发布快照继续按原媒体 ID 读取。覆盖初始化、重启、归属、导出及失败路径的入口见 `seed_artwork_test.go` 和[第四十九组验收记录](../verification/UI_OPTIMIZATION.md) |
 | 多页导出 | `internal/editor/render.go`、`renderer/src/render-document.mjs` 和 `internal/platform/renderer/document_test.go` | 每页截图完成后隐藏已完成页，让下一页直接排到视口顶部，减少长文档滚动时的未绘制白带。普通 PDF 导出前恢复各页，骑马钉按印刷页序拼接已生成的 PNG |
 
+### 第五十组　创作工具、任务与发布
+
+| 功能 | 主要入口 | 业务边界 |
+|---|---|---|
+| 图像编辑 | Studio `views/tools/ImageWorkbench.vue`、`useDrawing.ts`、`image-canvas.ts`、`ImageComparison.vue` → `ToolView.vue` → `internal/app/image_edit.go`、`internal/ai/image_edit*.go` | 涂鸦、消除、重绘、扩图共用任务与素材接口。提交时查所属作者，执行时取图、校验区域并适配上游。未配置网关的非生产环境提供免费预览 |
+| 本人录音与音色 | `VoiceRecorder.vue`、`useVoiceRecording.ts`、`PersonalVoices.vue` → `handlers_voice.go` → `app/voice_clone.go`、`voice_execution.go` → `ai/voice_clone.go`、`speech.go` | `POST /api/v1/tools/voice-clone/runs` 专用录音，`GET /api/v1/voice-clones` 查询本人授权及目录，`DELETE /api/v1/voice-clones/{voiceID}` 撤销。检查协议、监护和通道，任务终态清理临时录音，撤销异步重试 |
+| 编辑器与批量生成 | `EditorView.vue`、`views/editor/usePageBatch.ts` → `handlers_works.go` → `app/batch_pages.go`、`generation_plan.go` | 作品下 `pages/generation-estimate`、`generate-all` 与 `generation-cancel`。校验价格与文档版号，以原请求标识和页码逐页追踪与取消。`database/generation_creative_source.go` 持久化书页、旁白和独立画布的生成来源 |
+| 任务调度 | `app/jobs.go`、`worker_route.go`、`worker_capacity.go`、`ai_gateway.go`，`platform/database/tasks.go`、`worker_capacity.go`，`platform/worker/worker.go` | 按模型能力和供应商配置选择通道，租约核对并发，`database/generation_attempts.go` 按执行尝试记录渠道用量，成本和任务积分分别核对 |
+| 验证码短信 | `handlers_auth.go`、`handlers_guardian.go` → `app/auth.go`、`guardian.go` → `identity/sms*.go` 与 `platform/database/sms.go` | 迁移 000084。按用途预留短期窗口，锁外发送，确认后单次消费。通道约定见[外部集成说明](EXTERNAL_INTEGRATIONS.md) |
+| 文章与排期 | Admin `views/CmsView.vue`、`cms/schema.ts` → `app/cms_article.go`、`scheduler.go`、`cms/article.go`、`platform/database/cms*.go` | 迁移 000083。编辑和审核读取稿件，公开列表、详情和素材使用独立的 `article_publications`。按版号处理审核与到期发布 |
+| 作品发布与素材 | `media/access.go`、`snapshot_references.go`、`platform/database/editor_document_media.go`、`publication_media.go`、`publication_moderation*.go` | 迁移 000085、000087。复用素材时核对公开来源，发布时维护实际引用，审核时核对来源摘要与认领尝试。`publication_status_commands.go` 与 `content_commands_series.go` 处理重新上架和系列封面引用 |
+| 编辑器导出与任务恢复 | Studio `views/editor/useDocumentExport.ts`、`views/JobsView.vue`、`lib/api.ts` → `handlers_jobs.go` → `app/jobs.go`、`document_export.go`、`ai/request.go` | 通过 `/api/v1/jobs/estimate` 预估。文档导出按原请求键查询，任务重试按本次请求标识和 `retryOf` 查询。确认后核对价格、文档版号和任务来源，下载核对字节数与类型 |
+
+### 第五十一组　账号与权限
+
+| 功能 | 主要入口 | 业务边界 |
+|---|---|---|
+| 管理员账号 | Admin `views/AdminsView.vue`、`views/admins/commands.ts` → `handlers_admin_accounts.go` → `app/admin_accounts.go`、`identity/admin_account*.go`、`platform/database/admin_account*.go` | 迁移 000086。创建、编辑、变更角色、重置密码及冻结在身份事务内校验。通过 `GET /api/admin/v1/admins/commands/{requestKey}` 核对本人原操作 |
+| 登录与找回 | Site `pages/login.vue`、Studio `views/LoginView.vue`、`views/account/useSmsCode.ts`、`stores/session.ts` → `web/packages/api-client/src/identity.ts` | 校验会话完整性，恢复发码倒计时与找回流程。仅暂存短期进度与请求标识 |
+| 机构回执 | `platform/database/org_command_projection.go`、`operations_projection.go` | 按学校设置租户上下文，复核回执数量、归属和单条内容。跨机构重建后教师可继续登录 |
+
+### 第五十二组　作品批量管理
+
+| 功能 | 主要入口 | 业务边界 |
+|---|---|---|
+| 选择、移动和回收 | Studio `views/WorksView.vue`、`views/works/WorkBatchPanel.vue`、`useWorkBatch.ts`、`batch-commands.ts` | 当前页按作品 ID 选择，冻结原版本和逐项请求键。调用已有作品修改、软删除和命令回执接口，恢复记录按作者隔离 |
+| 批量导出 | Studio `views/works/useBatchExport.ts`、`batch-commands.ts` | 每次最多 10 份文档，逐项预估、确认和提交 `POST /api/v1/exports`。以请求键核对任务，失败与未提交条目可分别处理 |
+
 ## 1. 顶层结构
 
 ```text

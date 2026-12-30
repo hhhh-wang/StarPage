@@ -2,9 +2,13 @@ package ai
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
+
+// 合成与声音复刻使用固定服务端客户端，共用该供应商的并发额度。
+const SpeechProviderID = "starpage-audio"
 
 type ModelPatch struct {
 	Enabled            *bool     `json:"enabled"`
@@ -66,6 +70,9 @@ func PrepareModel(current ModelInfo, patch ModelPatch) (ModelInfo, error) {
 		if len(next.Capabilities) == 0 {
 			return current, errors.New("模型至少需要一项能力")
 		}
+	}
+	if next.Enabled && next.ProviderID != SpeechProviderID && slices.Contains(next.Capabilities, CapTTS) {
+		return current, errors.New("语音能力只能绑定星页音频网关")
 	}
 	return next, nil
 }

@@ -83,6 +83,7 @@ type persistedState struct {
 	AdminMFAEnrollments   map[string]identity.AdminMFAEnrollment        `json:"adminMfaEnrollments,omitempty"`
 	AdminAuthReceipts     map[string]identity.StoredAdminAuthentication `json:"adminAuthReceipts,omitempty"`
 	AdminMFACommands      map[string]identity.AdminMFACommandReceipt    `json:"adminMfaCommands,omitempty"`
+	AdminAccountCommands  map[string]identity.StoredAdminAccountCommand `json:"adminAccountCommands,omitempty"`
 	LoginFailures         map[string]loginFailure                       `json:"loginFailures"`
 	Organizations         map[string]*identity.Organization             `json:"organizations"`
 	OrgAdmins             map[string]*identity.OrgAdmin                 `json:"orgAdmins"`
@@ -116,6 +117,7 @@ type persistedState struct {
 	CardsByID           map[string]*cards.Card                        `json:"cardsById"`
 	Notaries            map[string]*notary.Record                     `json:"notaries"`
 	Voices              map[string]VoiceOption                        `json:"voices"`
+	VoiceClones         map[string]*personalVoice                     `json:"voiceClones,omitempty"`
 	Music               map[string]MusicOption                        `json:"music"`
 	Styles              map[string]StyleOption                        `json:"styles"`
 	DailyGrants         map[string]time.Time                          `json:"dailyGrants"`
@@ -125,6 +127,7 @@ type persistedState struct {
 
 	JobsByID      map[string]*ai.Job           `json:"jobsById"`
 	JobExecutions map[string]ai.Execution      `json:"jobExecutions,omitempty"`
+	CircuitEpochs map[string]string            `json:"circuitEpochs,omitempty"`
 	Providers     map[string]*ai.Provider      `json:"providers"`
 	Models        map[string]*ai.ModelInfo     `json:"models"`
 	Tools         map[string]ai.ToolDefinition `json:"tools"`
@@ -443,6 +446,10 @@ func (s *Service) startRuntime() {
 	go s.deletionLoop()
 	s.background.Add(1)
 	go s.schedulerLoop()
+	if s.voiceGateway != nil {
+		s.background.Add(1)
+		go s.voiceRevokeLoop()
+	}
 	s.background.Add(1)
 	go s.externalNotificationLoop()
 	if s.dispatchQueue != nil {
@@ -657,6 +664,7 @@ func (s *Service) collectStateLocked(artworkBodies, artifactBodies map[string][]
 		AdminMFAEnrollments:   s.adminMFAEnrollments,
 		AdminAuthReceipts:     s.adminAuthReceipts,
 		AdminMFACommands:      s.adminMFACommands,
+		AdminAccountCommands:  s.adminAccountCommands,
 		LoginFailures:         s.loginFailures,
 		Organizations:         s.organizations,
 		OrgAdmins:             s.orgAdmins,
@@ -689,6 +697,7 @@ func (s *Service) collectStateLocked(artworkBodies, artifactBodies map[string][]
 		CardsByID:             s.cardsByID,
 		Notaries:              s.notaries,
 		Voices:                s.voices,
+		VoiceClones:           s.voiceClones,
 		Music:                 s.music,
 		Styles:                s.styles,
 		DailyGrants:           s.dailyGrants,
@@ -697,6 +706,7 @@ func (s *Service) collectStateLocked(artworkBodies, artifactBodies map[string][]
 		PrintOrders:           s.printOrders,
 		JobsByID:              s.jobsByID,
 		JobExecutions:         s.jobExecutions,
+		CircuitEpochs:         s.providerEpochs,
 		Providers:             s.providers,
 		Models:                s.models,
 		Tools:                 s.tools,
@@ -788,6 +798,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.adminMFAEnrollments = ensureMap(state.AdminMFAEnrollments)
 	s.adminAuthReceipts = ensureMap(state.AdminAuthReceipts)
 	s.adminMFACommands = ensureMap(state.AdminMFACommands)
+	s.adminAccountCommands = ensureMap(state.AdminAccountCommands)
 	s.loginFailures = ensureMap(state.LoginFailures)
 	s.organizations = ensureMap(state.Organizations)
 	s.orgAdmins = ensureMap(state.OrgAdmins)
@@ -841,6 +852,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.cardsByID = ensureMap(state.CardsByID)
 	s.notaries = ensureMap(state.Notaries)
 	s.voices = ensureMap(state.Voices)
+	s.voiceClones = ensureMap(state.VoiceClones)
 	s.music = ensureMap(state.Music)
 	s.styles = ensureMap(state.Styles)
 	s.dailyGrants = ensureMap(state.DailyGrants)
@@ -849,6 +861,7 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.printOrders = ensureMap(state.PrintOrders)
 	s.jobsByID = ensureMap(state.JobsByID)
 	s.jobExecutions = ensureMap(state.JobExecutions)
+	s.providerEpochs = ensureMap(state.CircuitEpochs)
 	s.providers = ensureMap(state.Providers)
 	s.models = ensureMap(state.Models)
 	s.tools = ensureMap(state.Tools)

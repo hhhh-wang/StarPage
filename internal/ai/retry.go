@@ -31,5 +31,8 @@ func RetryInput(job Job) (CreateJobInput, error) {
 		input.Parameters = map[string]any{}
 	}
 	input.Tool, _ = input.Parameters["tool"].(string)
+	if input.Tool == "voice-clone" {
+		return CreateJobInput{}, errors.New("请在语音克隆页面重新确认授权并录制本人声音")
+	}
 	return input, nil
 }

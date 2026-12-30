@@ -974,6 +974,11 @@ func (s *Service) patchSeriesMemory(userID, seriesID string, input SeriesPatch) 
 			return nil, apperr.BadRequest("系列至少需要一部作品才能发布")
 		}
 	}
+	if next.Status == content.StatusPublished && (input.Status != nil || input.CoverURL != nil) {
+		if err := s.ensurePublicMediaLocked(userID, []any{next.CoverURL}); err != nil {
+			return nil, err
+		}
+	}
 	*series = next
 	s.markDirtyLocked()
 	result := copyValue(*series)

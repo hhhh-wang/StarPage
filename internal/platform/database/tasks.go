@@ -107,36 +107,65 @@ func (s *StateStore) ClaimWorkerTask(ctx context.Context, workerID string, lease
 	if workerID == "" {
 		return nil, errors.New("worker identity is required")
 	}
-	row := s.pool.QueryRow(ctx, `
-		WITH candidate AS (
-			SELECT id
-			FROM async_worker_tasks
-			WHERE (status = 'queued' AND available_at <= clock_timestamp())
-			   OR (status = 'running' AND lease_until IS NOT NULL AND lease_until < clock_timestamp())
-			ORDER BY available_at, created_at
-			FOR UPDATE SKIP LOCKED
-			LIMIT 1
-		)
+	full := []string{}
+	for {
+		task, blocked, err := s.claimWorkerTask(ctx, workerID, lease, full)
+		if err != nil {
+			return nil, fmt.Errorf("claim worker task: %w", err)
+		}
+		if blocked == "" {
+			return task, nil
+		}
+		// 满载时先释放该供应商和候选行的锁，再查其他供应商。原任务的顺序、租约和尝试次数均保留。
+		full = append(full, blocked)
+	}
+}
+
+func (s *StateStore) claimWorkerTask(ctx context.Context, workerID string, lease time.Duration, full []string) (*WorkerTask, string, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, "", err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	id, provider, limited, err := workerCandidate(ctx, tx, full)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if limited {
+		available, err := providerCapacityAvailable(ctx, tx, provider, "")
+		if err != nil {
+			return nil, "", err
+		}
+		if !available {
+			return nil, provider, nil
+		}
+	}
+	row := tx.QueryRow(ctx, `
 		UPDATE async_worker_tasks task
 		SET status = 'running',
+			payload = CASE WHEN task.kind='ai_job' AND jsonb_typeof(task.payload)='object'
+				THEN jsonb_set(task.payload,'{_workerLease}',jsonb_build_object('provider',$4::text))
+				ELSE task.payload END,
 			attempts = task.attempts + 1,
 			lease_until = clock_timestamp() + ($2::double precision * interval '1 second'),
 			worker_id = $1,
-			updated_at = now()
-		FROM candidate
-		WHERE task.id = candidate.id
-		RETURNING task.id, task.kind, task.payload, task.status, task.attempts,
+			updated_at = clock_timestamp()
+		WHERE task.id = $3
+		RETURNING task.id, task.kind, `+workerPayload+`, task.status, task.attempts,
 			task.available_at, task.lease_until, task.worker_id, task.last_error`,
-		workerID+"/"+idgen.New("lease"), lease.Seconds())
+		workerID+"/"+idgen.New("lease"), lease.Seconds(), id, provider)
 	var task WorkerTask
 	if err := row.Scan(&task.ID, &task.Kind, &task.Payload, &task.Status, &task.Attempts,
 		&task.AvailableAt, &task.LeaseUntil, &task.WorkerID, &task.LastError); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("claim worker task: %w", err)
+		return nil, "", err
 	}
-	return &task, nil
+	if err := tx.Commit(ctx); err != nil {
+		return nil, "", err
+	}
+	return &task, "", nil
 }
 
 func (s *StateStore) CompleteWorkerTask(ctx context.Context, id, leaseToken, status, lastError string) error {
@@ -148,8 +177,9 @@ func (s *StateStore) CompleteWorkerTask(ctx context.Context, id, leaseToken, sta
 	}
 	command, err := s.pool.Exec(ctx, `
 		UPDATE async_worker_tasks
-		SET status = $2, lease_until = NULL, last_error = $3, updated_at = now()
-		WHERE id = $1 AND worker_id=$4 AND status='running' AND lease_until>clock_timestamp()`,
+		SET status = $2, lease_until = NULL, payload=`+workerPayload+`, last_error = $3, updated_at = now()
+		WHERE id = $1 AND worker_id=$4 AND status='running' AND lease_until>clock_timestamp()
+		  AND NOT (`+workerCalling+`)`,
 		id, status, lastError, leaseToken)
 	if err != nil {
 		return fmt.Errorf("complete worker task: %w", err)
@@ -167,10 +197,16 @@ func (s *StateStore) RequeueWorkerTask(ctx context.Context, id, leaseToken strin
 	if delay < 0 {
 		delay = 0
 	}
+	// HTTP 等待中断并不保证 API 的上游调用已退出。仍在调用时保留本次租约，交给退出方重排。
 	command, err := s.pool.Exec(ctx, `
 		UPDATE async_worker_tasks
-		SET status = 'queued', available_at = clock_timestamp() + ($2::double precision * interval '1 second'), lease_until = NULL,
-			worker_id = '', last_error = $3, updated_at = now()
+		SET status = CASE WHEN `+workerCalling+` THEN 'running' ELSE 'queued' END,
+			lease_until = CASE WHEN `+workerCalling+` THEN lease_until ELSE NULL END,
+			worker_id = CASE WHEN `+workerCalling+` THEN worker_id ELSE '' END,
+			payload = CASE WHEN `+workerCalling+` THEN jsonb_set(payload,'{_workerLease,phase}','"requeue"')
+				ELSE `+workerPayload+` END,
+			available_at = clock_timestamp() + ($2::double precision * interval '1 second'),
+			last_error = $3, updated_at = now()
 		WHERE id = $1 AND worker_id=$4 AND status='running' AND lease_until>clock_timestamp()`,
 		id, delay.Seconds(), lastError, leaseToken)
 	if err != nil {

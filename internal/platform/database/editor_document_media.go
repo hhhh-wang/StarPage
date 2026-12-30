@@ -46,21 +46,28 @@ func prepareDocumentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.
 		for _, asset := range source.rows {
 			protective := media.ReferencesAsset(structured, asset)
 			access := media.ReferencesAsset(mediaValues, asset)
-			if !protective && !access {
+			if !access && (!protective || asset.OwnerID != user.ID) {
 				continue
 			}
-			if source.kind == media.ResourceAsset {
-				var deleted bool
-				if err := tx.QueryRow(ctx, `SELECT owner_id,CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE status END,deleted_at IS NOT NULL FROM assets WHERE id=$1 FOR SHARE`, asset.ID).Scan(&asset.OwnerID, &asset.Status, &deleted); err != nil {
+			// 领域命令已持有状态提交锁。跨作者素材只锁定供读取的资源投影，不要求作者对原文件具备写权限。
+			if source.kind == media.ResourceAsset && asset.OwnerID == user.ID {
+				if err := tx.QueryRow(ctx, `SELECT CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE status END
+ FROM assets WHERE id=$1 AND owner_id=$2 FOR SHARE`, asset.ID, user.ID).Scan(&asset.Status); err != nil {
 					return nil, err
-				}
-				if deleted || asset.Status == "deleted" {
-					return nil, apperr.Conflict("文档包含已删除素材，请重新选择素材")
 				}
 			} else {
-				if err := tx.QueryRow(ctx, `SELECT owner_id,status FROM media_access_resources WHERE kind='artwork' AND id=$1 FOR SHARE`, asset.ID).Scan(&asset.OwnerID, &asset.Status); err != nil {
+				var status string
+				err := tx.QueryRow(ctx, `SELECT status FROM media_access_resources
+ WHERE kind=$1 AND id=$2 AND owner_id=$3 FOR SHARE`, source.kind, asset.ID, asset.OwnerID).Scan(&status)
+				if errors.Is(err, pgx.ErrNoRows) || err == nil && status != asset.Status {
+					return nil, apperr.Conflict("素材状态已变化，请重新选择素材")
+				}
+				if err != nil {
 					return nil, err
 				}
+			}
+			if asset.Status == "deleted" {
+				return nil, apperr.Conflict("文档包含已删除素材，请重新选择素材")
 			}
 			if access && asset.OwnerID != user.ID {
 				var allowed bool

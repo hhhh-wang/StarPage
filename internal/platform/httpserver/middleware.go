@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
+	"github.com/hhhh-wang/starpage/internal/platform/database"
 	"github.com/hhhh-wang/starpage/internal/platform/worker"
 )
 
@@ -322,9 +323,24 @@ func (s *server) persistMutations(next http.Handler) http.Handler {
 	buffered := persistBeforeResponse(next, func(ctx context.Context) error {
 		return s.service.PersistStateMutation(ctx)
 	}, s.logger, func(ctx context.Context) error {
+		database.DiscardSMSConsumption(ctx)
 		return s.service.PersistFailedStateMutation(ctx)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			switch r.URL.Path {
+			case "/api/v1/auth/sms/send", "/api/v1/me/guardian-consent/request-code":
+				// 刷新维护状态后释放全站写入口。发码按已提交的账号信息单独处理。
+				if err := s.service.RefreshCommittedState(r.Context()); err != nil {
+					writeError(w, r, err)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			case "/api/v1/auth/login", "/api/v1/auth/password/reset", "/api/v1/me/guardian-consent":
+				r = r.WithContext(database.WithSMSConsumption(r.Context()))
+			}
+		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			if strings.HasPrefix(r.URL.Path, "/internal/jobs/") {

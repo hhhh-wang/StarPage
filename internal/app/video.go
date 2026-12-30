@@ -207,6 +207,19 @@ func videoPublicationPages(project *video.Project) []editor.Page {
 	return pages
 }
 
+const maxVideoStoryboardShots = 7
+
+func videoStoryboardParagraphs(project *video.Project, prompt, title string) []string {
+	paragraphs := splitStoryParagraphs(project.Script)
+	if len(paragraphs) == 0 {
+		paragraphs = splitStoryParagraphs(prompt)
+	}
+	if len(paragraphs) == 0 {
+		return []string{firstNonEmpty(project.Theme, title, "一段新的星光旅程")}
+	}
+	return paragraphs[:min(len(paragraphs), maxVideoStoryboardShots)]
+}
+
 func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters map[string]any, prepared *gatewayResult) (map[string]any, error) {
 	work := s.works[workID]
 	if work == nil || work.Type != content.WorkTypeVideo {
@@ -230,7 +243,7 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 			Language: "zh-CN",
 		}
 		generated := storyResult{}
-		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
+		if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
 			generated.Story = gateway.Story
 			generated.Synopsis = gateway.Synopsis
 			generated.Moral = gateway.Moral
@@ -254,21 +267,12 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 			"workType": "video",
 		}, nil
 	case "storyboard":
-		paragraphs := splitStoryParagraphs(project.Script)
-		if len(paragraphs) == 0 {
-			paragraphs = splitStoryParagraphs(prompt)
-		}
-		if len(paragraphs) == 0 {
-			paragraphs = []string{firstNonEmpty(project.Theme, work.Title, "一段新的星光旅程")}
-		}
-		if len(paragraphs) > 7 {
-			paragraphs = paragraphs[:7]
-		}
+		paragraphs := videoStoryboardParagraphs(project, prompt, work.Title)
 		gatewayShots := []content.Shot{}
 		gatewayImages := []string{}
-		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
+		if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
 			gatewayShots = gateway.Shots
-			gatewayImages = gatewayImageURLs(gateway.Images)
+			gatewayImages = gateway.Images
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway video storyboard failed; using local generator", "error", gatewayErr)
 		}
@@ -341,12 +345,8 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 		ratio := video.NormalizeProjectRatio(firstNonEmpty(stringParameter(parameters, "ratio", ""), project.Ratio))
 		imagePrompt := firstNonEmpty(prompt, target.Prompt, target.Visual, target.Narration)
 		imageURL := ""
-		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
-			if images := gatewayImageURLs(gateway.Images); len(images) > 0 {
-				imageURL = images[0]
-			} else if images := gatewayImageURLs([]string{gateway.ImageURL}); len(images) > 0 {
-				imageURL = images[0]
-			}
+		if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
+			imageURL = gateway.Images[0]
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway video shot failed; using local generator", "error", gatewayErr)
 		}
@@ -367,12 +367,8 @@ func (s *Service) generateVideoLocked(ownerID, workID, prompt string, parameters
 	case "cover":
 		coverPrompt := firstNonEmpty(prompt, project.CoverTitle, work.Title)
 		imageURL := ""
-		if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
-			if images := gatewayImageURLs(gateway.Images); len(images) > 0 {
-				imageURL = images[0]
-			} else if images := gatewayImageURLs([]string{gateway.ImageURL}); len(images) > 0 {
-				imageURL = images[0]
-			}
+		if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
+			imageURL = gateway.Images[0]
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway video cover failed; using local generator", "error", gatewayErr)
 		}
@@ -400,11 +396,8 @@ func (s *Service) generateStandaloneVideoImages(ownerID, prompt string, paramete
 	ratio := video.NormalizeProjectRatio(stringParameter(parameters, "ratio", content.RatioLandscape))
 	style := stringParameter(parameters, "style", "治愈手绘")
 	images := []string{}
-	if gateway, gatewayErr := decodeGatewayResult(prepared); gatewayErr == nil {
-		images = gatewayImageURLs(gateway.Images)
-		if len(images) == 0 && gateway.ImageURL != "" {
-			images = gatewayImageURLs([]string{gateway.ImageURL})
-		}
+	if gateway, gatewayErr := prepared.output(); gatewayErr == nil {
+		images = gateway.Images
 		if len(images) > count {
 			images = images[:count]
 		}

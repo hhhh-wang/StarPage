@@ -656,7 +656,7 @@ func (s *Service) seedProviders() {
 		{ID: "starpage-text", Name: "星页文本网关", Kind: "text", BaseURL: "gateway://text", KeyConfigured: true, Status: "healthy", Priority: 1, Capacity: 80, Models: []string{"starpage-story-v1", "starpage-chat-v2"}, LastCheckedAt: now},
 		{ID: "starpage-image", Name: "星页图像网关", Kind: "image", BaseURL: "gateway://image", KeyConfigured: true, Status: "healthy", Priority: 1, Capacity: 60, Models: []string{"starpage-illustration-v2", "starpage-edit-v1"}, LastCheckedAt: now},
 		{ID: "starpage-video", Name: "星页视频网关", Kind: "video", BaseURL: "gateway://video", KeyConfigured: true, Status: "degraded", Priority: 2, Capacity: 20, Models: []string{"starpage-motion-v1"}, LastCheckedAt: now.Add(-12 * time.Minute)},
-		{ID: "starpage-audio", Name: "星页音频网关", Kind: "audio", BaseURL: "gateway://audio", KeyConfigured: true, Status: "healthy", Priority: 1, Capacity: 40, Models: []string{"starpage-narration-v1"}, LastCheckedAt: now},
+		{ID: ai.SpeechProviderID, Name: "星页音频网关", Kind: "audio", BaseURL: "gateway://audio", KeyConfigured: true, Status: "healthy", Priority: 1, Capacity: 40, Models: []string{"starpage-narration-v1"}, LastCheckedAt: now},
 	}
 	for _, provider := range providers {
 		item := provider
@@ -668,7 +668,7 @@ func (s *Service) seedProviders() {
 		{ID: "starpage-illustration-v2", ProviderID: "starpage-image", Name: "星页插画 2.0", Capabilities: []string{ai.CapImage, ai.CapPageImage, ai.CapCharacter}, Enabled: true, Weight: 90, UpstreamCostMicros: 1500000},
 		{ID: "starpage-edit-v1", ProviderID: "starpage-image", Name: "星页图像编辑 1.0", Capabilities: []string{ai.CapImageEdit}, Enabled: true, Weight: 70, UpstreamCostMicros: 900000},
 		{ID: "starpage-motion-v1", ProviderID: "starpage-video", Name: "星页动态 1.0", Capabilities: []string{ai.CapVideo}, Enabled: true, Weight: 50, UpstreamCostMicros: 8000000},
-		{ID: "starpage-narration-v1", ProviderID: "starpage-audio", Name: "星页旁白 1.0", Capabilities: []string{ai.CapTTS}, Enabled: true, Weight: 90, UpstreamCostMicros: 100000},
+		{ID: "starpage-narration-v1", ProviderID: ai.SpeechProviderID, Name: "星页旁白 1.0", Capabilities: []string{ai.CapTTS}, Enabled: true, Weight: 90, UpstreamCostMicros: 100000},
 	}
 	for _, model := range models {
 		item := model

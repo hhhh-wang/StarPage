@@ -225,6 +225,7 @@ func (s *Service) processDueDeletions() {
 			continue
 		}
 		originalPhone := user.Phone
+		s.revokeOwnerVoicesLocked(userID, "")
 		user.Status = identity.StatusDisabled
 		user.Phone = "deleted_" + user.ID
 		user.Email = ""

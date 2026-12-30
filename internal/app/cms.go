@@ -15,7 +15,6 @@ import (
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
-	"github.com/hhhh-wang/starpage/internal/platform/timestamp"
 )
 
 var articleHTMLPolicy = func() *bluemonday.Policy {
@@ -66,18 +65,7 @@ func (s *Service) HomePage() *HomePage {
 		}
 	}
 	sort.SliceStable(banners, func(i, j int) bool { return banners[i].Sort < banners[j].Sort })
-	articles := make([]cms.Article, 0)
-	for _, article := range s.articles {
-		if article.Status == "published" {
-			item := copyValue(*article)
-			item.Content = ""
-			articles = append(articles, item)
-		}
-	}
-	sort.SliceStable(articles, func(i, j int) bool { return articles[i].PublishedAt.After(articles[j].PublishedAt) })
-	if len(articles) > 3 {
-		articles = articles[:3]
-	}
+	articles := s.articlesLocked("", "", 1, 3).Items
 	activities := make([]cms.Activity, 0)
 	for _, activity := range s.activities {
 		if activity.Featured && activity.Status == "published" {
@@ -133,6 +121,12 @@ func (s *Service) HomePage() *HomePage {
 }
 
 func (s *Service) Articles(articleType, query string, page, pageSize int) *ArticleList {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.articlesLocked(articleType, query, page, pageSize)
+}
+
+func (s *Service) articlesLocked(articleType, query string, page, pageSize int) *ArticleList {
 	if page <= 0 {
 		page = 1
 	}
@@ -140,11 +134,10 @@ func (s *Service) Articles(articleType, query string, page, pageSize int) *Artic
 		pageSize = 9
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	items := make([]cms.Article, 0)
-	for _, article := range s.articles {
-		if article.Status != "published" {
+	for _, current := range s.articles {
+		article := current.Publication()
+		if article == nil {
 			continue
 		}
 		if articleType != "" && articleType != "all" && article.Type != articleType {
@@ -153,10 +146,7 @@ func (s *Service) Articles(articleType, query string, page, pageSize int) *Artic
 		if query != "" && !strings.Contains(strings.ToLower(article.Title+" "+article.Summary+" "+strings.Join(article.Tags, " ")), query) {
 			continue
 		}
-		item := copyValue(*article)
-		item.Content = ""
-		item.Summary = articleTextPolicy.Sanitize(item.Summary)
-		items = append(items, item)
+		items = append(items, *article)
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		if !items[i].PublishedAt.Equal(items[j].PublishedAt) {
@@ -180,18 +170,34 @@ func (s *Service) Articles(articleType, query string, page, pageSize int) *Artic
 	if end > total {
 		end = total
 	}
-	return &ArticleList{Items: items[start:end], Total: total, Page: page, PageSize: pageSize}
+	items = items[start:end]
+	for i := range items {
+		sanitizePublicArticle(&items[i], false)
+	}
+	return &ArticleList{Items: items, Total: total, Page: page, PageSize: pageSize}
+}
+
+func sanitizePublicArticle(article *cms.Article, detail bool) {
+	article.Revision = 0
+	article.Summary = articleTextPolicy.Sanitize(article.Summary)
+	if detail {
+		article.Content = articleHTMLPolicy.Sanitize(article.Content)
+	} else {
+		article.Content = ""
+	}
 }
 
 func (s *Service) Article(slug string) (*cms.Article, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, article := range s.articles {
-		if article.Status == "published" && (article.Slug == slug || article.ID == slug) {
-			result := copyValue(*article)
-			result.Content = articleHTMLPolicy.Sanitize(result.Content)
-			result.Summary = articleTextPolicy.Sanitize(result.Summary)
-			return &result, nil
+	if article := s.articles[slug].Publication(); article != nil {
+		sanitizePublicArticle(article, true)
+		return article, nil
+	}
+	for _, current := range s.articles {
+		if article := current.Publication(); article != nil && strings.EqualFold(article.Slug, slug) {
+			sanitizePublicArticle(article, true)
+			return article, nil
 		}
 	}
 	return nil, apperr.NotFound("文章不存在")
@@ -341,177 +347,6 @@ func (s *Service) KidsHome() map[string]any {
 			"publishPolicy": "公开作品需家长或教师授权",
 		},
 	}
-}
-
-func (s *Service) AdminArticles(actor identity.Actor) []cms.Article {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	result := make([]cms.Article, 0, len(s.articles))
-	for _, article := range s.articles {
-		item := copyValue(*article)
-		item.Content = articleHTMLPolicy.Sanitize(item.Content)
-		item.Summary = articleTextPolicy.Sanitize(item.Summary)
-		result = append(result, item)
-	}
-	sort.SliceStable(result, func(i, j int) bool { return result[i].UpdatedAt.After(result[j].UpdatedAt) })
-	return result
-}
-
-func (s *Service) UpsertArticle(actor identity.Actor, input cms.Article) (*cms.Article, error) {
-	return s.SaveArticle(actor, cms.ArticleInput{Article: input})
-}
-func (s *Service) SaveArticle(actor identity.Actor, request cms.ArticleInput) (*cms.Article, error) {
-	input := request.Article
-	if err := cms.ValidateArticle(input); err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.write")
-	if permissionErr != nil {
-		return nil, permissionErr
-	}
-	if strings.TrimSpace(input.Title) == "" {
-		return nil, apperr.BadRequest("文章标题不能为空")
-	}
-	status := strings.ToLower(strings.TrimSpace(firstNonEmpty(input.Status, "draft")))
-	switch status {
-	case "draft", "review", "published", "scheduled", "rejected":
-	default:
-		return nil, apperr.BadRequest("文章状态需为 draft、review、published、scheduled 或 rejected")
-	}
-	if status == "published" || status == "scheduled" {
-		if !identity.HasAdminPermission(actor.Role, "cms.review") && !identity.HasAdminPermission(actor.Role, "cms.publish") {
-			return nil, apperr.Forbidden("独立审核已启用，请保存为 review 后由审核员发布")
-		}
-	}
-	if status == "rejected" && !identity.HasAdminPermission(actor.Role, "cms.review") {
-		return nil, apperr.Forbidden("驳回状态只能由审核员设置")
-	}
-	if status == "scheduled" && (input.ScheduledAt == nil || !input.ScheduledAt.After(time.Now().UTC())) {
-		return nil, apperr.BadRequest("定时发布需要填写未来时间")
-	}
-	now := time.Now().UTC()
-	var article *cms.Article
-	if input.ID != "" {
-		article = s.articles[input.ID]
-		if article == nil {
-			return nil, apperr.NotFound("文章不存在")
-		}
-		if request.ExpectedUpdatedAt != nil && !timestamp.Matches(*request.ExpectedUpdatedAt, article.UpdatedAt) {
-			return nil, apperr.Conflict("文章已变化，请重新读取后核对")
-		}
-	}
-	if article == nil {
-		article = &cms.Article{
-			ID: idgen.New("art"), CreatedAt: now,
-			AuthorID: actor.AdminID, AuthorName: firstNonEmpty(actor.DisplayName, actor.AdminID),
-		}
-	}
-	slug := firstNonEmpty(strings.TrimSpace(input.Slug), strings.ToLower(strings.ReplaceAll(article.ID, "_", "-")))
-	for _, other := range s.articles {
-		if other.ID != article.ID && strings.EqualFold(other.Slug, slug) {
-			return nil, apperr.Conflict("文章短链接已存在")
-		}
-	}
-	previousTime := article.UpdatedAt
-	copy := copyValue(*article)
-	article = &copy
-	article.Title = strings.TrimSpace(input.Title)
-	article.Type = firstNonEmpty(input.Type, cms.ArticleBlog)
-	article.Slug = slug
-	article.Summary = strings.TrimSpace(articleTextPolicy.Sanitize(input.Summary))
-	article.Content = articleHTMLPolicy.Sanitize(input.Content)
-	article.CoverURL = strings.TrimSpace(input.CoverURL)
-	article.Tags = cms.NormalizeArticleTags(input.Tags)
-	article.SEOKeywords = strings.TrimSpace(input.SEOKeywords)
-	article.Status = status
-	article.UpdatedAt = timestamp.Next(previousTime, now)
-	// 定时发布：scheduled + 未来时间进入待发布，到点由调度循环转为 published。
-	if input.ScheduledAt != nil && (article.Status == "review" || article.Status == "scheduled" || article.Status == "published") {
-		scheduledAt := input.ScheduledAt.UTC()
-		if article.Status == "published" && scheduledAt.After(now) {
-			article.Status = "scheduled"
-		}
-		if scheduledAt.After(now) {
-			article.ScheduledAt = &scheduledAt
-		} else {
-			article.ScheduledAt = nil
-		}
-	} else {
-		article.ScheduledAt = nil
-	}
-	if article.Status == "review" {
-		article.SubmittedAt = &now
-		article.ReviewedAt = nil
-		article.ReviewedBy = ""
-		article.ReviewNote = ""
-	}
-	if article.Status == "published" && article.PublishedAt.IsZero() {
-		article.PublishedAt = now
-	}
-	s.articles[article.ID] = article
-	s.auditLocked(actor, "admin.cms.article.save", "article", article.ID, "保存文章《"+article.Title+"》")
-	s.markDirtyLocked()
-	result := copyValue(*article)
-	return &result, nil
-}
-
-type ArticleReviewInput struct {
-	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
-	Action            string     `json:"action"`
-	Note              string     `json:"note"`
-}
-
-func (s *Service) ReviewArticle(actor identity.Actor, articleID string, input ArticleReviewInput) (*cms.Article, error) {
-	action := strings.ToLower(strings.TrimSpace(input.Action))
-	if action != "approve" && action != "reject" {
-		return nil, apperr.BadRequest("审核动作需为 approve 或 reject")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	actor, permissionErr := s.contentAdminActorLocked(actor, "cms.review")
-	if permissionErr != nil {
-		return nil, permissionErr
-	}
-	note, err := identity.AdministrationReason(input.Note)
-	if err != nil {
-		return nil, apperr.BadRequest(err.Error())
-	}
-	article := s.articles[articleID]
-	if article == nil {
-		return nil, apperr.NotFound("文章不存在")
-	}
-	if article.Status != "review" {
-		return nil, apperr.Conflict("只有待审核文章可以审核")
-	}
-	if input.ExpectedUpdatedAt != nil && !timestamp.Matches(*input.ExpectedUpdatedAt, article.UpdatedAt) {
-		return nil, apperr.Conflict("文章正文已更新，请重新预览后审核")
-	}
-	now := time.Now().UTC()
-	beforeStatus := article.Status
-	if action == "approve" {
-		if article.ScheduledAt != nil && article.ScheduledAt.After(now) {
-			article.Status = "scheduled"
-		} else {
-			article.Status = "published"
-			article.PublishedAt = now
-			article.ScheduledAt = nil
-		}
-	} else {
-		article.Status = "rejected"
-		article.ScheduledAt = nil
-	}
-	article.ReviewedAt = &now
-	article.ReviewedBy = firstNonEmpty(actor.DisplayName, actor.AdminID)
-	article.ReviewNote = note
-	article.UpdatedAt = cms.NextSubmissionTime(article.UpdatedAt, now)
-	s.auditChangeLocked(actor, "admin.cms.article.review", "article", article.ID, "审核文章《"+article.Title+"》",
-		map[string]any{"status": beforeStatus},
-		map[string]any{"status": article.Status, "note": article.ReviewNote})
-	s.markDirtyLocked()
-	result := copyValue(*article)
-	return &result, nil
 }
 
 func (s *Service) AdminActivities(actor identity.Actor) []cms.Activity {

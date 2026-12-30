@@ -25,6 +25,17 @@ func GenerationRequest(input CreateJobInput) (string, string, error) {
 	return key, hex.EncodeToString(digest[:]), nil
 }
 
+func (input CreateJobInput) MatchesRequest(job *Job, digest string) bool {
+	if job.RequestHash != digest || job.ID == input.RetryOf {
+		return false
+	}
+	if job.RetryOf == input.RetryOf {
+		return true
+	}
+	// 旧版用户重试没有保存来源 ID，也不接收价格和版本确认。
+	return job.RetryOf == "" && input.ExpectedCost == nil && input.ExpectedRevision == nil && input.AdminRetry == nil
+}
+
 func RequestKeyFromTrace(input CreateJobInput) string {
 	targets := []string{input.RequestID, input.WorkID, input.Capability, input.Tool}
 	if input.AdminRetry != nil {

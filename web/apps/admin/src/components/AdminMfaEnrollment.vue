@@ -169,7 +169,7 @@ onBeforeUnmount(() => { disposed = true; generation++; release(); if (timer !== 
   color: var(--a-violet-active);
   font-size: 13px;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .admin-mfa-expiry.expiring { color: var(--a-amber); background: var(--a-amber-soft); }
@@ -191,7 +191,7 @@ onBeforeUnmount(() => { disposed = true; generation++; release(); if (timer !== 
 .admin-mfa-secret > span { color: var(--a-body); font-weight: 600; }
 .admin-mfa-secret code {
   font-family: var(--font-ui);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
   font-size: 17px;
   line-height: 1.7;
   font-weight: 700;
@@ -207,7 +207,7 @@ onBeforeUnmount(() => { disposed = true; generation++; release(); if (timer !== 
   min-height: 46px;
   letter-spacing: .24em;
   font-size: 18px;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .admin-mfa-enrollment input::placeholder { letter-spacing: normal; font-size: 14px; }

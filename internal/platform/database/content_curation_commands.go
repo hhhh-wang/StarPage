@@ -80,7 +80,7 @@ func applyContentCurationCommand(ctx context.Context, tx pgx.Tx, actor identity.
 	if err := writeContentCommandSeries(ctx, tx, next); err != nil {
 		return nil, nil, err
 	}
-	if input.SeriesCurationPatch.Status != nil && next.Status != series.Status {
+	if input.SeriesCurationPatch.Status != nil && (next.Status != series.Status || next.Status == content.StatusPublished) {
 		if err := syncContentCommandMedia(ctx, tx, owner, "series", next.ID, &next); err != nil {
 			return nil, nil, err
 		}

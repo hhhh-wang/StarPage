@@ -25,6 +25,13 @@ type TaskStore interface {
 	RequeueWorkerTask(context.Context, string, string, time.Duration, string) error
 }
 
+type GenerationStore interface {
+	TaskStore
+	BeginWorkerGeneration(ctx context.Context, ownerID, provider string) (deadline time.Time, running bool, err error)
+	WorkerGenerationWindow(context.Context, string) (deadline time.Time, running bool, err error)
+	FinishWorkerGeneration(context.Context) error
+}
+
 type Runner struct {
 	Store     TaskStore
 	APIURL    string
@@ -52,6 +59,9 @@ type Processor interface {
 const ProcessTimeout = ai.ExportTimeout + 30*time.Second
 
 const maxTaskAttempts = 20
+
+// 业务取消已提交，仅本次供应商回执未确认。独立 Worker 与进程内执行共用此信号。
+const CanceledUsageUnconfirmedCode = 1508
 
 func (r *Runner) Run(ctx context.Context, poll time.Duration) error {
 	if r == nil || r.Store == nil {
@@ -106,6 +116,9 @@ func (r *Runner) RunOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		if statusCode == http.StatusConflict {
 			return true, err
+		}
+		if errors.Is(err, database.ErrCanceledUsageUnconfirmed) {
+			return true, errors.Join(err, r.complete(ctx, task, ai.JobCanceled, database.ErrCanceledUsageUnconfirmed.Error()))
 		}
 		delay := retryDelay(task.Attempts)
 		return true, r.requeue(ctx, task, delay, err.Error())
@@ -215,6 +228,9 @@ func (r *Runner) postJobAction(ctx context.Context, jobID, leaseToken, action st
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, response.StatusCode, fmt.Errorf(" decode worker API response: %w", err)
+	}
+	if action == "process" && response.StatusCode == http.StatusServiceUnavailable && envelope.Code == CanceledUsageUnconfirmedCode {
+		return nil, response.StatusCode, database.ErrCanceledUsageUnconfirmed
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 || envelope.Code != 0 {
 		return nil, response.StatusCode, fmt.Errorf("worker API returned %d: %s", response.StatusCode, envelope.Message)

@@ -199,6 +199,9 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 	if err != nil {
 		return fmt.Errorf("save application state: %w", err)
 	}
+	if err := revalidateSMSConsumption(ctx, tx, false); err != nil {
+		return err
+	}
 	if !hasState {
 		versions, _, _, err = readProjectionVersions(ctx, tx, false)
 		if err != nil {
@@ -372,6 +375,9 @@ func (s *StateStore) saveState(ctx context.Context, schemaVersion int, payload [
 		return err
 	}
 	if err := commitDispatchStep(ctx, tx); err != nil {
+		return err
+	}
+	if err := revalidateSMSConsumption(ctx, tx, true); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

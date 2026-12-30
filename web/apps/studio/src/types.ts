@@ -319,6 +319,7 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancele
 export type Job = {
 	requestId?: string;
 	requestKey?: string;
+  retryOf?: string;
   id: string;
   ownerId: string;
   workId?: string;
@@ -351,6 +352,7 @@ export type JobList = {
 
 export type JobEstimate = {
   capability: string;
+  revision?: number;
   tool?: string;
   name: string;
   provider: string;
@@ -364,6 +366,7 @@ export type JobEstimate = {
   sufficient: boolean;
   canRun: boolean;
   blockedReason?: string;
+  localPreview?: boolean;
   queueName: string;
   estimatedSeconds: number;
 };
@@ -380,6 +383,7 @@ export type Tool = {
   accent: string;
   inputs: string[];
   enabled: boolean;
+  runMode?: "local-preview" | "unavailable";
 };
 
 export type PromptPreset = {
@@ -403,6 +407,25 @@ export type Voice = {
   style: string;
   previewText: string;
   premium: boolean;
+  personal?: boolean;
+};
+
+export type PersonalVoice = {
+  id: string;
+  name: string;
+  jobId: string;
+  agreementVersion: string;
+  consentedAt: string;
+  createdAt: string;
+  available: boolean;
+};
+
+export type VoiceLibrary = {
+  enabled: boolean;
+  reason?: string;
+  agreementVersion: string;
+  agreementText: string;
+  items: PersonalVoice[];
 };
 
 export type Music = {

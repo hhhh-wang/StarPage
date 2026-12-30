@@ -967,15 +967,32 @@ func (s *server) adminArticles(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, r, http.StatusOK, catalog.Articles)
 }
 
+func (s *server) adminArticle(w http.ResponseWriter, r *http.Request) {
+	articleID, err := requirePathParam(r, "articleID")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	article, appErr := s.service.AdminArticleContext(r.Context(), actorFrom(r), articleID)
+	if appErr != nil {
+		writeError(w, r, appErr)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, article)
+}
+
 func (s *server) adminUpsertArticle(w http.ResponseWriter, r *http.Request) {
 	input, err := decodeJSON[cms.ArticleInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if articleID := pathParam(r, "articleID"); articleID != "" {
-		input.ID = articleID
+	articleID := pathParam(r, "articleID")
+	if input.ID != "" && input.ID != articleID {
+		writeError(w, r, apperr.BadRequest("文章标识与保存入口不一致，请重新打开文章"))
+		return
 	}
+	input.ID = articleID
 	article, appErr := s.service.SaveArticle(actorFrom(r), input)
 	if appErr != nil {
 		writeError(w, r, appErr)

@@ -191,9 +191,11 @@ onBeforeUnmount(() => { loadVersion++; recentVersion++; });
               <p>{{ tool.description }}</p>
               <div class="tool-info">
                 <span>{{ tool.category }}</span>
-                <span v-if="tool.key === 'voice-clone'">暂未开放</span>
-                <span v-else-if="tool.inputs.includes('image')">需参考图</span>
-                <span class="tool-points">{{ catalogCost(tool) }} 积分起</span>
+                <span v-if="tool.key === 'voice-clone' && tool.runMode !== 'unavailable'">本人授权</span>
+                <span v-else-if="tool.inputs.includes('image') && tool.key !== 'doodle'">需参考图</span>
+                <span v-if="tool.runMode === 'unavailable'" class="tool-points">暂未开放</span>
+                <span v-else-if="tool.runMode === 'local-preview'" class="tool-points">本地免费预览</span>
+                <span v-else class="tool-points">{{ catalogCost(tool) }} 积分起</span>
               </div>
             </div>
           </RouterLink>

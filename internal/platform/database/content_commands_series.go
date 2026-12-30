@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/content"
@@ -14,6 +15,7 @@ import (
 func applyContentSeriesCommand(ctx context.Context, tx pgx.Tx, user *identity.User, input content.Command, runtime content.CommandRuntime, now time.Time) (*content.CommandResult, []compatibilityPatch, error) {
 	patches := []compatibilityPatch{}
 	var series *content.Series
+	syncCover := true
 	if input.Operation == "create_series" {
 		cover, registered, err := registerContentCommandArtwork(ctx, tx, user, runtime)
 		if err != nil {
@@ -65,14 +67,34 @@ func applyContentSeriesCommand(ctx context.Context, tx pgx.Tx, user *identity.Us
 				}
 			}
 		}
+		// 显式提交相同封面或再次确认公开也要复查来源，单改标题和排序沿用原引用。
+		syncCover = patch.CoverURL != nil || patch.Status != nil
 		series = &prepared
 	}
 	if err := writeContentCommandSeries(ctx, tx, *series); err != nil {
 		return nil, nil, err
 	}
-	if err := syncContentCommandMedia(ctx, tx, user, "series", series.ID, series); err != nil {
-		return nil, nil, err
+	if syncCover {
+		if err := syncContentCommandMedia(ctx, tx, user, "series", series.ID, series); err != nil {
+			return nil, nil, err
+		}
 	}
 	patches = append(patches, compatibilityPatch{Path: []string{"series", series.ID}, Value: *series, CreateParent: true})
 	return &content.CommandResult{SeriesID: series.ID, Series: series, Changed: true, UpdatedAt: series.UpdatedAt}, patches, nil
+}
+
+// 系列仅在有公开作品时可见。首部作品上架或最后一部撤回后重上架，都要重新核对封面。
+func activateSeriesCover(ctx context.Context, tx pgx.Tx, user *identity.User, seriesID string) error {
+	series, err := scanOwnedSeries(tx.QueryRow(ctx, `SELECT `+ownedSeriesColumns+` FROM series s
+		WHERE s.id=$1 AND s.owner_id=$2 AND s.deleted_at IS NULL AND s.status='published' AND s.cover_url<>''
+		  AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.series_ref=s.id AND p.author_id=s.owner_id
+		                  AND p.status='published' AND NOT p.work_deleted)
+		FOR SHARE OF s`, seriesID, user.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return syncContentCommandMedia(ctx, tx, user, "series", series.ID, &series)
 }

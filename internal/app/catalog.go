@@ -54,13 +54,24 @@ func normalizeMotionSelections(values, allowed []string, limit int) []string {
 
 type CardTheme = cards.Theme
 
+func (s *Service) studioToolLocked(tool ai.ToolDefinition) ai.ToolDefinition {
+	if ai.UsesImageCanvas(tool.Key) && s.localImagePreview() {
+		tool.RunMode = "local-preview"
+		tool.Points, tool.MemberPoints = 0, 0
+	} else if tool.Key == "voice-clone" && (!tool.Enabled || s.voiceGateway == nil || s.speechProvider == nil) ||
+		ai.UsesImageCanvas(tool.Key) && strings.TrimSpace(s.cfg.AIGatewayURL) == "" {
+		tool.RunMode = "unavailable"
+	}
+	return tool
+}
+
 func (s *Service) Tools() []ai.ToolDefinition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	result := make([]ai.ToolDefinition, 0, len(s.tools))
 	for _, tool := range s.tools {
 		if tool.Enabled {
-			result = append(result, tool)
+			result = append(result, s.studioToolLocked(tool))
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool {
@@ -76,9 +87,10 @@ func (s *Service) Tool(toolKey string) (*ai.ToolDefinition, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	tool, ok := s.tools[toolKey]
-	if !ok || !tool.Enabled {
+	if !ok || !tool.Enabled && toolKey != "voice-clone" {
 		return nil, apperr.NotFound("AI 工具不存在")
 	}
+	tool = s.studioToolLocked(tool)
 	return &tool, nil
 }
 

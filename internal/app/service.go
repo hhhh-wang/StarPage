@@ -37,13 +37,6 @@ type credential struct {
 	Hash string
 }
 
-type verificationCode struct {
-	Code      string
-	Purpose   string
-	ExpiresAt time.Time
-	Attempts  int
-}
-
 type loginFailure struct {
 	Count    int
 	LockedAt time.Time
@@ -132,7 +125,7 @@ type Service struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	jobs        chan string
-	workerStore worker.TaskStore
+	workerStore worker.GenerationStore
 
 	users                 map[string]*identity.User
 	userCredentials       map[string]credential
@@ -143,13 +136,16 @@ type Service struct {
 	settings              *SiteSettings
 	revokedTokens         map[string]time.Time
 	sessionsByID          map[string]*identity.SessionRecord
-	smsCodes              map[string]verificationCode
+	smsVerifier           *identity.SMSVerifier
+	smsCodes              map[string]*identity.MemorySMS
+	smsNextSweep          time.Time
 	admins                map[string]*identity.Admin
 	adminCredentials      map[string]credential
 	adminMFAFactors       map[string]identity.AdminMFAFactor
 	adminMFAEnrollments   map[string]identity.AdminMFAEnrollment
 	adminAuthReceipts     map[string]identity.StoredAdminAuthentication
 	adminMFACommands      map[string]identity.AdminMFACommandReceipt
+	adminAccountCommands  map[string]identity.StoredAdminAccountCommand
 	loginFailures         map[string]loginFailure
 	organizations         map[string]*identity.Organization
 	orgAdmins             map[string]*identity.OrgAdmin
@@ -181,6 +177,9 @@ type Service struct {
 	cardsByID           map[string]*cards.Card
 	notaries            map[string]*notary.Record
 	voices              map[string]VoiceOption
+	voiceClones         map[string]*personalVoice
+	voiceGateway        *ai.SpeechGateway
+	voiceRevokeWake     chan struct{}
 	music               map[string]MusicOption
 	styles              map[string]StyleOption
 	dailyGrants         map[string]time.Time
@@ -193,7 +192,12 @@ type Service struct {
 	moderationProvider ai.ModerationProvider
 	speechProvider     ai.SpeechProvider
 	jobExecutions      map[string]ai.Execution
+	canceledUsage      map[string]ai.Execution
 	memoryProcessing   map[string]bool
+	memoryProviderUse  map[string]int
+	memoryCalling      map[string]int
+	lastMemoryJobAt    time.Time
+	providerEpochs     map[string]string
 	providers          map[string]*ai.Provider
 	models             map[string]*ai.ModelInfo
 	tools              map[string]ai.ToolDefinition
@@ -286,13 +290,15 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		settings:              defaultSiteSettings(),
 		revokedTokens:         map[string]time.Time{},
 		sessionsByID:          map[string]*identity.SessionRecord{},
-		smsCodes:              map[string]verificationCode{},
+		smsVerifier:           identity.NewSMSVerifier(cfg),
+		smsCodes:              map[string]*identity.MemorySMS{},
 		admins:                map[string]*identity.Admin{},
 		adminCredentials:      map[string]credential{},
 		adminMFAFactors:       map[string]identity.AdminMFAFactor{},
 		adminMFAEnrollments:   map[string]identity.AdminMFAEnrollment{},
 		adminAuthReceipts:     map[string]identity.StoredAdminAuthentication{},
 		adminMFACommands:      map[string]identity.AdminMFACommandReceipt{},
+		adminAccountCommands:  map[string]identity.StoredAdminAccountCommand{},
 		loginFailures:         map[string]loginFailure{},
 		organizations:         map[string]*identity.Organization{},
 		orgAdmins:             map[string]*identity.OrgAdmin{},
@@ -324,6 +330,8 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		cardsByID:             map[string]*cards.Card{},
 		notaries:              map[string]*notary.Record{},
 		voices:                map[string]VoiceOption{},
+		voiceClones:           map[string]*personalVoice{},
+		voiceRevokeWake:       make(chan struct{}, 1),
 		music:                 map[string]MusicOption{},
 		styles:                map[string]StyleOption{},
 		dailyGrants:           map[string]time.Time{},
@@ -331,7 +339,6 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 		addresses:             map[string]*print.Address{},
 		printOrders:           map[string]*print.Order{},
 		jobsByID:              map[string]*ai.Job{},
-		aiProvider:            &ai.Gateway{BaseURL: cfg.AIGatewayURL, Token: cfg.AIGatewayToken, PrivateHosts: append([]string(nil), cfg.AIUpstreamPrivateHosts...), Client: upstream.NewClient(cfg.AIUpstreamPrivateHosts, 60*time.Second)},
 		jobExecutions:         map[string]ai.Execution{},
 		memoryProcessing:      map[string]bool{},
 		providers:             map[string]*ai.Provider{},
@@ -405,6 +412,20 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 			service.wechatPay = client
 		}
 	}
+	if strings.TrimSpace(cfg.AIGatewayURL) != "" {
+		service.aiProvider = &ai.Gateway{
+			BaseURL: cfg.AIGatewayURL, Token: cfg.AIGatewayToken,
+			PrivateHosts: append([]string(nil), cfg.AIUpstreamPrivateHosts...),
+			Client:       upstream.NewClient(cfg.AIUpstreamPrivateHosts, 60*time.Second),
+		}
+	}
+	if voiceGatewayConfigured(cfg) {
+		service.voiceGateway = &ai.SpeechGateway{
+			URL: cfg.VoiceCloneProviderURL, Token: cfg.VoiceCloneProviderToken,
+			PrivateHosts: append([]string(nil), cfg.AIUpstreamPrivateHosts...),
+			Client:       upstream.NewClient(cfg.AIUpstreamPrivateHosts, ai.GenerationTimeout(ai.CapTTS)),
+		}
+	}
 	if strings.TrimSpace(cfg.TTSProviderURL) != "" {
 		service.speechProvider = &ai.SpeechGateway{URL: cfg.TTSProviderURL, Token: cfg.TTSProviderToken, PrivateHosts: append([]string(nil), cfg.AIUpstreamPrivateHosts...), Client: upstream.NewClient(cfg.AIUpstreamPrivateHosts, 15*time.Second)}
 	}
@@ -414,8 +435,12 @@ func newService(cfg config.Config, logger *slog.Logger) *Service {
 func (s *Service) Close() {
 	s.cancel()
 	s.background.Wait()
+	s.smsVerifier.Close()
 	if closer, ok := s.aiProvider.(interface{ Close() }); ok {
 		closer.Close()
+	}
+	if s.voiceGateway != nil {
+		s.voiceGateway.Close()
 	}
 	if closer, ok := s.speechProvider.(interface{ Close() }); ok {
 		closer.Close()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
@@ -51,7 +52,11 @@ func persistBeforeResponse(next http.Handler, persist func(context.Context) erro
 			for _, name := range []string{"Content-Length", "Content-Encoding", "Content-Disposition", "Location", "Set-Cookie", "ETag", "Last-Modified", "Trailer"} {
 				w.Header().Del(name)
 			}
-			w.Header().Set("Cache-Control", "no-store")
+			if r.URL.Path == "/api/admin/v1/admins" || strings.HasPrefix(r.URL.Path, "/api/admin/v1/admins/") {
+				adminAuthenticationHeaders(w)
+			} else {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			if errors.Is(err, database.ErrStateConflict) {
 				writeError(w, r, apperr.Conflict("状态已在其他窗口更新，本次操作未保存，请查询最新状态后重试"))
 			} else {

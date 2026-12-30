@@ -27,9 +27,9 @@
 
 接口：`POST /v1/generate`
 
-请求包含 `capability`、`prompt`、`provider`、`model`、`workId`、`parameters`，并可携带 `jobId` / `requestId`。`X-Request-ID` 传递原任务请求，`Idempotency-Key` 按任务和输入生成；网关需支持该键的重放协议。响应按能力提供
-`text`、`story/synopsis/moral/characters/shots` 或 `images/imageUrl`。未配置网关的本地演示可以使用确定性生成器；
-已配置网关的请求失败按任务重试/失败路径处理并释放原预扣，不能将失败上游伪记为生成成功。
+请求包含 `capability`、`prompt`、`provider`、`model`、`workId`、`parameters`，并可携带 `jobId` 和 `requestId`。`X-Request-ID` 传递原任务请求，`Idempotency-Key` 按任务和输入生成。网关需按键重放同一结果。按能力返回非空 `text`、`story`、有效 `shots` 或 `images/imageUrl`。空对象、与能力不符的结果和无效地址都计入上游失败。支持本地生成的普通任务可以降级，供应商观测仍记录失败。
+
+涂鸦、消除、重绘和扩图提交本人的图片素材地址。服务端校验文件和尺寸，执行时把原图写入 `parameters.referenceBase64` 和 `referenceMimeType`。除涂鸦外另附 `maskBase64` 和 `maskMimeType`，区域图使用同尺寸 PNG，白色修改，黑色保留。扩图时原图已补齐透明边缘。返回 1、2 或 4 张结果图，取决于选择的数量。任务历史只保留素材引用。非生产环境未配置网关时提供免费本地预览。生产环境缺少通道时拒绝提交，已配置通道的画布任务失败后按重试及积分释放流程处理。
 
 网关 JSON 可返回非负整数 `costMicros` 或 `usage.costMicros`，单位为人民币微元，顶层值优先。显式 0 表示上游回传零费用。成功响应缺少有效金额时使用执行计划中的模型估价。每次尝试区分 `reported`、`estimated`、`local` 和 `fallback`，同一任务合计含多个来源时为 `mixed`。费用与用户积分分开统计，渠道账单仍需独立核对。
 
@@ -45,9 +45,26 @@
 
 TTS 同样使用上述私网主机白名单和禁止跨来源重定向的客户端，附带原请求 ID 与输入去重键。未提供 MIME 的旧 JSON 音频按 WAV 保持兼容，不支持的 MIME 和损坏 base64 拒绝。网络等待不占用应用共享锁。
 
+## 个人音色
+
+在服务端配置 `VOICE_CLONE_PROVIDER_URL`、`VOICE_CLONE_PROVIDER_TOKEN` 及可识别同一音色的 TTS 通道。生产使用 HTTPS，沿用 `AI_UPSTREAM_PRIVATE_HOSTS`。客户端通过 `GET /api/v1/voice-clones` 获取开放状态、协议与本人音色。录音需主动同意，使用 16 kHz、16 位单声道 PCM WAV，时长 5 至 30 秒。未成年人还需有效的声音授权、数据处理同意和允许录音的学校策略。
+
+服务端向克隆地址发送带 Bearer 凭据的 JSON POST。两种动作都带 `action`、`jobId`、`requestId`、`X-Request-ID` 和按动作及任务区分的 `Idempotency-Key`。
+
+- `clone` 另含 `agreementVersion`、`mimeType`、`audioBase64`。成功应返回 `voiceId`，费用可填 `costMicros`。个人音色的合成必须返回有效音频。
+- `revoke` 在已有回执时另含 `voiceId`。供应商须支持仅按原任务 ID 撤销，包括取消后迟到的结果。HTTP 2xx 确认删除。撤销先在平台停用，后台保留重试进度。更换地址时只向原克隆通道发送清理请求。
+
+原始录音使用私有临时文件。终态清理失败时后台重试，授权版本和操作凭据随业务状态保存。音色目录只向本人提供站内标识，协议、监护授权或通道变化后重新判断可用性。
+
+## 账号验证码
+
+配置 `SMS_PROVIDER_URL`、`SMS_PROVIDER_TOKEN` 和各 API 实例一致的 `SESSION_SECRET`。生产使用 HTTPS，内部短信服务按需配置 `NOTIFICATION_UPSTREAM_PRIVATE_HOSTS`。服务端以 5 秒超时发送 JSON POST，携带 Bearer 凭据、`X-Request-ID` 和 `Idempotency-Key`。请求体含 `phone`、`purpose`、`code`、`expiresIn`、`requestId`、`idempotencyKey`。用途取 `login`、`reset` 或 `guardian_consent`。通道应按键去重，返回 2xx 和 `{"accepted":true}`，若附带 `requestId` 则需与请求一致。
+
+同一手机号和用途限制 60 秒内一次，验证码有效 5 分钟，最多错误 5 次，只能消费一次。请求去重窗口为 15 分钟。HTTP 503、业务码 `1504` 时保留原键核对，`1505` 表示服务暂不可用。开发和测试环境在两项通道配置均为空时仅首次发送返回随机 `devCode`。
+
 ## 运营通知
 
-运营短信、微信通知通过 Webhook 发送。账号验证码由 `internal/app/auth.go` 的 `SendSMSCode` 单独处理，仅开发和测试环境可用。其他环境的验证码请求返回 HTTP 503、错误码 1505。微信扫码登录与绑定另需开放平台接入。
+运营短信、微信通知通过独立 Webhook 发送。微信扫码登录与绑定另需开放平台接入。
 
 配置为 `SMS_WEBHOOK_URL` / `SMS_WEBHOOK_TOKEN`、`WECHAT_WEBHOOK_URL` / `WECHAT_WEBHOOK_TOKEN`，
 以及 `SMTP_ADDR` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM`。
@@ -106,6 +123,8 @@ Worker：
 
 Worker 从 `async_worker_tasks` 认领任务，使用 `X-Worker-Token` 及该次认领返回的 `X-Worker-Lease` 调用
 `POST /internal/jobs/{jobID}/process`。同租约重复开始、过期认领和迟到结果拒绝；终态重放不会重复结算。重试耗尽或队列载荷错误通过 `POST /internal/jobs/{jobID}/fail` 先确认业务失败及积分释放，再结束队列；API 不可达时保留重排。数据库模式的本地 Worker 使用相同队列和直接处理端口，不启动额外 HTTP 服务。
+
+供应商容量由认领事务按有效租约核算。满载时保留原预扣，队列可继续认领其他通道的任务。重试、执行前路由变化和过期接管需要重新核对当前通道。独立发布审核与导出使用各自的执行路径。
 
 ## Chromium Renderer
 

@@ -43,13 +43,28 @@ func syncCMSProjection(ctx context.Context, tx pgx.Tx, payload, previousPayload 
 		if !initial && projectionEqual(value, previous.Articles[id]) {
 			continue
 		}
-		fields := map[string]any{"id": id, "type": value.Type, "title": value.Title, "slug": value.Slug, "summary": value.Summary, "content": value.Content, "cover_url": value.CoverURL, "tags": value.Tags, "status": value.Status, "seo_keywords": value.SEOKeywords, "created_by": nullableValue(value.AuthorID), "author_name": value.AuthorName, "scheduled_at": value.ScheduledAt, "submitted_at": value.SubmittedAt, "reviewed_at": value.ReviewedAt, "reviewed_by": value.ReviewedBy, "review_note": value.ReviewNote, "published_at": value.PublishedAt, "created_at": value.CreatedAt, "updated_at": value.UpdatedAt}
+		var scheduledRevision any
+		if value.Status == "scheduled" {
+			scheduledRevision = value.BoundRevision()
+		}
+		fields := map[string]any{
+			"id": id, "type": value.Type, "title": value.Title, "slug": value.Slug,
+			"summary": value.Summary, "content": value.Content, "cover_url": value.CoverURL, "tags": value.Tags,
+			"status": value.Status, "revision": value.CurrentRevision(), "seo_keywords": value.SEOKeywords,
+			"created_by": nullableValue(value.AuthorID), "author_name": value.AuthorName,
+			"scheduled_at": value.ScheduledAt, "scheduled_revision": scheduledRevision, "submitted_at": value.SubmittedAt,
+			"reviewed_at": value.ReviewedAt, "reviewed_by": value.ReviewedBy, "review_note": value.ReviewNote,
+			"published_at": value.PublishedAt, "created_at": value.CreatedAt, "updated_at": value.UpdatedAt,
+		}
 		if initial {
 			if err := validateIdentityInitial(ctx, tx, "articles", id, fields, map[string]any{"author_name": "", "scheduled_at": nil, "submitted_at": nil, "reviewed_at": nil, "reviewed_by": "", "review_note": ""}, false); err != nil {
 				return err
 			}
 		}
 		if err := upsertDomainFields(ctx, tx, "articles", "id", fields); err != nil {
+			return err
+		}
+		if err := syncArticlePublication(ctx, tx, value, previous.Articles[id], initial); err != nil {
 			return err
 		}
 	}
@@ -264,5 +279,39 @@ func syncCMSProjection(ctx context.Context, tx pgx.Tx, payload, previousPayload 
 		}
 	}
 	_, err := tx.Exec(ctx, `UPDATE application_state SET cms_projection_version=1 WHERE id=$1`, applicationStateID)
+	return err
+}
+
+func syncArticlePublication(ctx context.Context, tx pgx.Tx, article, previous *cms.Article, initial bool) error {
+	live := article.Publication()
+	if article.Live != nil && (live == nil || article.Status == "published" || live.Revision > article.CurrentRevision()) {
+		return errors.New("CMS article publication is invalid")
+	}
+	if !initial && projectionEqual(live, previous.Publication()) {
+		return nil
+	}
+	if live == nil {
+		_, err := tx.Exec(ctx, `DELETE FROM article_publications WHERE id=$1`, article.ID)
+		return err
+	}
+	tags, err := json.Marshal(live.Tags)
+	if err != nil {
+		return err
+	}
+	times, err := json.Marshal(timestampsFromFields(map[string]any{
+		"created_at": live.CreatedAt, "published_at": live.PublishedAt, "updated_at": live.UpdatedAt,
+	}))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO article_publications(id,revision,type,title,slug,summary,content,cover_url,tags,seo_keywords,
+			author_name,published_at,created_at,updated_at,source_timestamps)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15::jsonb)
+		ON CONFLICT(id) DO UPDATE SET revision=EXCLUDED.revision,type=EXCLUDED.type,title=EXCLUDED.title,slug=EXCLUDED.slug,
+			summary=EXCLUDED.summary,content=EXCLUDED.content,cover_url=EXCLUDED.cover_url,tags=EXCLUDED.tags,
+			seo_keywords=EXCLUDED.seo_keywords,author_name=EXCLUDED.author_name,published_at=EXCLUDED.published_at,
+			created_at=EXCLUDED.created_at,updated_at=EXCLUDED.updated_at,source_timestamps=EXCLUDED.source_timestamps`,
+		live.ID, live.Revision, live.Type, live.Title, live.Slug, live.Summary, live.Content, live.CoverURL, string(tags),
+		live.SEOKeywords, live.AuthorName, live.PublishedAt, live.CreatedAt, live.UpdatedAt, string(times))
 	return err
 }

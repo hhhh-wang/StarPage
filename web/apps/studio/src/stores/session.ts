@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ApiError } from "@starpage/api-client";
+import { validUserSession } from "../../../../packages/api-client/src/identity";
 
 import type { AuthSession, Plan, PointAccount, ProfileResponse, Subscription, User } from "../types";
 import { api, REFRESH_KEY, TOKEN_KEY } from "../lib/api";
@@ -40,6 +41,7 @@ export const useSessionStore = defineStore("session", {
   },
   actions: {
     applySession(session: AuthSession) {
+      if (!validUserSession(session)) throw new ApiError("登录结果暂未确认，请重新登录。", 200, 1504);
       this.generation++;
       localStorage.setItem(TOKEN_KEY, session.accessToken);
       localStorage.setItem(REFRESH_KEY, session.refreshToken);

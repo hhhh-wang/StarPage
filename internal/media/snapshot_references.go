@@ -12,7 +12,7 @@ import (
 var referenceCollections = []string{
 	"works", "series", "books", "documents", "revisions", "editorCommands", "publicationCommands", "characters", "characterVersions", "publications",
 	"videos", "cardsById", "cardThemes", "cardThemeVersions", "jobsById", "exportSources", "videoExportSources", "articles", "banners", "topics",
-	"activities", "courses", "orgTemplates", "orgExhibitions", "feedbacks", "presets", "music", "voices", "printProducts",
+	"activities", "courses", "orgTemplates", "orgExhibitions", "feedbacks", "presets", "music", "voices", "voiceClones", "printProducts",
 }
 
 func FindSnapshotReferences(payload []byte, asset Asset) ([]Reference, error) {

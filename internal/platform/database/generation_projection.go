@@ -203,15 +203,16 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 				return errors.New("a saved generation execution cannot be forgotten or replaced within the same attempt")
 			}
 		}
+		// 来源锁定也受任务归属策略约束，不能沿用上一笔账目或任务的用户。
+		if err := setOwnerContext(ctx, tx, job.OwnerID, current.Users[job.OwnerID].OrganizationID); err != nil {
+			return err
+		}
 		savedCreativeSource, err := prepareCreativeGenerationSource(ctx, tx, job, initial, creativeSourceSchema)
 		if err != nil {
 			return err
 		}
 		if !initial && projectionEqual(job, previous.Jobs[id]) && execution == previous.Executions[id] {
 			continue
-		}
-		if err := setOwnerContext(ctx, tx, job.OwnerID, current.Users[job.OwnerID].OrganizationID); err != nil {
-			return err
 		}
 		input, err := json.Marshal(job.Input)
 		if err != nil {
@@ -306,6 +307,12 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 		}
 		if err := writeCreativeGenerationSource(ctx, tx, job, savedCreativeSource, creativeSourceSchema); err != nil {
 			return err
+		}
+		// 任务中心也能取消审核，通用生成尝试记录会跳过这类内部任务。
+		if prior := previous.Jobs[id]; prior != nil && job.Input["systemKind"] == "publication_moderation" && job.Status == ai.JobCanceled && job.CompletedAt != nil {
+			if err := finishPublicationModerationAttempt(ctx, tx, *prior, ai.JobCanceled, "任务已取消", *job.CompletedAt); err != nil {
+				return err
+			}
 		}
 		if err := syncGenerationAttempt(ctx, tx, previous.Jobs[id], job, execution, providerID); err != nil {
 			return fmt.Errorf("record generation attempt: %w", err)

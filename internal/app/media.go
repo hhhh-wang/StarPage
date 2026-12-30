@@ -147,9 +147,15 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 	if thumbPath != "" {
 		asset.ThumbURL = s.absoluteURL("/api/public/v1/assets/" + assetID + "/thumb")
 	}
+	s.registerPendingAssetLocked(asset, externalRisk, externalReason)
+	result := copyValue(*asset)
+	return &result, nil
+}
+
+func (s *Service) registerPendingAssetLocked(asset *media.Asset, externalRisk, externalReason string) {
 	s.assets[asset.ID] = asset
 	risk := "low"
-	if kind == media.KindAudio || kind == media.KindVideo {
+	if asset.Kind == media.KindAudio || asset.Kind == media.KindVideo {
 		risk = "medium"
 	}
 	if moderationRiskRank(externalRisk) > moderationRiskRank(risk) {
@@ -158,13 +164,13 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 	moderation := &admin.ModerationItem{
 		ID:        idgen.New("mod"),
 		AssetID:   asset.ID,
-		OwnerID:   user.ID,
-		OwnerName: user.Nickname,
-		Kind:      kind,
-		Name:      name,
+		OwnerID:   asset.OwnerID,
+		OwnerName: asset.OwnerName,
+		Kind:      asset.Kind,
+		Name:      asset.Name,
 		URL:       asset.URL,
-		MimeType:  contentType,
-		Size:      int64(len(data)),
+		MimeType:  asset.MimeType,
+		Size:      asset.Size,
 		Risk:      risk,
 		Reason:    externalReason,
 		Status:    "pending",
@@ -172,14 +178,16 @@ func (s *Service) createUploadedAssetLocked(user *identity.User, assetID, filena
 	}
 	s.moderation[moderation.ID] = moderation
 	s.markDirtyLocked()
-	result := copyValue(*asset)
-	return &result, nil
 }
 
 // writeImageThumbnailLocked decodes the upload, records its pixel size and
 // writes a max-512px JPEG thumbnail next to the original. Undecodable images
 // are kept as-is so a corrupt file still surfaces through manual moderation.
 func (s *Service) writeImageThumbnailLocked(ownerID, assetID, contentType string, data []byte) (int, int, string) {
+	metadata, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || metadata.Width < 1 || metadata.Height < 1 || metadata.Width > (32<<20)/metadata.Height || contentType != "image/"+format {
+		return 0, 0, ""
+	}
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return 0, 0, ""

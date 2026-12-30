@@ -270,6 +270,8 @@ progress::-moz-progress-bar { background: var(--sp-accent); border-radius: 4px; 
 }
 
 .job-retry { color: var(--sp-accent-active); border-color: var(--sp-accent-soft); background: var(--sp-accent-soft); }
+.job-row-actions a.job-action, .job-row-actions a + .job-view-detail { padding-inline: 4px; }
+.job-row-actions a.job-action:hover { background: var(--surface-soft); }
 .job-view-detail { color: var(--sp-accent-active); border-color: transparent; background: transparent; }
 .jobs-pagination { justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding: 14px var(--jobs-pad); }
 .jobs-pagination button { min-height: 40px; padding-inline: 12px; }

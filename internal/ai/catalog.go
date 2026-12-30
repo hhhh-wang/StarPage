@@ -14,6 +14,7 @@ type VoiceOption struct {
 	ProviderVoiceID  string `json:"providerVoiceId"`
 	Premium          bool   `json:"premium"`
 	Enabled          bool   `json:"enabled"`
+	Personal         bool   `json:"personal,omitempty"`
 }
 
 type MusicOption struct {

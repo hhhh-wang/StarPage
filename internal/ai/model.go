@@ -96,6 +96,7 @@ type ToolDefinition struct {
 	Accent       string   `json:"accent"`
 	Inputs       []string `json:"inputs"`
 	Enabled      bool     `json:"enabled"`
+	RunMode      string   `json:"runMode,omitempty"`
 }
 
 type Preset struct {
@@ -111,16 +112,21 @@ type Preset struct {
 }
 
 type CreateJobInput struct {
-	RequestID  string             `json:"-"`
-	RequestKey string             `json:"requestKey,omitempty"`
-	AdminRetry *AdminRetryContext `json:"-"`
-	WorkID     string             `json:"workId"`
-	Capability string             `json:"capability"`
-	Tool       string             `json:"tool"`
-	Prompt     string             `json:"prompt"`
-	Provider   string             `json:"provider"`
-	Model      string             `json:"model"`
-	Parameters map[string]any     `json:"parameters"`
+	RequestID        string             `json:"-"`
+	RequestKey       string             `json:"requestKey,omitempty"`
+	AdminRetry       *AdminRetryContext `json:"-"`
+	RetryOf          string             `json:"-"`
+	BatchPageNumber  int                `json:"-"`
+	BatchPageCount   int                `json:"-"`
+	ExpectedCost     *int64             `json:"expectedCost,omitempty"`
+	ExpectedRevision *int64             `json:"expectedRevision,omitempty"`
+	WorkID           string             `json:"workId"`
+	Capability       string             `json:"capability"`
+	Tool             string             `json:"tool"`
+	Prompt           string             `json:"prompt"`
+	Provider         string             `json:"provider"`
+	Model            string             `json:"model"`
+	Parameters       map[string]any     `json:"parameters"`
 }
 
 type AdminRetryContext struct {

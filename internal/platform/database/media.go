@@ -66,10 +66,14 @@ func (s *StateStore) ClaimAssetCleanup(ctx context.Context, lease time.Duration)
 	}
 	job := &media.CleanupJob{}
 	err := s.pool.QueryRow(ctx, `WITH candidate AS (
-		SELECT id FROM asset_cleanup_jobs WHERE status='queued' AND available_at<=now() OR status='running' AND lease_until<now()
+		SELECT id FROM asset_cleanup_jobs
+		WHERE (status='queued' AND available_at<=clock_timestamp())
+		   OR (status='running' AND lease_until<=clock_timestamp())
 		ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
-		UPDATE asset_cleanup_jobs j SET status='running',attempts=j.attempts+1,lease_token=$1,lease_until=$2
-		FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.asset_id,j.storage_key,j.lease_token,j.attempts`, idgen.New("lease"), time.Now().UTC().Add(lease)).Scan(&job.ID, &job.AssetID, &job.StorageKey, &job.LeaseToken, &job.Attempts)
+		UPDATE asset_cleanup_jobs j SET status='running',attempts=j.attempts+1,lease_token=$1,
+			lease_until=clock_timestamp()+($2::double precision * interval '1 second')
+		FROM candidate WHERE j.id=candidate.id RETURNING j.id,j.asset_id,j.storage_key,j.lease_token,j.attempts`,
+		idgen.New("lease"), lease.Seconds()).Scan(&job.ID, &job.AssetID, &job.StorageKey, &job.LeaseToken, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,21 +85,24 @@ func (s *StateStore) FinishAssetCleanup(ctx context.Context, job media.CleanupJo
 		return errors.New("media cleanup store is not configured")
 	}
 	if failure == "" {
-		command, err := s.pool.Exec(ctx, "UPDATE asset_cleanup_jobs SET status='succeeded',lease_until=NULL,completed_at=now(),last_error='' WHERE id=$1 AND lease_token=$2 AND status='running'", job.ID, job.LeaseToken)
+		command, err := s.pool.Exec(ctx, `UPDATE asset_cleanup_jobs SET status='succeeded',lease_until=NULL,completed_at=clock_timestamp(),last_error=''
+			WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`, job.ID, job.LeaseToken)
 		if err != nil {
 			return err
 		}
 		if command.RowsAffected() != 1 {
-			return errors.New("media cleanup lease was replaced")
+			return errors.New("media cleanup lease expired or was replaced")
 		}
 		return nil
 	}
-	command, err := s.pool.Exec(ctx, "UPDATE asset_cleanup_jobs SET status='queued',lease_until=NULL,lease_token='',last_error=$3,available_at=now()+interval '30 seconds' WHERE id=$1 AND lease_token=$2 AND status='running'", job.ID, job.LeaseToken, failure)
+	command, err := s.pool.Exec(ctx, `UPDATE asset_cleanup_jobs SET status='queued',lease_until=NULL,lease_token='',last_error=$3,
+		available_at=clock_timestamp()+interval '30 seconds'
+		WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`, job.ID, job.LeaseToken, failure)
 	if err != nil {
 		return err
 	}
 	if command.RowsAffected() != 1 {
-		return errors.New("media cleanup lease was replaced")
+		return errors.New("media cleanup lease expired or was replaced")
 	}
 	return nil
 }

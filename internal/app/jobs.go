@@ -18,6 +18,7 @@ import (
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 	"github.com/hhhh-wang/starpage/internal/platform/database"
 	"github.com/hhhh-wang/starpage/internal/platform/idgen"
+	"github.com/hhhh-wang/starpage/internal/platform/worker"
 	"github.com/hhhh-wang/starpage/internal/video"
 )
 
@@ -41,6 +42,7 @@ type JobList struct {
 type JobEstimate struct {
 	Capability       string `json:"capability"`
 	Tool             string `json:"tool,omitempty"`
+	Revision         int64  `json:"revision,omitempty"`
 	Name             string `json:"name"`
 	Provider         string `json:"provider"`
 	Model            string `json:"model"`
@@ -55,6 +57,7 @@ type JobEstimate struct {
 	BlockedReason    string `json:"blockedReason,omitempty"`
 	QueueName        string `json:"queueName"`
 	EstimatedSeconds int    `json:"estimatedSeconds"`
+	LocalPreview     bool   `json:"localPreview,omitempty"`
 }
 
 func isVideoExport(input ai.CreateJobInput) bool {
@@ -75,11 +78,23 @@ func (s *Service) quoteJobLocked(ownerID string, input ai.CreateJobInput) (JobEs
 	}
 	quote.Name, quote.Unit = rule.Name, rule.Unit
 	if input.Tool != "" && s.tools[input.Tool].Name != "" {
-		quote.Name = s.tools[input.Tool].Name
+		tool := s.tools[input.Tool]
+		quote.Name = tool.Name
+		if input.Tool == "voice-clone" {
+			rule = billing.PricingRule{Points: tool.Points, MemberPoints: tool.MemberPoints}
+			quote.Unit = "次"
+		}
 	}
-	provider, model := s.routeModelLocked(input.Capability)
-	quote.Provider = firstNonEmpty(strings.TrimSpace(input.Provider), provider)
-	quote.Model = firstNonEmpty(strings.TrimSpace(input.Model), model)
+	if ai.UsesImageCanvas(input.Tool) && s.localImagePreview() {
+		quote.LocalPreview = true
+		quote.Provider, quote.Model = localProvider, localModel
+		return quote, nil
+	}
+	provider, model, err := s.jobRouteLocked(input)
+	if err != nil {
+		return quote, err
+	}
+	quote.Provider, quote.Model = provider, model
 	resolution := strings.ToLower(stringParameter(input.Parameters, "resolution", ""))
 	quote.OriginalCost, quote.Cost, quote.DiscountPercent = s.pricingAmountsLocked(rule, ownerID, quote.Model, resolution)
 	return quote, nil
@@ -116,17 +131,43 @@ func (s *Service) EstimateJob(ownerID string, input ai.CreateJobInput) (*JobEsti
 	}
 	account := s.accountViewLocked(ownerID)
 	blockedReason := ""
+	if capability == ai.CapTTS {
+		if toolKey == "voice-clone" {
+			if err := s.voicePermissionLocked(ownerID); err != nil {
+				blockedReason = err.Error()
+			}
+		} else if _, err := s.speechVoiceLocked(ownerID, stringParameter(input.Parameters, "voice", "star-gentle")); err != nil {
+			blockedReason = err.Error()
+		}
+	}
+	if input.WorkID != "" && (capability == ai.CapPageImage || capability == ai.CapTTS) {
+		if pageID := stringParameter(input.Parameters, "pageId", ""); pageID != "" {
+			document := s.documents[input.WorkID]
+			if generationPage(document, pageID) == nil {
+				return nil, apperr.NotFound("生成目标页面不存在")
+			}
+			quote.Revision = document.Revision
+		}
+	}
+	if ai.UsesImageCanvas(toolKey) && !quote.LocalPreview && strings.TrimSpace(s.cfg.AIGatewayURL) == "" {
+		blockedReason = "图像处理通道暂未配置"
+	}
 	if isVideoExport(input) {
 		if _, err := s.captureVideoExportLocked(ownerID, input); err != nil {
 			blockedReason = err.Error()
 		}
-	} else if capability != ai.CapExport {
+	} else if capability == ai.CapExport {
+		if input.WorkID != "" {
+			document, err := s.documentForExportLocked(ownerID, input.WorkID, input.Parameters)
+			if err != nil {
+				blockedReason = err.Error()
+			} else {
+				quote.Revision = document.Revision
+			}
+		}
+	} else {
 		if err := s.requireGuardianScopeLocked(user, "data_processing", "AI 生成"); err != nil {
 			blockedReason = err.Error()
-		} else if strings.EqualFold(toolKey, "voice-clone") {
-			if err := s.requireGuardianScopeLocked(user, "voice_clone", "语音克隆"); err != nil {
-				blockedReason = err.Error()
-			}
 		}
 		if blockedReason == "" {
 			if err := minorContentError(user, input.Prompt); err != nil {
@@ -163,8 +204,15 @@ func estimatedJobSeconds(capability string) int {
 }
 
 func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, error) {
-	if input.RequestID == "" && input.AdminRetry != nil {
-		input.RequestID = input.AdminRetry.RequestID
+	return s.createJob(ownerID, input, nil)
+}
+
+func (s *Service) createJob(ownerID string, input ai.CreateJobInput, sample *VoiceCloneInput) (*ai.Job, error) {
+	if input.AdminRetry != nil {
+		input.RetryOf = input.AdminRetry.JobID
+		if input.RequestID == "" {
+			input.RequestID = input.AdminRetry.RequestID
+		}
 	}
 	input.RequestID = strings.TrimSpace(input.RequestID)
 	if input.RequestID == "" || len(input.RequestID) > 200 || strings.ContainsAny(input.RequestID, "\r\n\t") {
@@ -191,7 +239,7 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			return nil, err
 		}
 		if existing != nil {
-			if existing.RequestHash != requestHash {
+			if !input.MatchesRequest(existing, requestHash) {
 				return nil, apperr.Conflict("生成请求标识已用于其他参数，请先查询原任务")
 			}
 			return existing, nil
@@ -205,9 +253,28 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			return existing, err
 		}
 	}
+	if sample != nil && s.generationStore == nil {
+		for _, existing := range s.jobsByID {
+			if existing.OwnerID != ownerID || existing.RequestKey != requestKey {
+				continue
+			}
+			result := copyValue(*existing)
+			s.mu.RUnlock()
+			if !input.MatchesRequest(&result, requestHash) {
+				return nil, apperr.Conflict("此请求标识已用于其他录音")
+			}
+			return &result, nil
+		}
+	}
 	input, toolErr := s.bindJobToolLocked(input)
 	if toolErr == nil {
 		toolErr = s.validateCharacterJobLocked(ownerID, input)
+	}
+	if toolErr == nil {
+		_, toolErr = s.editAssetsLocked(ownerID, input.Tool, input.Parameters)
+	}
+	if toolErr == nil {
+		toolErr = s.validateVoiceJobLocked(ownerID, input, sample)
 	}
 	s.mu.RUnlock()
 	if toolErr != nil {
@@ -242,7 +309,7 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 			if existing.OwnerID != ownerID || existing.RequestKey != requestKey {
 				continue
 			}
-			if existing.RequestHash != requestHash {
+			if !input.MatchesRequest(existing, requestHash) {
 				return nil, apperr.Conflict("生成请求标识已用于其他参数，请先查询原任务")
 			}
 			result := copyValue(*existing)
@@ -263,6 +330,12 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 	if err := s.validateCharacterJobLocked(ownerID, input); err != nil {
 		return nil, err
 	}
+	if _, err := s.editAssetsLocked(ownerID, input.Tool, input.Parameters); err != nil {
+		return nil, err
+	}
+	if err := s.validateVoiceJobLocked(ownerID, input, sample); err != nil {
+		return nil, err
+	}
 	if capability == ai.CapCharacter && s.characterGeneratingLocked(stringParameter(input.Parameters, "characterId", "")) {
 		return nil, apperr.Conflict("该角色已有进行中的生成任务")
 	}
@@ -279,13 +352,6 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		}
 		if protectedMinor(user) {
 			policy := s.minorPolicyLocked(user)
-			toolKey := strings.TrimSpace(input.Tool)
-			if toolKey == "" {
-				toolKey = stringParameter(input.Parameters, "tool", "")
-			}
-			if strings.EqualFold(toolKey, "voice-clone") && !policy.AllowVoiceClone {
-				return nil, apperr.Forbidden("学校当前未成年人策略不允许语音克隆")
-			}
 			if policy.DailyGenerationLimit > 0 {
 				today := chinaNow().Format("2006-01-02")
 				count := 0
@@ -305,15 +371,6 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 				return nil, err
 			}
 		}
-		toolKey := strings.TrimSpace(input.Tool)
-		if toolKey == "" {
-			toolKey = stringParameter(input.Parameters, "tool", "")
-		}
-		if strings.EqualFold(toolKey, "voice-clone") {
-			if err := s.requireGuardianScopeLocked(user, "voice_clone", "语音克隆"); err != nil {
-				return nil, err
-			}
-		}
 		if err := minorContentError(user, input.Prompt); err != nil {
 			return nil, err
 		}
@@ -324,6 +381,12 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 	if input.WorkID != "" {
 		if _, err := s.currentWorkLocked(ownerID, input.WorkID); err != nil {
 			return nil, err
+		}
+		if input.ExpectedRevision != nil {
+			document := s.documents[input.WorkID]
+			if document == nil || document.Revision != *input.ExpectedRevision {
+				return nil, apperr.Conflict("页面已更新，请刷新作品后重新确认")
+			}
 		}
 		if work := s.works[input.WorkID]; work != nil && work.Type == content.WorkTypeVideo && input.Capability == ai.CapVideo {
 			project := s.videos[input.WorkID]
@@ -357,26 +420,55 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		return nil, quoteErr
 	}
 	provider, model, cost := quote.Provider, quote.Model, quote.Cost
+	if input.ExpectedCost != nil && *input.ExpectedCost != cost {
+		return nil, apperr.Conflict("生成价格已变化，请重新确认积分")
+	}
 	if input.AdminRetry != nil && input.AdminRetry.ExpectedCost != cost {
 		return nil, apperr.Conflict("重试价格已变化，请重新预估并确认")
 	}
 	jobID := idgen.New("job")
+	var voice *personalVoice
+	if sample != nil {
+		if sample.ExpectedCost != cost {
+			return nil, apperr.Conflict("语音克隆价格已变化，请重新确认积分")
+		}
+		if s.accountViewLocked(ownerID).Balance < cost {
+			return nil, apperr.BadRequest("可用积分不足")
+		}
+		var err error
+		voice, err = s.storeVoiceSampleLocked(ownerID, jobID, input, sample.Recording)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := s.reservePointsLocked(ownerID, cost, capabilityScene(capability), jobID); err != nil {
+		if voice != nil {
+			s.releaseVoiceSampleLocked(voice)
+		}
 		return nil, err
 	}
 
 	parameters := copyMap(input.Parameters)
+	if voice != nil {
+		delete(parameters, "sampleHash")
+		s.recordVoiceConsentLocked(voice)
+	}
 	if input.Tool != "" {
 		parameters["tool"] = input.Tool
 	}
 	now := time.Now().UTC()
-	if capability != ai.CapExport {
-		s.markProviderAttemptLocked(provider)
+	if !s.hasPersistentWorkerQueue() {
+		// 系统时钟精度可能低于入队速度，避免同刻任务按随机 ID 反转先后次序。
+		if !now.After(s.lastMemoryJobAt) {
+			now = s.lastMemoryJobAt.Add(time.Nanosecond)
+		}
+		s.lastMemoryJobAt = now
 	}
 	job := &ai.Job{
 		RequestID:  input.RequestID,
 		RequestKey: requestKey, RequestHash: requestHash,
 		CreativeSourceStamp: creativeSource,
+		RetryOf:             input.RetryOf,
 		ID:                  jobID,
 		OwnerID:             ownerID,
 		WorkID:              input.WorkID,
@@ -397,6 +489,11 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		Discount:     quote.DiscountPercent,
 		QueueName:    capabilityQueue(capability),
 		CreatedAt:    now,
+	}
+	if input.BatchPageCount > 0 && input.ExpectedRevision != nil {
+		job.Input["batchPageNumber"] = input.BatchPageNumber
+		job.Input["batchPageCount"] = input.BatchPageCount
+		job.Input["batchRevision"] = *input.ExpectedRevision
 	}
 	if s.jobsByID == nil {
 		s.jobsByID = map[string]*ai.Job{}
@@ -420,7 +517,6 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 		s.videoExportSources[job.ID] = *videoSource
 	}
 	if retry := input.AdminRetry; retry != nil {
-		job.RetryOf = retry.JobID
 		job.RetryRequestKey = retry.RequestKey
 		job.RetryAdminID = retry.AdminID
 		actor, _ := s.contentAdminActorLocked(identity.Actor{AdminID: retry.AdminID, RequestID: retry.RequestID}, "jobs.write")
@@ -433,114 +529,6 @@ func (s *Service) CreateJob(ownerID string, input ai.CreateJobInput) (*ai.Job, e
 	s.recordUserEventLocked(ownerID, "generate", capability)
 	result := copyValue(*job)
 	return &result, nil
-}
-
-type BatchPageGeneration struct {
-	Jobs            []ai.Job `json:"jobs"`
-	PageCount       int      `json:"pageCount"`
-	CostPerPage     int64    `json:"costPerPage"`
-	TotalCost       int64    `json:"totalCost"`
-	OriginalCost    int64    `json:"originalCost"`
-	DiscountPercent int      `json:"discountPercent"`
-	Balance         int64    `json:"balance"`
-	CanRun          bool     `json:"canRun"`
-	BlockedReason   string   `json:"blockedReason,omitempty"`
-}
-
-func (s *Service) EstimateBatchPages(ownerID, workID string) (*BatchPageGeneration, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, appErr := s.currentWorkLocked(ownerID, workID); appErr != nil {
-		return nil, appErr
-	}
-	document := s.documents[workID]
-	if document == nil || len(document.Pages) == 0 {
-		return nil, apperr.BadRequest("请先完成至少一页内容再批量生成")
-	}
-	rule, ok := s.pricing[ai.CapPageImage]
-	if !ok {
-		return nil, apperr.BadRequest("场景生图尚未配置价格")
-	}
-	_, plan := s.activeSubscriptionLocked(ownerID)
-	unitCost := rule.Points
-	discount := 0
-	if plan != nil && plan.Level > 0 {
-		unitCost = rule.MemberPoints
-		if rule.Points > 0 {
-			discount = int((rule.Points - rule.MemberPoints) * 100 / rule.Points)
-		}
-	}
-	account := s.accountViewLocked(ownerID)
-	total := unitCost * int64(len(document.Pages))
-	return &BatchPageGeneration{
-		PageCount:       len(document.Pages),
-		CostPerPage:     unitCost,
-		TotalCost:       total,
-		OriginalCost:    rule.Points * int64(len(document.Pages)),
-		DiscountPercent: discount,
-		Balance:         account.Balance,
-		CanRun:          account.Balance >= total,
-	}, nil
-}
-
-// GenerateAllPages queues one page-image job per page. Each job pre-deducts its
-// own points, so a partially funded batch cannot leave the account in debt.
-func (s *Service) GenerateAllPages(ownerID, workID string, requestIDs ...string) (*BatchPageGeneration, error) {
-	s.mu.RLock()
-	work := s.works[workID]
-	document := s.documents[workID]
-	if work == nil || document == nil {
-		s.mu.RUnlock()
-		return nil, apperr.NotFound("作品或编辑器文档不存在")
-	}
-	ownerIDCheck := work.OwnerID
-	pages := copyValue(document.Pages)
-	style := work.Style
-	ratio := work.Ratio
-	s.mu.RUnlock()
-	if ownerIDCheck != ownerID {
-		return nil, apperr.Forbidden("无权操作该作品")
-	}
-	estimate, err := s.EstimateBatchPages(ownerID, workID)
-	if err != nil {
-		return nil, err
-	}
-	if !estimate.CanRun {
-		return nil, apperr.InsufficientPoints(fmt.Sprintf("积分不足，批量生成需要 %d 积分，当前余额 %d", estimate.TotalCost, estimate.Balance))
-	}
-	result := &BatchPageGeneration{
-		PageCount:       estimate.PageCount,
-		CostPerPage:     estimate.CostPerPage,
-		TotalCost:       0,
-		OriginalCost:    0,
-		DiscountPercent: estimate.DiscountPercent,
-		Balance:         estimate.Balance,
-		CanRun:          true,
-		Jobs:            make([]ai.Job, 0, len(pages)),
-	}
-	for _, page := range pages {
-		prompt := strings.TrimSpace(page.Narration)
-		if prompt == "" {
-			prompt = "根据当前页面内容生成插画"
-		}
-		job, jobErr := s.CreateJob(ownerID, ai.CreateJobInput{
-			RequestID:  firstRequestID(requestIDs),
-			WorkID:     workID,
-			Capability: ai.CapPageImage,
-			Prompt:     prompt,
-			Parameters: map[string]any{
-				"pageId": page.ID, "style": style, "ratio": ratio, "target": "page",
-			},
-		})
-		if jobErr != nil {
-			result.BlockedReason = "部分页面未能提交：" + jobErr.Error()
-			return result, jobErr
-		}
-		result.Jobs = append(result.Jobs, *job)
-		result.TotalCost += job.Cost
-		result.OriginalCost += job.OriginalCost
-	}
-	return result, nil
 }
 
 func (s *Service) GetJob(ownerID, jobID string) (*ai.Job, error) {
@@ -656,56 +644,23 @@ func (s *Service) cancelJobLocked(ownerID, jobID string) (*ai.Job, error) {
 	}
 	*job = candidate
 	s.jobCanceled[job.ID] = true
+	s.finishVoiceJobLocked(job, nil)
 	delete(s.videoExportSources, job.ID)
 	s.markDirtyLocked()
 	result := copyValue(*job)
 	return &result, nil
 }
 
-type BatchCancelResult struct {
-	Canceled int      `json:"canceled"`
-	Skipped  int      `json:"skipped"`
-	JobIDs   []string `json:"jobIds"`
-}
-
-// CancelWorkJobs cancels every queued or running page-image job belonging to
-// the work. Already finished jobs are skipped, and each canceled job releases
-// its own held points through CancelJob so billing stays append-only.
-func (s *Service) CancelWorkJobs(ownerID, workID string) (*BatchCancelResult, error) {
-	s.mu.RLock()
-	work := s.works[workID]
-	if work == nil || work.DeletedAt != nil {
-		s.mu.RUnlock()
-		return nil, apperr.NotFound("作品不存在")
-	}
-	if work.OwnerID != ownerID {
-		s.mu.RUnlock()
-		return nil, apperr.Forbidden("无权操作该作品")
-	}
-	jobIDs := make([]string, 0)
-	for _, job := range s.jobsByID {
-		if job.WorkID != workID || job.Capability != ai.CapPageImage {
-			continue
-		}
-		if job.Status == ai.JobQueued || job.Status == ai.JobRunning {
-			jobIDs = append(jobIDs, job.ID)
-		}
-	}
-	s.mu.RUnlock()
-
-	result := &BatchCancelResult{JobIDs: make([]string, 0, len(jobIDs))}
-	for _, jobID := range jobIDs {
-		if _, appErr := s.CancelJob(ownerID, jobID); appErr != nil {
-			result.Skipped++
-			continue
-		}
-		result.Canceled++
-		result.JobIDs = append(result.JobIDs, jobID)
-	}
-	return result, nil
+type JobRetryConfirmation struct {
+	ExpectedCost     *int64 `json:"expectedCost"`
+	ExpectedRevision *int64 `json:"expectedRevision"`
 }
 
 func (s *Service) RetryJob(ownerID, jobID string, requestIDs ...string) (*ai.Job, error) {
+	return s.RetryJobConfirmed(ownerID, jobID, firstRequestID(requestIDs), JobRetryConfirmation{})
+}
+
+func (s *Service) RetryJobConfirmed(ownerID, jobID, requestID string, confirmed JobRetryConfirmation) (*ai.Job, error) {
 	s.mu.RLock()
 	job := s.jobsByID[jobID]
 	if job == nil || job.OwnerID != ownerID {
@@ -717,7 +672,20 @@ func (s *Service) RetryJob(ownerID, jobID string, requestIDs ...string) (*ai.Job
 	if err != nil {
 		return nil, apperr.Conflict(err.Error())
 	}
-	input.RequestID = firstRequestID(requestIDs)
+	if confirmed.ExpectedCost != nil && *confirmed.ExpectedCost < 0 {
+		return nil, apperr.BadRequest("确认积分不能为负数")
+	}
+	if confirmed.ExpectedRevision != nil {
+		pageJob := (input.Capability == ai.CapPageImage || input.Capability == ai.CapTTS) && stringParameter(input.Parameters, "pageId", "") != ""
+		documentExport := input.Capability == ai.CapExport && !isVideoExport(input)
+		if *confirmed.ExpectedRevision < 1 || input.WorkID == "" || (!pageJob && !documentExport) {
+			return nil, apperr.BadRequest("当前任务不能使用该文档版本")
+		}
+	}
+	input.RequestID = requestID
+	input.RetryOf = jobID
+	input.ExpectedRevision = confirmed.ExpectedRevision
+	input.ExpectedCost = confirmed.ExpectedCost
 	return s.CreateJob(ownerID, input)
 }
 
@@ -742,6 +710,7 @@ func (s *Service) DeleteJob(ownerID, jobID string) error {
 	}
 	delete(s.jobsByID, jobID)
 	delete(s.jobExecutions, jobID)
+	delete(s.canceledUsage, jobID)
 	delete(s.jobCanceled, jobID)
 	delete(s.videoExportSources, jobID)
 	s.markDirtyLocked()
@@ -749,6 +718,10 @@ func (s *Service) DeleteJob(ownerID, jobID string) error {
 }
 
 func (s *Service) processJob(jobID string) error {
+	return s.processMemoryJob(jobID, true)
+}
+
+func (s *Service) processMemoryJob(jobID string, fromQueue bool) error {
 	if s.ctx != nil && s.ctx.Err() != nil {
 		return s.ctx.Err()
 	}
@@ -756,16 +729,15 @@ func (s *Service) processJob(jobID string) error {
 		return apperr.Conflict("外部任务必须使用当前认领租约执行")
 	}
 	s.mu.Lock()
-	if s.memoryProcessing[jobID] {
-		s.mu.Unlock()
-		return apperr.Conflict("任务正在执行")
+	if fromQueue {
+		jobID = s.readyMemoryJobLocked(jobID)
 	}
-	if s.memoryProcessing == nil {
-		s.memoryProcessing = map[string]bool{}
-	}
-	s.memoryProcessing[jobID] = true
+	release, err := s.claimMemoryJobLocked(jobID)
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.memoryProcessing, jobID); s.mu.Unlock() }()
+	if err != nil || release == nil {
+		return err
+	}
+	defer release()
 	parent := s.ctx
 	if parent == nil {
 		parent = context.Background()
@@ -797,6 +769,9 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 		if s.jobExecutions == nil {
 			s.jobExecutions = map[string]ai.Execution{}
 		}
+		if takeover && job.Status == ai.JobRunning {
+			s.releaseProviderProbeLocked(job.Provider, s.jobExecutions[jobID].Key)
+		}
 		*job, execution = candidate, nextExecution
 		s.jobExecutions[jobID] = execution
 		s.markDirtyLocked()
@@ -818,7 +793,12 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			return nil
 		}
 		job.Progress, job.Stage = 48, "生成内容"
-		plan, planErr = s.prepareGenerationPlanLocked(*job)
+		if job.Capability != ai.CapExport && job.Capability != ai.CapModeration {
+			planErr = s.generationAccessLocked(job)
+		}
+		if planErr == nil {
+			plan, planErr = s.prepareGenerationPlanLocked(*job)
+		}
 		s.markDirtyLocked()
 		progressed = true
 		return nil
@@ -829,20 +809,39 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 		return nil
 	}
 	prepared := preparedGeneration{}
+	dispatch := workerDispatch{job: started, execution: execution, plan: plan}
 	if planErr == nil {
-		prepared = s.executeGenerationPlan(parent, plan)
+		var err error
+		ctx := context.WithValue(parent, workerDispatchKey{}, &dispatch)
+		prepared, err = s.executeWorkerPlan(ctx, started, plan)
+		if dispatch.attempt.probe {
+			defer s.abandonProviderProbe(dispatch.attempt)
+		}
+		if err == nil {
+			err = dispatch.err
+		}
+		if err != nil {
+			return s.finishStoppedGeneration(parent, &dispatch, err)
+		}
+		if dispatch.rejected != nil {
+			planErr = dispatch.rejected
+			plan = nil
+			prepared = preparedGeneration{}
+		}
 	}
 	if err := parent.Err(); err != nil {
-		return err
+		return s.finishStoppedGeneration(parent, &dispatch, err)
 	}
 	if s.ctx != nil && s.ctx.Err() != nil {
-		return s.ctx.Err()
+		return s.finishStoppedGeneration(parent, &dispatch, s.ctx.Err())
 	}
-	return s.runBackgroundStateStepContext(parent, "job result", func() error {
+	var canceled bool
+	err := s.runBackgroundStateStepContext(parent, "job result", func() error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		job := s.jobsByID[jobID]
 		if job == nil || !ai.ExecutionMatches(*job, s.jobExecutions[jobID], execution) {
+			canceled = job != nil && job.Status == ai.JobCanceled
 			return nil
 		}
 		if job.Cost > 0 {
@@ -856,9 +855,14 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 		}
 		s.markDirtyLocked()
 		job.Progress, job.Stage = 82, "保存结果"
-		upstreamFailed := prepared.Gateway != nil && prepared.Gateway.Err != nil && strings.TrimSpace(s.cfg.AIGatewayURL) != "" || prepared.Speech != nil && prepared.Speech.Mode == "local-fallback"
+		contacted := prepared.contactedProvider()
+		upstreamFailed := contacted && prepared.upstreamFailed()
 		if upstreamFailed {
-			s.recordProviderFailureLocked(job.Provider)
+			s.recordProviderFailureLocked(dispatch.attempt)
+		} else if contacted {
+			s.recordProviderSuccessLocked(dispatch.attempt)
+		} else if dispatch.attempt.probe {
+			s.releaseProviderProbeLocked(job.Provider, execution.Key)
 		}
 		var output map[string]any
 		generationErr := planErr
@@ -872,7 +876,12 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			}
 		}
 		if generationErr == nil {
-			if plan.Video != nil {
+			if plan.Voice != nil {
+				generationErr = prepared.InputErr
+				if generationErr == nil {
+					output, generationErr = s.voiceOutputLocked(plan.Voice, prepared.Cloned)
+				}
+			} else if plan.Video != nil {
 				output, generationErr = s.applyVideoExportLocked(*job, plan.Video, prepared.Export)
 			} else if job.Capability == ai.CapExport {
 				output, generationErr = s.applyDocumentExportLocked(*job, prepared.Export)
@@ -886,12 +895,11 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			permanent := errors.As(generationErr, &businessError) && businessError.Status < 500
 			retried := false
 			if !permanent {
-				if !upstreamFailed && job.Capability != ai.CapExport {
-					s.recordProviderFailureLocked(job.Provider)
-				}
 				var transitionErr error
-				retried, transitionErr = s.retryJobAfterFailureLocked(job, execution, generationErr)
-				if transitionErr != nil {
+				retried, transitionErr = s.retryJobAfterFailureLocked(job, execution, generationErr, upstreamFailed)
+				if errors.Is(transitionErr, errNoJobRoute) {
+					generationErr = errNoJobRoute
+				} else if transitionErr != nil {
 					return transitionErr
 				}
 			}
@@ -908,6 +916,7 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			}
 			*job = candidate
 			s.jobExecutions[jobID] = job.RecordAttemptCost(execution, cost, prepared.TimedOut)
+			s.finishVoiceJobLocked(job, nil)
 			s.notifyJobFailureLocked(job)
 			return nil
 		}
@@ -919,14 +928,17 @@ func (s *Service) processJobContext(parent context.Context, jobID string) error 
 			return err
 		}
 		*job = candidate
+		s.finishVoiceJobLocked(job, prepared.Cloned)
 		s.jobExecutions[jobID] = job.RecordAttemptCost(execution, cost, prepared.TimedOut)
-		if !upstreamFailed && job.Capability != ai.CapExport {
-			s.recordProviderSuccessLocked(job.Provider)
-		}
 		delete(s.videoExportSources, job.ID)
 		s.addNotificationLocked(started.OwnerID, "job", "生成任务完成", "作品内容已经准备好，可以继续编辑或发布。", jobLink(job))
 		return nil
 	})
+	// 另一实例也可能在读取快照之后抢先提交取消。保留原提交错误，同时核对已提交的终态。
+	if dispatch.reportedCost.Source == ai.CostReported && (canceled || err != nil) {
+		return s.finishStoppedGeneration(parent, &dispatch, err)
+	}
+	return err
 }
 
 const (
@@ -935,25 +947,24 @@ const (
 	providerCircuitCooldown  = 2 * time.Minute
 )
 
-// retryJobAfterFailureLocked performs bounded automatic retries with provider
-// failover. The caller already holds s.mu. Points stay reserved across attempts
-// and are only released once the job is finally failed.
-func (s *Service) retryJobAfterFailureLocked(job *ai.Job, execution ai.Execution, cause error) (bool, error) {
+// 本地暂时失败沿用有效路由及上游幂等请求。换路只改下一次认领的目标，保留原始请求和预扣。
+func (s *Service) retryJobAfterFailureLocked(job *ai.Job, execution ai.Execution, cause error, upstreamFailed bool) (bool, error) {
+	nextProvider, nextModel := job.Provider, job.Model
+	if job.Capability != ai.CapExport && job.Capability != ai.CapModeration && job.Provider != localProvider &&
+		(upstreamFailed || !s.jobRouteAvailableLocked(job)) {
+		nextProvider, nextModel = s.failoverRouteLocked(job.Capability, job.Provider, job.Model)
+		if nextProvider == "" {
+			return false, errNoJobRoute
+		}
+	}
 	if job.Attempts >= maxAutomaticAttempts {
 		return false, nil
-	}
-	nextProvider, nextModel := job.Provider, job.Model
-	if job.Capability != ai.CapExport {
-		nextProvider, nextModel = s.failoverRouteLocked(job.Capability, job.Provider, job.Model)
 	}
 	candidate, err := ai.PrepareExecutionFailure(*job, s.jobExecutions[job.ID], execution, cause.Error(), true, nextProvider, nextModel, time.Now())
 	if err != nil {
 		return false, err
 	}
 	*job = candidate
-	if job.Capability != ai.CapExport {
-		s.markProviderAttemptLocked(nextProvider)
-	}
 	job.Stage = fmt.Sprintf("自动重试（第 %d 次）", job.Attempts+1)
 	s.markDirtyLocked()
 	if !s.cfg.ExternalWorker && !s.hasPersistentWorkerQueue() {
@@ -969,7 +980,7 @@ func (s *Service) ProcessJobNow(jobID string) (*ai.Job, error) {
 	if job == nil {
 		return nil, apperr.NotFound("生成任务不存在")
 	}
-	if err := s.processJob(jobID); err != nil {
+	if err := s.processMemoryJob(jobID, false); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
@@ -1041,6 +1052,7 @@ func (s *Service) FailLeasedJob(ctx context.Context, jobID, leaseToken string) (
 				return err
 			}
 			*job = candidate
+			s.finishVoiceJobLocked(job, nil)
 			s.notifyJobFailureLocked(job)
 			s.markDirtyLocked()
 		}
@@ -1054,6 +1066,9 @@ func (s *Service) FailLeasedJob(ctx context.Context, jobID, leaseToken string) (
 }
 
 func workerJobError(err error) error {
+	if errors.Is(err, database.ErrCanceledUsageUnconfirmed) {
+		return apperr.WithCause(apperr.New(503, worker.CanceledUsageUnconfirmedCode, "任务已取消，供应商用量回执未确认"), err)
+	}
 	var business *apperr.Error
 	if errors.As(err, &business) {
 		return err
@@ -1068,36 +1083,18 @@ func workerJobError(err error) error {
 	return apperr.WithCause(apperr.ServiceUnavailable("任务步骤暂未保存，请查询当前任务后重试"), err)
 }
 
-// failoverRouteLocked picks the next eligible model after excluding the one
-// that just failed. Providers marked unhealthy are skipped by routeModelLocked.
 func (s *Service) failoverRouteLocked(capability, failedProvider, failedModel string) (string, string) {
-	bestProvider := ""
-	bestModel := ""
-	bestWeight := -1
-	for _, model := range s.models {
-		if !model.Enabled || model.ID == failedModel || model.Weight <= bestWeight {
-			continue
-		}
-		if !containsString(model.Capabilities, capability) {
-			continue
-		}
-		provider := s.providers[model.ProviderID]
-		if !s.providerRouteableLocked(provider, time.Now().UTC()) {
-			continue
-		}
-		bestProvider = provider.ID
-		bestModel = model.ID
-		bestWeight = model.Weight
+	// 同一模型迁移到另一供应商后是新路线，仍可参与当前能力的优先级排序。
+	if model := s.models[failedModel]; model != nil && model.ProviderID != failedProvider {
+		failedModel = ""
 	}
-	if bestProvider != "" {
-		return bestProvider, bestModel
+	if model := s.routedModelLocked(capability, "", "", failedModel); model != nil {
+		return model.ProviderID, model.ID
 	}
-	if failedProvider != "" {
-		if provider := s.providers[failedProvider]; s.providerRouteableLocked(provider, time.Now().UTC()) {
-			return failedProvider, failedModel
-		}
+	if model := s.routedModelLocked(capability, failedProvider, failedModel, ""); model != nil {
+		return model.ProviderID, model.ID
 	}
-	return s.routeModelLocked(capability)
+	return "", ""
 }
 
 // characterConsistencyLocked builds a stable prompt anchor, reference images
@@ -1206,44 +1203,77 @@ func (s *Service) reservationLedgerLocked(userID, refID string) []billing.Ledger
 	return entries
 }
 
-// routeModelLocked resolves the provider/model for a capability from the
-// operator-managed registry: only healthy providers with an enabled model that
-// supports the capability are eligible, and the highest weight wins. The static
-// table stays as a fallback so a misconfigured registry cannot break generation.
-func (s *Service) routeModelLocked(capability string) (string, string) {
-	bestProvider := ""
-	bestModel := ""
-	bestWeight := -1
+const (
+	localProvider = "starpage-local"
+	localModel    = "starpage-local-v1"
+)
+
+func (s *Service) jobModelSupportsLocked(model *ai.ModelInfo, capability string) bool {
+	if model == nil || !model.Enabled || s.providers[model.ProviderID] == nil {
+		return false
+	}
+	if capability == ai.CapTTS && model.ProviderID != ai.SpeechProviderID {
+		return false
+	}
+	// 既有目录中，卡牌与审核任务分别借用插画和故事模型。
+	return containsString(model.Capabilities, capability) ||
+		capability == ai.CapCard && containsString(model.Capabilities, ai.CapImage) ||
+		capability == ai.CapModeration && containsString(model.Capabilities, ai.CapStory)
+}
+
+func (s *Service) preferModelLocked(candidate, current *ai.ModelInfo, capability string) bool {
+	if current == nil {
+		return true
+	}
+	direct := containsString(candidate.Capabilities, capability)
+	if direct != containsString(current.Capabilities, capability) {
+		return direct
+	}
+	if candidate.Weight != current.Weight {
+		return candidate.Weight > current.Weight
+	}
+	priority, previous := s.providers[candidate.ProviderID].Priority, s.providers[current.ProviderID].Priority
+	if priority != previous {
+		return priority < previous
+	}
+	return candidate.ID < current.ID
+}
+
+// 报价、创建与自动重试共用已启用的模型目录及通道状态。
+func (s *Service) routedModelLocked(capability, providerID, modelID, exclude string) *ai.ModelInfo {
+	var best *ai.ModelInfo
+	now := time.Now().UTC()
 	for _, model := range s.models {
-		if !model.Enabled || model.Weight <= bestWeight {
+		if !s.jobModelSupportsLocked(model, capability) || model.ID == exclude {
 			continue
 		}
-		supports := false
-		for _, candidate := range model.Capabilities {
-			if candidate == capability {
-				supports = true
-				break
-			}
-		}
-		if !supports {
+		if modelID != "" && model.ID != modelID || providerID != "" && model.ProviderID != providerID {
 			continue
 		}
-		provider := s.providers[model.ProviderID]
-		if !s.providerRouteableLocked(provider, time.Now().UTC()) {
-			continue
+		if s.providerRouteableLocked(s.providers[model.ProviderID], now) && s.preferModelLocked(model, best, capability) {
+			best = model
 		}
-		bestProvider = provider.ID
-		bestModel = model.ID
-		bestWeight = model.Weight
 	}
-	if bestProvider != "" {
-		return bestProvider, bestModel
+	return best
+}
+
+func (s *Service) jobRouteLocked(input ai.CreateJobInput) (string, string, error) {
+	provider, model := strings.TrimSpace(input.Provider), strings.TrimSpace(input.Model)
+	// 历史任务可能来自本地环境。重试时按当前可用通道重新解析。
+	if provider == localProvider && model == localModel {
+		provider, model = "", ""
 	}
-	fallbackProvider, fallbackModel := s.defaultProviderLocked(capability)
-	if provider := s.providers[fallbackProvider]; !s.providerRouteableLocked(provider, time.Now().UTC()) {
-		return "starpage-local", "starpage-local-v1"
+	selected := s.routedModelLocked(input.Capability, provider, model, "")
+	if selected != nil {
+		return selected.ProviderID, selected.ID, nil
 	}
-	return fallbackProvider, fallbackModel
+	if provider != "" || model != "" {
+		return "", "", apperr.BadRequest("所选模型与当前能力或可用供应商不匹配，请重新选择")
+	}
+	if ai.UsesImageCanvas(input.Tool) || input.Tool == "voice-clone" || input.Capability == ai.CapTTS && isPersonalVoice(input.Parameters) {
+		return "", "", apperr.ServiceUnavailable("当前生成通道暂不可用，请稍后重试")
+	}
+	return localProvider, localModel, nil
 }
 
 func (s *Service) upstreamCostMicrosLocked(modelID string) int64 {
@@ -1279,42 +1309,59 @@ func (s *Service) pricingAmountsLocked(rule billing.PricingRule, userID, model, 
 	return standard, cost, discount
 }
 
-// providerRouteableLocked applies both operator health and the automatic
-// circuit. An expired open circuit is allowed through as a half-open probe; a
-// successful job closes it, while another failure reopens it immediately.
+// 报价、排队只看可用性。旧半开状态没有探测归属，冷却到期后也允许重新探测。
 func (s *Service) providerRouteableLocked(provider *ai.Provider, now time.Time) bool {
 	if provider == nil || provider.Status != "healthy" || provider.Capacity <= 0 {
 		return false
 	}
-	if provider.CircuitState != "open" {
+	switch provider.CircuitState {
+	case "", "closed":
 		return true
+	case "half_open":
+		if s.providerEpochs[provider.ID] != "" && provider.CircuitRetryAt == nil {
+			return false
+		}
+	case "open":
+	default:
+		return false
 	}
 	return provider.CircuitRetryAt == nil || !provider.CircuitRetryAt.After(now)
 }
 
-func (s *Service) markProviderAttemptLocked(providerID string) {
+func (s *Service) markProviderAttemptLocked(providerID, executionKey string, deadline time.Time) providerAttempt {
 	provider := s.providers[providerID]
-	if provider == nil {
-		return
+	attempt := providerAttempt{providerID: providerID, epoch: s.providerEpochs[providerID]}
+	if provider.CircuitState != "open" && provider.CircuitState != "half_open" {
+		return attempt
 	}
-	now := time.Now().UTC()
-	if provider.CircuitState == "open" && (provider.CircuitRetryAt == nil || !provider.CircuitRetryAt.After(now)) {
-		provider.CircuitState = "half_open"
+	if s.providerEpochs == nil {
+		s.providerEpochs = make(map[string]string)
 	}
+	attempt.probe, attempt.epoch = true, executionKey
+	s.providerEpochs[providerID] = executionKey
+	provider.CircuitState = "half_open"
+	provider.CircuitRetryAt = nil
+	if s.hasPersistentWorkerQueue() && !deadline.IsZero() {
+		until := deadline.UTC()
+		provider.CircuitRetryAt = &until
+	}
+	s.markDirtyLocked()
+	return attempt
 }
 
-func (s *Service) recordProviderFailureLocked(providerID string) {
-	provider := s.providers[providerID]
+func (s *Service) recordProviderFailureLocked(attempt providerAttempt) {
+	provider := s.currentProviderAttemptLocked(attempt)
 	if provider == nil {
 		return
 	}
 	now := time.Now().UTC()
 	provider.LastCheckedAt = now
-	if provider.CircuitState == "half_open" {
+	if attempt.probe {
 		provider.CircuitFailures = providerFailureThreshold
 	} else {
 		provider.CircuitFailures++
 	}
+	s.markDirtyLocked()
 	if provider.CircuitFailures < providerFailureThreshold {
 		if provider.CircuitState == "" {
 			provider.CircuitState = "closed"
@@ -1325,12 +1372,11 @@ func (s *Service) recordProviderFailureLocked(providerID string) {
 	provider.CircuitState = "open"
 	provider.CircuitOpenedAt = &now
 	provider.CircuitRetryAt = &retryAt
-	s.markDirtyLocked()
 }
 
-func (s *Service) recordProviderSuccessLocked(providerID string) {
-	provider := s.providers[providerID]
-	if provider == nil || (provider.CircuitState == "" && provider.CircuitFailures == 0) {
+func (s *Service) recordProviderSuccessLocked(attempt providerAttempt) {
+	provider := s.currentProviderAttemptLocked(attempt)
+	if provider == nil || provider.Status != "healthy" {
 		return
 	}
 	provider.CircuitState = "closed"
@@ -1339,23 +1385,6 @@ func (s *Service) recordProviderSuccessLocked(providerID string) {
 	provider.CircuitRetryAt = nil
 	provider.LastCheckedAt = time.Now().UTC()
 	s.markDirtyLocked()
-}
-
-func (s *Service) defaultProviderLocked(capability string) (string, string) {
-	switch capability {
-	case ai.CapStory, ai.CapStoryboard, ai.CapText, ai.CapModeration:
-		return "starpage-text", "starpage-story-v1"
-	case ai.CapImage, ai.CapPageImage, ai.CapCharacter, ai.CapImageEdit:
-		return "starpage-image", "starpage-illustration-v2"
-	case ai.CapCard:
-		return "starpage-image", "starpage-illustration-v2"
-	case ai.CapVideo:
-		return "starpage-video", "starpage-motion-v1"
-	case ai.CapTTS:
-		return "starpage-audio", "starpage-narration-v1"
-	default:
-		return "starpage-local", "starpage-local-v1"
-	}
 }
 
 func capabilityScene(capability string) string {
@@ -1401,6 +1430,9 @@ func capabilityQueue(capability string) string {
 }
 
 func (s *Service) generateLocked(ownerID, workID, capability string, input map[string]any, prepared preparedGeneration) (map[string]any, error) {
+	if prepared.InputErr != nil {
+		return nil, prepared.InputErr
+	}
 	prompt, _ := input["prompt"].(string)
 	parameters, _ := input["parameters"].(map[string]any)
 	switch capability {
@@ -1418,7 +1450,7 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 			s.addRevisionLocked(document, "AI 重新生成故事前快照", true)
 		}
 		generated := storyResult{}
-		if gateway, gatewayErr := decodeGatewayResult(prepared.Gateway); gatewayErr == nil {
+		if gateway, gatewayErr := prepared.Gateway.output(); gatewayErr == nil {
 			generated = normalizeGatewayStory(gateway, work.Style)
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway story generation failed; using local generator", "error", gatewayErr)
@@ -1433,7 +1465,8 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 		book.Step = maxInt(book.Step, 2)
 		book.Characters = generated.Characters
 		for i := range book.Characters {
-			if len(gatewayImageURLs([]string{book.Characters[i].ImageURL})) == 0 {
+			book.Characters[i].ImageURL = gatewayImageURL(book.Characters[i].ImageURL)
+			if book.Characters[i].ImageURL == "" {
 				book.Characters[i].ImageURL = s.createArtwork(
 					book.Characters[i].Name+" "+book.Characters[i].Appearance,
 					book.Characters[i].Style,
@@ -1462,19 +1495,8 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 			return nil, fmt.Errorf("作品设定不存在")
 		}
 		shots := []content.Shot{}
-		if gateway, gatewayErr := decodeGatewayResult(prepared.Gateway); gatewayErr == nil {
+		if gateway, gatewayErr := prepared.Gateway.output(); gatewayErr == nil {
 			shots = gateway.Shots
-			for index := range shots {
-				if shots[index].ID == "" {
-					shots[index].ID = idgen.New("sht")
-				}
-				if shots[index].Index == 0 {
-					shots[index].Index = index + 1
-				}
-				if shots[index].Status == "" {
-					shots[index].Status = "ready"
-				}
-			}
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway storyboard generation failed; using local generator", "error", gatewayErr)
 		}
@@ -1507,16 +1529,24 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 			}
 		}
 		images := []string{}
-		if gateway, gatewayErr := decodeGatewayResult(prepared.Gateway); gatewayErr == nil {
-			images = gatewayImageURLs(gateway.Images)
-			if len(images) == 0 && gateway.ImageURL != "" {
-				images = gatewayImageURLs([]string{gateway.ImageURL})
+		if preview := prepared.Preview; preview != nil {
+			var err error
+			images, err = s.storeEditedImagesLocked(ownerID, &preview.Reference, preview.Pictures)
+			if err != nil {
+				return nil, err
 			}
+		} else if gateway, gatewayErr := prepared.Gateway.output(); gatewayErr == nil {
+			images = gateway.Images
 			if len(images) > count {
 				images = images[:count]
 			}
+		} else if ai.UsesImageCanvas(stringParameter(parameters, "tool", "")) {
+			return nil, apperr.ServiceUnavailable("图像处理通道未返回有效结果")
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway image generation failed; using local generator", "error", gatewayErr)
+		}
+		if len(images) != count && ai.UsesImageCanvas(stringParameter(parameters, "tool", "")) {
+			return nil, apperr.ServiceUnavailable("图像处理通道返回的可用图片数量不足")
 		}
 		if len(images) == 0 {
 			images = make([]string, 0, count)
@@ -1532,6 +1562,9 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 			"images": images,
 			"prompt": prompt,
 			"style":  style,
+		}
+		if prepared.Preview != nil {
+			output["mode"] = "local-preview"
 		}
 		if characterRefs != "" {
 			output["characterRefs"] = characterRefs
@@ -1569,12 +1602,8 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 		ratio := stringParameter(parameters, "ratio", "1:1")
 		style := stringParameter(parameters, "style", "角色设定")
 		imageURL := ""
-		if gateway, gatewayErr := decodeGatewayResult(prepared.Gateway); gatewayErr == nil {
-			if urls := gatewayImageURLs(gateway.Images); len(urls) > 0 {
-				imageURL = urls[0]
-			} else if urls := gatewayImageURLs([]string{gateway.ImageURL}); len(urls) > 0 {
-				imageURL = urls[0]
-			}
+		if gateway, gatewayErr := prepared.Gateway.output(); gatewayErr == nil {
+			imageURL = gateway.Images[0]
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway character generation failed; using local generator", "error", gatewayErr)
 		}
@@ -1601,7 +1630,7 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 		return map[string]any{"images": []string{imageURL}, "imageUrl": imageURL}, nil
 	case ai.CapText:
 		answer := ""
-		if gateway, gatewayErr := decodeGatewayResult(prepared.Gateway); gatewayErr == nil {
+		if gateway, gatewayErr := prepared.Gateway.output(); gatewayErr == nil {
 			answer = strings.TrimSpace(gateway.Text)
 		} else if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
 			s.logger.Warn("AI gateway text generation failed; using local generator", "error", gatewayErr)
@@ -1613,7 +1642,7 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 	case ai.CapTTS:
 		text := firstNonEmpty(prompt, stringParameter(parameters, "text", ""))
 		pageID := stringParameter(parameters, "pageId", "")
-		voice := stringParameter(parameters, "voice", "星野 · 温柔女声")
+		voice := stringParameter(parameters, "voice", "star-gentle")
 		speed := floatParameter(parameters, "speed", 1)
 		audioURL, mode, mimeType, err := s.storePreparedSpeechLocked(ownerID, prepared.Speech)
 		if err != nil {
@@ -1656,6 +1685,10 @@ func (s *Service) generateLocked(ownerID, workID, capability string, input map[s
 
 func (s *Service) notifyJobFailureLocked(job *ai.Job) {
 	delete(s.videoExportSources, job.ID)
+	if jobToolKey(job) == "voice-clone" {
+		s.addNotificationLocked(job.OwnerID, "job", "个人音色创建失败", "已释放本次预扣积分。请重新确认授权并录制本人声音。", "/tools/voice-clone")
+		return
+	}
 	message := "积分已自动退回。你可以打开任务中心重试。"
 	if job.Cost == 0 {
 		message = "请在任务中心查看失败原因并重试。"

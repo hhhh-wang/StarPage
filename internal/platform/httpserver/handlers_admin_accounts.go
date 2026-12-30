@@ -24,22 +24,23 @@ func (s *server) adminRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminAccounts(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
 	rows, err := s.service.AdminAccountsContext(r.Context(), actorFrom(r))
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
 	writeSuccess(w, r, http.StatusOK, rows)
 }
 
 func (s *server) adminCreateAccount(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
 	input, err := decodeJSON[app.AdminAccountInput](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	account, err := s.service.CreateAdminAccount(actorFrom(r), input)
+	account, err := s.service.CreateAdminAccountContext(r.Context(), actorFrom(r), input)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -48,6 +49,7 @@ func (s *server) adminCreateAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) adminUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
 	adminID, err := requirePathParam(r, "adminID")
 	if err != nil {
 		writeError(w, r, err)
@@ -58,10 +60,25 @@ func (s *server) adminUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	account, err := s.service.UpdateAdminAccount(actorFrom(r), adminID, input)
+	account, err := s.service.UpdateAdminAccountContext(r.Context(), actorFrom(r), adminID, input)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	writeSuccess(w, r, http.StatusOK, account)
+}
+
+func (s *server) adminAccountCommand(w http.ResponseWriter, r *http.Request) {
+	adminAuthenticationHeaders(w)
+	key, err := requirePathParam(r, "requestKey")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	result, err := s.service.AdminAccountCommandContext(r.Context(), actorFrom(r), key)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeSuccess(w, r, http.StatusOK, result)
 }

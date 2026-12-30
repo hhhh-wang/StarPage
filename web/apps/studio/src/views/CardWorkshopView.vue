@@ -480,7 +480,7 @@ async function exportCards() {
     if (!currentCardScope(scope)) return;
     const artifact = await api.get<Artifact>(`/api/v1/cards/${id}/export`);
     if (!currentCardScope(scope)) return;
-    await downloadPrivateFile(artifact.url, artifact.name);
+    await downloadPrivateFile(artifact.url, artifact.name, artifact);
     if (currentCardScope(scope)) toast.success("卡组已导出");
   } catch (error) {
     if (currentCardScope(scope)) actionError.value = formatApiError(error);

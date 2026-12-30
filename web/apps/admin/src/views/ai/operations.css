@@ -5,7 +5,7 @@
   gap: 18px;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .ai-console { container: ai-list / inline-size; }

@@ -14,6 +14,28 @@ import (
 var _ cms.Repository = (*StateStore)(nil)
 var cmsArticleRenames = map[string]string{"created_by": "authorId"}
 
+const adminArticleSelect = `SELECT (to_jsonb(source)-'scheduled_revision') ||
+	jsonb_build_object('status',CASE WHEN source.status='pending' THEN 'review' ELSE source.status END,
+		'live_revision',live.revision,'live_slug',live.slug,'live_title',live.title)
+	FROM articles source LEFT JOIN article_publications live ON live.id=source.id`
+
+func (s *StateStore) LoadAdminArticle(ctx context.Context, actor identity.Actor, id string) (*cms.Article, error) {
+	var result cms.Article
+	err := s.readPlatform(ctx, actor, "cms", "cms.read", func(tx pgx.Tx, _ identity.Admin) error {
+		var body []byte
+		if err := tx.QueryRow(ctx, adminArticleSelect+` WHERE source.id=$1`, id).Scan(&body); err != nil {
+			return err
+		}
+		var err error
+		result, err = decodeDomainRow[cms.Article](body, cmsArticleRenames)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.NotFound("文章不存在")
+	}
+	return &result, err
+}
+
 func (s *StateStore) LoadArticles(ctx context.Context, query cms.ArticleQuery) (*cms.ArticlePage, error) {
 	if query.Page <= 0 {
 		query.Page = 1
@@ -23,9 +45,10 @@ func (s *StateStore) LoadArticles(ctx context.Context, query cms.ArticleQuery) (
 	}
 	query.Query = strings.ToLower(strings.TrimSpace(query.Query))
 	result := &cms.ArticlePage{Items: []cms.Article{}, Page: query.Page, PageSize: query.PageSize}
-	const where = `status='published' AND ($1='' OR $1='all' OR type=$1) AND ($2='' OR strpos(lower(title||' '||summary||' '||tags::text),$2)>0)`
+	const where = `($1='' OR $1='all' OR type=$1) AND ($2='' OR strpos(lower(title||' '||summary||' '||
+		array_to_string(ARRAY(SELECT jsonb_array_elements_text(COALESCE(NULLIF(tags,'null'::jsonb),'[]'::jsonb))), ' ')),$2)>0)`
 	err := s.readIdentity(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM articles WHERE `+where, query.Type, query.Query).Scan(&result.Total); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM article_publications WHERE `+where, query.Type, query.Query).Scan(&result.Total); err != nil {
 			return err
 		}
 		last := 1
@@ -36,7 +59,9 @@ func (s *StateStore) LoadArticles(ctx context.Context, query cms.ArticleQuery) (
 			result.Page = last
 		}
 		var err error
-		result.Items, err = queryDomainRows[cms.Article](ctx, tx, `SELECT to_jsonb(source)||'{"content":""}'::jsonb FROM articles source WHERE `+where+` ORDER BY published_at DESC NULLS LAST,id LIMIT $3 OFFSET $4`, cmsArticleRenames, query.Type, query.Query, result.PageSize, (result.Page-1)*result.PageSize)
+		result.Items, err = queryDomainRows[cms.Article](ctx, tx, `SELECT (to_jsonb(source)-'revision')||'{"status":"published","content":""}'::jsonb
+			FROM article_publications source WHERE `+where+` ORDER BY published_at DESC NULLS LAST,id LIMIT $3 OFFSET $4`,
+			nil, query.Type, query.Query, result.PageSize, (result.Page-1)*result.PageSize)
 		return err
 	})
 	return result, err
@@ -46,11 +71,12 @@ func (s *StateStore) LoadArticle(ctx context.Context, slug string) (*cms.Article
 	var result cms.Article
 	err := s.readIdentity(ctx, func(tx pgx.Tx) error {
 		var body []byte
-		if err := tx.QueryRow(ctx, `SELECT to_jsonb(source) FROM articles source WHERE status='published' AND (slug=$1 OR id=$1)`, slug).Scan(&body); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT (to_jsonb(source)-'revision')||'{"status":"published"}'::jsonb
+			FROM article_publications source WHERE id=$1 OR slug=$1::text::citext ORDER BY (id=$1) DESC LIMIT 1`, slug).Scan(&body); err != nil {
 			return err
 		}
 		var err error
-		result, err = decodeDomainRow[cms.Article](body, cmsArticleRenames)
+		result, err = decodeDomainRow[cms.Article](body, nil)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -147,7 +173,7 @@ func (s *StateStore) LoadAdminCatalog(ctx context.Context, actor identity.Actor)
 	result := &cms.AdminCatalog{}
 	err := s.readPlatform(ctx, actor, "cms", "cms.read", func(tx pgx.Tx, admin identity.Admin) error {
 		var err error
-		result.Articles, err = queryDomainRows[cms.Article](ctx, tx, `SELECT to_jsonb(source) FROM articles source ORDER BY updated_at DESC,id`, cmsArticleRenames)
+		result.Articles, err = queryDomainRows[cms.Article](ctx, tx, adminArticleSelect+` ORDER BY source.updated_at DESC,source.id`, cmsArticleRenames)
 		if err != nil {
 			return err
 		}

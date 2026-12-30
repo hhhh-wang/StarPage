@@ -1,6 +1,10 @@
 package app
 
-import "time"
+import (
+	"time"
+
+	"github.com/hhhh-wang/starpage/internal/identity"
+)
 
 // publishScheduledArticles promotes due CMS articles from "scheduled" to
 // "published". The scheduler applies it inside the shared state commit boundary.
@@ -9,20 +13,14 @@ func (s *Service) publishScheduledArticles(now time.Time) int {
 	defer s.mu.Unlock()
 	published := 0
 	for _, article := range s.articles {
-		if article.Status != "scheduled" || article.ScheduledAt == nil {
+		if !article.Due(now) || s.articleSlugTakenLocked(article.ID, article.Slug) {
 			continue
 		}
-		if article.ScheduledAt.After(now) {
-			continue
-		}
-		article.Status = "published"
-		article.PublishedAt = *article.ScheduledAt
-		article.ScheduledAt = nil
-		article.UpdatedAt = now
+		next := *article
+		next.Publish(*article.ScheduledAt, now)
+		s.recordArticleLocked(identity.Actor{DisplayName: "文章发布调度"}, article, &next, "admin.cms.article.publish", "定时发布文章")
+		s.audits[0].ActorType = "system"
 		published++
-	}
-	if published > 0 {
-		s.markDirtyLocked()
 	}
 	return published
 }

@@ -322,7 +322,7 @@ onBeforeUnmount(() => {
 .console-login-panel .console-loading { padding: 16px 0 0; text-align: left; }
 .console-fields input { min-height: 46px; padding-inline: 14px; font-size: 16px; }
 .console-fields input::placeholder { color: var(--a-muted); font-size: 14px; letter-spacing: normal; }
-.console-fields input[autocomplete="one-time-code"] { letter-spacing: .24em; font-variant-numeric: tabular-nums; }
+.console-fields input[autocomplete="one-time-code"] { letter-spacing: .24em; font-variant-numeric: lining-nums tabular-nums; }
 .console-password { position: relative; }
 .console-password input { padding-right: 52px; }
 .console-password button {

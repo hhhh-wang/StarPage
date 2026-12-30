@@ -352,7 +352,15 @@ func (s *server) generateAllPages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.GenerateAllPages(userID(r), workID, requestID(r))
+	var input app.BatchPageConfirmation
+	if r.ContentLength != 0 {
+		input, err = decodeStrictJSON[app.BatchPageConfirmation](w, r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
+	result, appErr := s.service.GeneratePageBatch(userID(r), workID, requestID(r), input)
 	if appErr != nil {
 		if result != nil {
 			writeSuccess(w, r, http.StatusAccepted, result)
@@ -370,7 +378,18 @@ func (s *server) cancelWorkJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	result, appErr := s.service.CancelWorkJobs(userID(r), workID)
+	var selected []string
+	if r.ContentLength != 0 {
+		input, err := decodeStrictJSON[struct {
+			JobIDs []string `json:"jobIds"`
+		}](w, r)
+		if err != nil || len(input.JobIDs) == 0 {
+			writeError(w, r, apperr.BadRequest("请指定本次要取消的任务"))
+			return
+		}
+		selected = input.JobIDs
+	}
+	result, appErr := s.service.CancelWorkJobs(userID(r), workID, selected...)
 	if appErr != nil {
 		writeError(w, r, appErr)
 		return
@@ -390,20 +409,24 @@ func (s *server) generatePageArt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		Prompt string `json:"prompt"`
-		Style  string `json:"style"`
-		Ratio  string `json:"ratio"`
+		Prompt           string `json:"prompt"`
+		Style            string `json:"style"`
+		Ratio            string `json:"ratio"`
+		ExpectedCost     *int64 `json:"expectedCost"`
+		ExpectedRevision *int64 `json:"expectedRevision"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
-		RequestID:  requestID(r),
-		WorkID:     workID,
-		Capability: ai.CapPageImage,
-		Prompt:     input.Prompt,
-		Parameters: map[string]any{"pageId": pageID, "style": input.Style, "ratio": input.Ratio, "target": "page"},
+		RequestID:        requestID(r),
+		WorkID:           workID,
+		Capability:       ai.CapPageImage,
+		ExpectedCost:     input.ExpectedCost,
+		ExpectedRevision: input.ExpectedRevision,
+		Prompt:           input.Prompt,
+		Parameters:       map[string]any{"pageId": pageID, "style": input.Style, "ratio": input.Ratio, "target": "page"},
 	})
 	if err != nil {
 		writeError(w, r, err)
@@ -424,20 +447,24 @@ func (s *server) generateNarration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input, err := decodeJSON[struct {
-		Text  string  `json:"text"`
-		Voice string  `json:"voice"`
-		Speed float64 `json:"speed"`
+		Text             string  `json:"text"`
+		Voice            string  `json:"voice"`
+		Speed            float64 `json:"speed"`
+		ExpectedCost     *int64  `json:"expectedCost"`
+		ExpectedRevision *int64  `json:"expectedRevision"`
 	}](w, r)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	job, err := s.service.CreateJob(userID(r), ai.CreateJobInput{
-		RequestID:  requestID(r),
-		WorkID:     workID,
-		Capability: ai.CapTTS,
-		Prompt:     input.Text,
-		Parameters: map[string]any{"pageId": pageID, "voice": input.Voice, "speed": input.Speed},
+		RequestID:        requestID(r),
+		WorkID:           workID,
+		Capability:       ai.CapTTS,
+		ExpectedCost:     input.ExpectedCost,
+		ExpectedRevision: input.ExpectedRevision,
+		Prompt:           input.Text,
+		Parameters:       map[string]any{"pageId": pageID, "voice": input.Voice, "speed": input.Speed},
 	})
 	if err != nil {
 		writeError(w, r, err)

@@ -45,22 +45,24 @@ func GenerationTimeout(capability string) time.Duration {
 // 只消费服务端上游响应中的人民币微元整数字段，显式零费用也属于回传值。
 func ReportedCost(body []byte) *int64 {
 	var response struct {
-		CostMicros *int64 `json:"costMicros"`
-		Usage      struct {
-			CostMicros *int64 `json:"costMicros"`
-		} `json:"usage"`
+		CostMicros json.RawMessage `json:"costMicros"`
+		Usage      json.RawMessage `json:"usage"`
 	}
 	if json.Unmarshal(body, &response) != nil {
 		return nil
 	}
-	value := response.CostMicros
-	if value == nil {
-		value = response.Usage.CostMicros
+	// 分开解析两个来源，扩展字段格式异常时仍保留合法的顶层账单。
+	var amount *int64
+	if len(response.CostMicros) > 0 && json.Unmarshal(response.CostMicros, &amount) == nil && amount != nil && *amount >= 0 {
+		return amount
 	}
-	if value == nil || *value < 0 {
+	var usage struct {
+		CostMicros *int64 `json:"costMicros"`
+	}
+	if len(response.Usage) == 0 || json.Unmarshal(response.Usage, &usage) != nil || usage.CostMicros == nil || *usage.CostMicros < 0 {
 		return nil
 	}
-	return value
+	return usage.CostMicros
 }
 
 func ProviderCost(reported *int64, estimate int64) AttemptCost {

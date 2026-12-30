@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -16,15 +17,18 @@ import (
 )
 
 type generationPlan struct {
-	Capability    string
-	EstimatedCost int64
-	Input         map[string]any
-	SourceStamp   string
-	Gateway       *ai.GenerateRequest
-	Speech        *ai.SpeechRequest
-	SpeechClient  ai.SpeechProvider
-	Export        *documentExportPlan
-	Video         *videoExportPlan
+	Capability     string
+	EstimatedCost  int64
+	Input          map[string]any
+	SourceStamp    string
+	Gateway        *ai.GenerateRequest
+	Edit           *editAssets
+	Speech         *ai.SpeechRequest
+	SpeechClient   ai.SpeechProvider
+	Voice          *personalVoice
+	PersonalSpeech bool
+	Export         *documentExportPlan
+	Video          *videoExportPlan
 }
 
 type speechTrack struct {
@@ -35,15 +39,28 @@ type speechTrack struct {
 }
 
 type preparedGeneration struct {
-	Gateway  *gatewayResult
-	Speech   *speechTrack
-	Export   *preparedExport
-	TimedOut bool
+	Gateway     *gatewayResult
+	InputErr    error
+	Preview     *editPreview
+	Speech      *speechTrack
+	Cloned      *ai.VoiceCloneResult
+	VoiceFailed bool
+	Export      *preparedExport
+	TimedOut    bool
 }
 
-type gatewayResult struct {
-	Body json.RawMessage
-	Err  error
+func (p preparedGeneration) contactedProvider() bool {
+	if p.Gateway != nil {
+		var local ai.SpeechRequestError
+		return !errors.As(p.Gateway.Err, &local) && !errors.Is(p.Gateway.Err, context.Canceled)
+	}
+	return p.VoiceFailed ||
+		p.Cloned != nil && p.Cloned.ProviderVoiceID != "" ||
+		p.Speech != nil && p.Speech.Mode == "provider"
+}
+
+func (p preparedGeneration) upstreamFailed() bool {
+	return p.VoiceFailed || p.Gateway != nil && p.Gateway.Err != nil && p.contactedProvider()
 }
 
 func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, error) {
@@ -66,8 +83,12 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 		return nil, apperr.Conflict("排队期间目标内容已更新，结果未应用。请确认最新内容后重新生成。")
 	}
 	plan := &generationPlan{Input: input, SourceStamp: stamp, Capability: job.Capability, EstimatedCost: s.upstreamCostMicrosLocked(job.Model)}
+	if job.Provider == localProvider && (jobToolKey(&job) == "voice-clone" || job.Capability == ai.CapTTS && isPersonalVoice(parameters)) {
+		return nil, apperr.Conflict("个人音色需要有效的语音通道，请重新提交")
+	}
 	prompt := stringParameter(input, "prompt", "")
 	workID := job.WorkID
+	var storyboardLength int
 	switch job.Capability {
 	case ai.CapStory, ai.CapStoryboard:
 		if s.books[workID] == nil {
@@ -115,26 +136,40 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 			}
 		case "cover":
 			prompt = firstNonEmpty(prompt, project.CoverTitle, work.Title)
-		case "script", "storyboard":
+		case "storyboard":
+			storyboardLength = len(videoStoryboardParagraphs(project, prompt, work.Title))
+		case "script":
 		default:
 			workID = ""
 		}
 	case ai.CapTTS:
+		if jobToolKey(&job) == "voice-clone" {
+			pending, err := s.pendingVoiceLocked(job)
+			if err != nil {
+				return nil, err
+			}
+			voice := *pending
+			plan.Voice = &voice
+			return plan, nil
+		}
 		text := strings.TrimSpace(firstNonEmpty(prompt, stringParameter(parameters, "text", "")))
 		if text == "" || len([]rune(text)) > 5000 {
 			return nil, apperr.BadRequest("语音合成文本须为 1–5000 个字符")
 		}
-		voice := stringParameter(parameters, "voice", "星野 · 温柔女声")
-		if option, ok := s.voices[voice]; ok && option.ProviderVoiceID != "" {
-			voice = option.ProviderVoiceID
+		voice, err := s.speechVoiceLocked(job.OwnerID, stringParameter(parameters, "voice", "star-gentle"))
+		if err != nil {
+			return nil, err
 		}
+		plan.PersonalSpeech = isPersonalVoice(parameters)
 		speed := floatParameter(parameters, "speed", 1)
 		if speed <= 0 {
 			speed = 1
 		}
 		speed = math.Max(0.6, math.Min(1.5, speed))
 		plan.Speech = &ai.SpeechRequest{JobID: job.ID, RequestID: job.RequestID, Text: text, Voice: voice, Speed: speed, Format: "wav"}
-		plan.SpeechClient = s.speechProvider
+		if job.Provider != localProvider {
+			plan.SpeechClient = s.speechProvider
+		}
 		return plan, nil
 	case ai.CapExport:
 		if source, ok := s.videoExportSources[job.ID]; ok {
@@ -148,11 +183,20 @@ func (s *Service) prepareGenerationPlanLocked(job ai.Job) (*generationPlan, erro
 		return plan, nil
 	case ai.CapModeration:
 		return plan, nil
-	case ai.CapImage, ai.CapImageEdit, ai.CapCharacter, ai.CapText:
+	case ai.CapImageEdit:
+		plan.Edit, err = s.editAssetsLocked(job.OwnerID, jobToolKey(&job), parameters)
+		if err != nil {
+			return nil, err
+		}
+	case ai.CapImage, ai.CapCharacter, ai.CapText:
 	default:
 		return nil, apperr.BadRequest("不支持的生成能力")
 	}
+	if job.Provider == localProvider && plan.Edit == nil {
+		return plan, nil
+	}
 	request := gatewayRequest(job.Capability, prompt, job.Provider, job.Model, workID, parameters)
+	request.StoryboardLength = storyboardLength
 	plan.Gateway = &request
 	return plan, nil
 }
@@ -171,27 +215,26 @@ func (s *Service) executeGenerationPlan(parent context.Context, plan *generation
 	if plan.Video != nil {
 		prepared.Export = s.executeVideoExport(ctx, plan.Video)
 	}
-	if plan.Gateway != nil {
-		adapter := s.aiProvider
-		if adapter == nil {
-			adapter = &ai.Gateway{BaseURL: s.cfg.AIGatewayURL, Token: s.cfg.AIGatewayToken, PrivateHosts: s.cfg.AIUpstreamPrivateHosts}
+	if plan.Edit != nil {
+		pictures, editErr := s.prepareImageEdit(ctx, plan.Edit, plan.Gateway)
+		if editErr != nil {
+			prepared.InputErr = editErr
+		} else if len(pictures) > 0 {
+			prepared.Preview = &editPreview{Reference: plan.Edit.Reference, Pictures: pictures}
 		}
-		body, err := adapter.Generate(ctx, *plan.Gateway)
-		prepared.Gateway = &gatewayResult{Body: body, Err: err}
+	}
+	if plan.Gateway != nil && prepared.InputErr == nil && prepared.Preview == nil && s.aiProvider != nil {
+		body, err := s.aiProvider.Generate(ctx, *plan.Gateway)
+		prepared.Gateway = prepareGatewayResult(plan.Gateway, body, err)
+		prepared.TimedOut = err == context.DeadlineExceeded
+	}
+	if plan.Voice != nil {
+		s.executeVoiceClone(ctx, plan.Voice, &prepared)
 	}
 	if plan.Speech != nil {
-		prepared.Speech = &speechTrack{Body: localNarrationWAV(plan.Speech.Text, plan.Speech.Speed), MimeType: "audio/wav", Mode: "local-synthesis"}
-		if plan.SpeechClient != nil {
-			result, err := plan.SpeechClient.Synthesize(ctx, *plan.Speech)
-			if err != nil {
-				prepared.Speech.Mode = "local-fallback"
-			} else {
-				prepared.Speech.Body, prepared.Speech.MimeType, prepared.Speech.Mode = result.Body, result.MimeType, "provider"
-				prepared.Speech.CostMicros = result.CostMicros
-			}
-		}
+		prepared.executeSpeech(ctx, plan)
 	}
-	prepared.TimedOut = ctx.Err() == context.DeadlineExceeded
+	prepared.TimedOut = prepared.TimedOut || ctx.Err() == context.DeadlineExceeded
 	return prepared
 }
 
@@ -199,19 +242,29 @@ func (s *Service) attemptCost(plan *generationPlan, result preparedGeneration) a
 	if plan == nil {
 		return ai.AttemptCost{}
 	}
-	if result.Speech != nil {
-		switch result.Speech.Mode {
-		case "provider":
-			return ai.ProviderCost(result.Speech.CostMicros, plan.EstimatedCost)
-		case "local-fallback":
+	if plan.Voice != nil {
+		if result.Cloned != nil {
+			return ai.ProviderCost(result.Cloned.CostMicros, plan.EstimatedCost)
+		}
+		if result.contactedProvider() {
+			return ai.AttemptCost{Source: ai.CostFallback}
+		}
+		return ai.AttemptCost{Source: ai.CostLocal}
+	}
+	if track := result.Speech; track != nil {
+		if track.Mode == "provider" || track.CostMicros != nil {
+			return ai.ProviderCost(track.CostMicros, plan.EstimatedCost)
+		}
+		if track.Mode == "local-fallback" {
 			return ai.AttemptCost{Source: ai.CostFallback}
 		}
 	}
 	if response := result.Gateway; response != nil {
-		if response.Err == nil && json.Valid(response.Body) {
-			return ai.ProviderCost(ai.ReportedCost(response.Body), plan.EstimatedCost)
+		// 调用方取消不参与熔断，但上游已回传的费用仍须保留。
+		if response.Err == nil || response.CostMicros != nil {
+			return ai.ProviderCost(response.CostMicros, plan.EstimatedCost)
 		}
-		if strings.TrimSpace(s.cfg.AIGatewayURL) != "" {
+		if result.contactedProvider() {
 			return ai.AttemptCost{Source: ai.CostFallback}
 		}
 	}
@@ -219,6 +272,16 @@ func (s *Service) attemptCost(plan *generationPlan, result preparedGeneration) a
 }
 
 func (s *Service) captureCreativeGenerationSourceLocked(ownerID string, input ai.CreateJobInput) (string, error) {
+	pageJob := input.Capability == ai.CapPageImage || input.Capability == ai.CapTTS
+	if pageJob && input.ExpectedRevision != nil && (input.WorkID == "" || stringParameter(input.Parameters, "pageId", "") == "") {
+		return "", apperr.BadRequest("核对页面版本时需要指定作品和页面")
+	}
+	if ai.UsesImageCanvas(input.Tool) || pageJob && input.ExpectedRevision != nil {
+		parameters := copyMap(input.Parameters)
+		parameters["tool"] = input.Tool
+		job := ai.Job{OwnerID: ownerID, WorkID: input.WorkID, Capability: input.Capability, Input: map[string]any{"parameters": parameters}}
+		return s.generationSourceStampLocked(job, parameters)
+	}
 	work := s.works[input.WorkID]
 	if work == nil || input.Capability != ai.CapCard && input.Capability != ai.CapVideo {
 		return "", nil
@@ -267,12 +330,25 @@ func (s *Service) generationSourceStampLocked(job ai.Job, parameters map[string]
 	case ai.CapStory, ai.CapStoryboard:
 		source["book"] = s.books[job.WorkID]
 	case ai.CapPageImage, ai.CapImage, ai.CapImageEdit:
+		if job.Capability == ai.CapImageEdit {
+			assets, editErr := s.editAssetsLocked(job.OwnerID, jobToolKey(&job), parameters)
+			if editErr != nil {
+				return "", editErr
+			}
+			if assets != nil {
+				source["image"] = assets.Reference.Hash
+				source["localPreview"] = s.localImagePreview()
+				if assets.Mask != nil {
+					source["mask"] = assets.Mask.Hash
+				}
+			}
+		}
 		if job.Capability == ai.CapPageImage || stringParameter(parameters, "target", "") == "page" {
 			page := generationPage(s.documents[job.WorkID], stringParameter(parameters, "pageId", ""))
 			if page == nil {
 				return "", apperr.NotFound("生成目标书页不存在")
 			}
-			source["page"] = []any{page.ID, page.Background, page.Ratio, page.Kind}
+			source["page"] = []any{page.ID, page.Background, page.Ratio, page.Kind, page.Narration}
 			if book := s.books[job.WorkID]; book != nil {
 				source["characters"] = book.Characters
 			}
@@ -312,6 +388,14 @@ func (s *Service) generationSourceStampLocked(job ai.Job, parameters map[string]
 			}
 		}
 	case ai.CapTTS:
+		if jobToolKey(&job) == "voice-clone" {
+			voice, err := s.pendingVoiceLocked(job)
+			if err != nil {
+				return "", err
+			}
+			source["voiceConsent"] = []any{voice.ID, voice.SampleID, voice.SampleHash, voice.AgreementVersion, voice.GuardianConsentID}
+			break
+		}
 		if pageID := stringParameter(parameters, "pageId", ""); job.WorkID != "" && pageID != "" {
 			page := generationPage(s.documents[job.WorkID], pageID)
 			if page == nil {
@@ -319,7 +403,12 @@ func (s *Service) generationSourceStampLocked(job ai.Job, parameters map[string]
 			}
 			source["audio"] = []any{page.ID, page.Narration, page.AudioURL, page.AudioVoiceID}
 		}
-		source["voice"] = s.voices[stringParameter(parameters, "voice", "星野 · 温柔女声")]
+		choice := stringParameter(parameters, "voice", "star-gentle")
+		voice, err := s.speechVoiceLocked(job.OwnerID, choice)
+		if err != nil {
+			return "", err
+		}
+		source["voice"] = []string{choice, voice}
 	}
 	body, encodeErr := json.Marshal(source)
 	if encodeErr != nil {

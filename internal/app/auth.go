@@ -28,14 +28,15 @@ type RegisterInput struct {
 }
 
 type LoginInput struct {
-	Type      string `json:"type"`
-	Account   string `json:"account"`
-	Phone     string `json:"phone"`
-	Password  string `json:"password"`
-	Code      string `json:"code"`
-	Device    string `json:"device"`
-	IP        string `json:"ip"`
-	UserAgent string `json:"userAgent"`
+	SMS       identity.SMSRequest `json:"-"`
+	Type      string              `json:"type"`
+	Account   string              `json:"account"`
+	Phone     string              `json:"phone"`
+	Password  string              `json:"password"`
+	Code      string              `json:"code"`
+	Device    string              `json:"device"`
+	IP        string              `json:"ip"`
+	UserAgent string              `json:"userAgent"`
 }
 
 type AuthSession struct {
@@ -50,9 +51,10 @@ type AuthSession struct {
 }
 
 type ResetPasswordInput struct {
-	Phone       string `json:"phone"`
-	Code        string `json:"code"`
-	NewPassword string `json:"newPassword"`
+	SMS         identity.SMSRequest `json:"-"`
+	Phone       string              `json:"phone"`
+	Code        string              `json:"code"`
+	NewPassword string              `json:"newPassword"`
 }
 
 type Profile struct {
@@ -75,42 +77,73 @@ type CheckinResult struct {
 }
 
 func (s *Service) SendSMSCode(phone, purpose string) (map[string]any, error) {
+	return s.SendSMSCodeContext(context.Background(), phone, purpose, identity.SMSRequest{})
+}
+
+func (s *Service) SendSMSCodeContext(ctx context.Context, phone, purpose string, request identity.SMSRequest) (map[string]any, error) {
 	phone = strings.TrimSpace(phone)
 	if !validPhone(phone) {
 		return nil, apperr.BadRequest("请输入有效的手机号")
 	}
 	purpose = strings.TrimSpace(purpose)
 	if purpose == "" {
-		purpose = "login"
+		purpose = identity.SMSLogin
 	}
-	if purpose != "login" && purpose != "reset" && purpose != "guardian_consent" {
-		return nil, apperr.BadRequest("验证码用途无效")
+	if purpose != identity.SMSLogin && purpose != identity.SMSReset {
+		return nil, apperr.BadRequest("公开验证码入口仅支持登录和密码恢复")
 	}
-	if s.cfg.Environment != "development" && s.cfg.Environment != "test" {
-		return nil, apperr.New(503, 1505, "短信通道尚未接入，请使用密码登录")
+	if !s.smsVerifier.Available() {
+		return nil, identity.SMSUnavailable()
+	}
+	// 请求体读取期间其他实例可能完成注册或注销。绑定已提交的账号，避免读取待回滚的候选状态。
+	owner := ""
+	if accounts := s.identityRepository(); accounts != nil {
+		principal, err := accounts.FindLogin(ctx, identity.PrincipalUser, phone, "")
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if principal != nil && principal.User != nil && principal.User.Phone == phone {
+			owner = principal.User.ID
+		}
+		repo, _ := accounts.(identity.SMSRepository)
+		return s.smsVerifier.Send(ctx, repo, phone, purpose, owner, request)
+	}
+	s.mu.Lock()
+	for _, candidate := range s.users {
+		if candidate.Phone == phone {
+			owner = candidate.ID
+			break
+		}
+	}
+	repo := s.smsRepositoryLocked(phone, purpose, true)
+	s.mu.Unlock()
+	return s.smsVerifier.Send(ctx, repo, phone, purpose, owner, request)
+}
+
+func (s *Service) smsRepositoryLocked(phone, purpose string, create bool) identity.SMSRepository {
+	if s.identityStore != nil || s.cfg.DatabaseURL != "" {
+		repo, _ := s.identityStore.(identity.SMSRepository)
+		return repo
 	}
 	key := phone + ":" + purpose
-	now := time.Now().UTC()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if existing, ok := s.smsCodes[key]; ok && existing.ExpiresAt.Add(-4*time.Minute).After(now) {
-		return nil, apperr.TooManyRequests("验证码发送过于频繁，请稍后再试")
+	if create {
+		now := time.Now().UTC()
+		if !now.Before(s.smsNextSweep) {
+			for name, record := range s.smsCodes {
+				if record.Expired(now) {
+					delete(s.smsCodes, name)
+				}
+			}
+			s.smsNextSweep = now.Add(time.Minute)
+		}
+		if current := s.smsCodes[key]; current == nil || current.Expired(now) {
+			s.smsCodes[key] = identity.NewMemorySMS(now)
+		}
 	}
-	code := "123456"
-	s.smsCodes[key] = verificationCode{
-		Code:      code,
-		Purpose:   purpose,
-		ExpiresAt: now.Add(5 * time.Minute),
+	if record := s.smsCodes[key]; record != nil {
+		return record
 	}
-	response := map[string]any{
-		"expiresIn": 300,
-		"message":   "验证码已发送",
-	}
-	if s.cfg.Environment == "development" || s.cfg.Environment == "test" {
-		response["devCode"] = code
-	}
-	return response, nil
+	return &identity.MemorySMS{}
 }
 
 func (s *Service) Register(input RegisterInput) (*AuthSession, error) {
@@ -219,6 +252,9 @@ func (s *Service) LoginContext(ctx context.Context, input LoginInput) (*AuthSess
 		loginType = "password"
 	}
 	account := strings.TrimSpace(firstNonEmpty(input.Account, input.Phone))
+	if loginType == "sms" && !validPhone(account) {
+		return nil, apperr.BadRequest("请输入有效的手机号")
+	}
 	var principal *identity.LoginPrincipal
 	if repository := s.identityRepository(); repository != nil {
 		var err error
@@ -248,7 +284,7 @@ func (s *Service) LoginContext(ctx context.Context, input LoginInput) (*AuthSess
 		if principal != nil && candidate.ID != principal.User.ID {
 			continue
 		}
-		if candidate.Phone == account || candidate.Email == account {
+		if candidate.Phone == account || loginType != "sms" && candidate.Email == account {
 			user = candidate
 			break
 		}
@@ -267,12 +303,16 @@ func (s *Service) LoginContext(ctx context.Context, input LoginInput) (*AuthSess
 	switch loginType {
 	case "sms":
 		code := strings.TrimSpace(input.Code)
-		record, ok := s.smsCodes[user.Phone+":login"]
-		if !ok || record.Code != code || record.ExpiresAt.Before(time.Now().UTC()) {
-			s.recordUserFailureLocked(failureKey)
-			return nil, apperr.Unauthorized("验证码无效或已过期")
+		if !identity.ValidSMSCode(code) {
+			return nil, apperr.BadRequest("请输入 6 位验证码")
 		}
-		delete(s.smsCodes, user.Phone+":login")
+		repo := s.smsRepositoryLocked(user.Phone, identity.SMSLogin, false)
+		if err := s.smsVerifier.Verify(ctx, repo, user.Phone, identity.SMSLogin, user.ID, code, input.SMS); err != nil {
+			if failure, ok := err.(*apperr.Error); ok && (failure.Status == 401 || failure.Status == 429) {
+				s.recordUserFailureLocked(failureKey)
+			}
+			return nil, err
+		}
 	case "password":
 		credential, ok := s.userCredentials[user.ID]
 		if !ok || !identity.VerifyPassword(credential.Hash, input.Password) {
@@ -340,12 +380,16 @@ func (s *Service) RefreshContext(ctx context.Context, refreshToken string) (*Aut
 }
 
 func (s *Service) ResetPassword(input ResetPasswordInput) error {
+	return s.ResetPasswordContext(context.Background(), input)
+}
+
+func (s *Service) ResetPasswordContext(ctx context.Context, input ResetPasswordInput) error {
 	phone := strings.TrimSpace(input.Phone)
 	if !validPhone(phone) {
 		return apperr.BadRequest("请输入有效的手机号")
 	}
 	code := strings.TrimSpace(input.Code)
-	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
+	if !identity.ValidSMSCode(code) {
 		return apperr.BadRequest("请输入 6 位验证码")
 	}
 	passwordHash, err := identity.HashPassword(input.NewPassword)
@@ -354,19 +398,6 @@ func (s *Service) ResetPassword(input ResetPasswordInput) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	record, ok := s.smsCodes[phone+":reset"]
-	if !ok || !record.ExpiresAt.After(time.Now().UTC()) {
-		return apperr.Unauthorized("验证码无效或已过期")
-	}
-	if record.Code != code {
-		record.Attempts++
-		if record.Attempts >= 5 {
-			delete(s.smsCodes, phone+":reset")
-			return apperr.TooManyRequests("验证码错误次数过多，请重新获取")
-		}
-		s.smsCodes[phone+":reset"] = record
-		return apperr.Unauthorized("验证码无效或已过期")
-	}
 	var user *identity.User
 	for _, candidate := range s.users {
 		if candidate.Phone == phone {
@@ -374,14 +405,15 @@ func (s *Service) ResetPassword(input ResetPasswordInput) error {
 			break
 		}
 	}
-	if user == nil {
-		return apperr.NotFound("账号不存在")
-	}
-	if user.Status != identity.StatusActive {
-		return apperr.Forbidden("账号状态无效")
+	repo := s.smsRepositoryLocked(phone, identity.SMSReset, false)
+	if err := s.smsVerifier.VerifyPasswordReset(ctx, repo, phone, code, user, input.SMS); err != nil {
+		return err
 	}
 	s.userCredentials[user.ID] = credential{Hash: passwordHash}
-	delete(s.smsCodes, phone+":reset")
+	delete(s.loginFailures, "user:"+phone)
+	if user.Email != "" {
+		delete(s.loginFailures, "user:"+strings.ToLower(user.Email))
+	}
 	now := time.Now().UTC()
 	user.UpdatedAt = now
 	user.PasswordChangeRequired = false

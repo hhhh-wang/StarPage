@@ -5,6 +5,7 @@ import (
 
 	"github.com/hhhh-wang/starpage/internal/cms"
 	"github.com/hhhh-wang/starpage/internal/identity"
+	"github.com/hhhh-wang/starpage/internal/platform/apperr"
 )
 
 func (s *Service) MyActivitySignupsContext(ctx context.Context, actor identity.Actor) ([]cms.ActivitySignup, error) {
@@ -56,9 +57,9 @@ func (s *Service) HomePageContext(ctx context.Context) (*HomePage, error) {
 		if err != nil {
 			return nil, repositoryReadError(err)
 		}
-		articles, err := repository.LoadArticles(ctx, cms.ArticleQuery{Page: 1, PageSize: 3})
+		articles, err := s.ArticlesContext(ctx, "", "", 1, 3)
 		if err != nil {
-			return nil, repositoryReadError(err)
+			return nil, err
 		}
 		result.LatestArticles = articles.Items
 		result.Activities, err = repository.LoadActivities(ctx)
@@ -91,7 +92,7 @@ func (s *Service) ArticlesContext(ctx context.Context, kind, query string, page,
 			return nil, repositoryReadError(err)
 		}
 		for i := range result.Items {
-			result.Items[i].Summary = articleTextPolicy.Sanitize(result.Items[i].Summary)
+			sanitizePublicArticle(&result.Items[i], false)
 		}
 		return &ArticleList{Items: result.Items, Total: result.Total, Page: result.Page, PageSize: result.PageSize}, nil
 	}
@@ -104,8 +105,7 @@ func (s *Service) ArticleContext(ctx context.Context, slug string) (*cms.Article
 		if err != nil {
 			return nil, repositoryReadError(err)
 		}
-		result.Content = articleHTMLPolicy.Sanitize(result.Content)
-		result.Summary = articleTextPolicy.Sanitize(result.Summary)
+		sanitizePublicArticle(result, true)
 		return result, nil
 	}
 	return s.Article(slug)
@@ -146,9 +146,36 @@ func (s *Service) NoticesContext(ctx context.Context) ([]cms.Notice, error) {
 func (s *Service) AdminCMSCatalogContext(ctx context.Context, actor identity.Actor) (*cms.AdminCatalog, error) {
 	if repository := s.cmsRepository(); repository != nil {
 		result, err := repository.LoadAdminCatalog(ctx, actor)
-		return result, repositoryReadError(err)
+		if err != nil {
+			return nil, repositoryReadError(err)
+		}
+		for i := range result.Articles {
+			sanitizeAdminArticle(&result.Articles[i])
+		}
+		return result, nil
 	}
 	return &cms.AdminCatalog{Articles: s.AdminArticles(actor), Banners: s.AdminBanners(actor), Activities: s.AdminActivities(actor), FAQs: s.AdminFAQs(actor), Notices: s.AdminNotices(actor), Topics: s.AdminTopics(actor)}, nil
+}
+
+func (s *Service) AdminArticleContext(ctx context.Context, actor identity.Actor, articleID string) (*cms.Article, error) {
+	if repository := s.cmsRepository(); repository != nil {
+		result, err := repository.LoadAdminArticle(ctx, actor, articleID)
+		if err != nil {
+			return nil, repositoryReadError(err)
+		}
+		sanitizeAdminArticle(result)
+		return result, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, err := s.contentAdminActorLocked(actor, "cms.read"); err != nil {
+		return nil, err
+	}
+	article := s.articles[articleID]
+	if article == nil {
+		return nil, apperr.NotFound("文章不存在")
+	}
+	return adminArticleView(article), nil
 }
 
 func (s *Service) AdminActivitiesContext(ctx context.Context, actor identity.Actor) ([]cms.Activity, error) {

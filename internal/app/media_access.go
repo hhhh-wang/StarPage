@@ -9,7 +9,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/hhhh-wang/starpage/internal/editor"
 	"github.com/hhhh-wang/starpage/internal/identity"
 	"github.com/hhhh-wang/starpage/internal/media"
 	"github.com/hhhh-wang/starpage/internal/platform/apperr"
@@ -101,31 +100,86 @@ func (s *Service) mediaResourceContext(ctx context.Context, principal media.Acce
 	return value, nil
 }
 
-func (s *Service) mediaPubliclyReferencedLocked(kind, resourceID, exceptWorkID string) bool {
-	state := s.mediaStateLocked()
-	if exceptWorkID != "" {
-		publications := make(map[string]*editor.Publication, len(state.Publications))
-		for id, publication := range state.Publications {
-			if publication.WorkID != exceptWorkID {
-				publications[id] = publication
-			}
-		}
-		state.Publications = publications
-	}
-	body, err := json.Marshal(state)
+func (s *Service) mediaReferencesLocked() ([]media.AccessReference, error) {
+	body, err := json.Marshal(s.mediaStateLocked())
 	if err != nil {
-		return false
+		return nil, err
 	}
 	projection, err := media.BuildAccessProjection(body)
 	if err != nil {
+		return nil, err
+	}
+	return projection.References, nil
+}
+
+func (s *Service) mediaPubliclyReferencedLocked(kind, resourceID string) bool {
+	refs, err := s.mediaReferencesLocked()
+	if err != nil {
 		return false
 	}
-	for _, ref := range projection.References {
+	for _, ref := range refs {
 		if ref.Kind == kind && ref.ID == resourceID && ref.Scope == media.AccessPublic {
 			return true
 		}
 	}
 	return false
+}
+
+// 已批准的快照可以继续展示，但只有素材作者的公开引用和有效公共目录可以授权再次发布。
+func (s *Service) ensurePublicMediaLocked(ownerID string, values []any) error {
+	type resource struct{ kind, id string }
+	borrowed := make(map[resource]string)
+	for _, asset := range s.assets {
+		if !media.ReferencesAsset(values, *asset) {
+			continue
+		}
+		if asset.OwnerID != ownerID {
+			if asset.Status != "ready" {
+				return apperr.Forbidden("作品包含无权公开的私有素材，请重新选择素材")
+			}
+			borrowed[resource{media.ResourceAsset, asset.ID}] = asset.OwnerID
+			continue
+		}
+		switch asset.Status {
+		case "ready":
+		case "pending":
+			return apperr.Conflict("素材《" + asset.Name + "》仍在内容审核中，审核通过后才能公开发布")
+		case "rejected":
+			return apperr.Conflict("素材《" + asset.Name + "》审核未通过，请替换后再发布")
+		case "deleted":
+			return apperr.Conflict("素材《" + asset.Name + "》已删除，请替换后再发布")
+		default:
+			return apperr.Conflict("请核对素材审核状态后再发布")
+		}
+	}
+	for id, artwork := range s.artworks {
+		if artwork.OwnerID != ownerID && media.ReferencesAsset(values, media.Asset{ID: id, URL: s.generatedURL(id)}) {
+			borrowed[resource{media.ResourceArtwork, id}] = artwork.OwnerID
+		}
+	}
+	if len(borrowed) == 0 {
+		return nil
+	}
+	refs, err := s.mediaReferencesLocked()
+	if err != nil {
+		return apperr.ServiceUnavailable("媒体公开来源暂时无法核对")
+	}
+	for _, ref := range refs {
+		if ref.Scope != media.AccessPublic {
+			continue
+		}
+		key := resource{ref.Kind, ref.ID}
+		if ref.SourceType == "publications" || ref.SourceType == "series" {
+			if ref.OwnerID == "" || ref.OwnerID != borrowed[key] {
+				continue
+			}
+		}
+		delete(borrowed, key)
+	}
+	if len(borrowed) > 0 {
+		return apperr.Forbidden("素材当前未公开，请更换素材后重新发布")
+	}
+	return nil
 }
 
 func (s *Service) AssetContentContext(ctx context.Context, principal media.AccessPrincipal, assetID string) (*media.Asset, []byte, error) {

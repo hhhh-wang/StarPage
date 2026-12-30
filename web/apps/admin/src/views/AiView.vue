@@ -50,7 +50,7 @@ const fieldSets: Record<Kind, Field[]> = {
   provider: [
     { key: 'status', label: '路由状态', type: 'status' },
     { key: 'priority', label: '优先级', type: 'number', min: 1, max: 1000 },
-    { key: 'capacity', label: '配置容量', type: 'number', min: 1, max: 100000 },
+    { key: 'capacity', label: '并发上限（任务数）', type: 'number', min: 1, max: 100000 },
     { key: 'resetCircuit', label: '明确重置熔断状态', type: 'bool' },
   ],
   model: [
@@ -390,6 +390,9 @@ function pathFor() {
 function validate() {
   if (!confirmed.value) return '请核对配置内容并勾选确认。';
   if (mode.value === 'delete') return '';
+  if (kind.value === 'model' && form.enabled && form.providerId !== 'starpage-audio' && selectedCapabilities.value.includes('tts')) {
+    return '语音能力只能绑定星页音频网关。';
+  }
   for (const field of fields.value) {
     const value = form[field.key];
     if (field.type === 'number') {
@@ -578,8 +581,8 @@ onBeforeUnmount(() => { disposed = true; });
 
     <div v-if="loaded[readKey]" class="ai-result-line">
       <strong role="status">{{ loading[readKey] ? '正在刷新…' : filtered.length + ' 个结果' }}</strong>
-      <span v-if="active === 'providers'">容量为配置值。刷新仅读取最近观测，健康探测由后续请求触发。</span>
-      <span v-if="active === 'models'">可用渠道优先选择高权重模型。单次上游成本用于估算费用。</span>
+      <span v-if="active === 'providers'">同一供应商的模型共用并发上限。刷新仅读取最近观测，健康探测由后续请求触发。</span>
+      <span v-if="active === 'models'">同一能力先选高权重模型，权重相同时，供应商优先级数字越小越优先。</span>
     </div>
     <p v-if="loading[readKey] && !loaded[readKey]" class="admin-panel console-loading" role="status">读取配置…</p>
     <div v-else-if="visible.length && active === 'providers'" class="ai-console-cards">
@@ -594,7 +597,7 @@ onBeforeUnmount(() => { disposed = true; });
         </header>
         <dl class="ai-console-metrics">
           <div><dt>优先级</dt><dd>{{ row.data.priority }}</dd></div>
-          <div><dt>配置容量</dt><dd>{{ row.data.capacity }}</dd></div>
+          <div><dt>并发上限</dt><dd>{{ row.data.capacity }}</dd></div>
           <div>
             <dt>映射模型</dt>
             <dd>
@@ -784,6 +787,9 @@ onBeforeUnmount(() => { disposed = true; });
               </div>
             </div>
           </fieldset>
+          <p v-if="kind === 'provider'" class="ai-console-note">
+            达到上限后，后续任务保留排队顺序和预扣积分。调低上限后，已认领的任务继续执行，待有空位再接新任务。
+          </p>
           <p v-if="kind === 'provider'" class="ai-console-note" :class="{ warning: form.resetCircuit }">
             当前{{ target && circuitName(target.data) }}，连续失败 {{ target?.data.circuitFailures ?? 0 }} 次。选择重置熔断后将清除失败和冷却记录。
           </p>

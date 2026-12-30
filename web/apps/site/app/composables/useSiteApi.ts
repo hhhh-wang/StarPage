@@ -1,4 +1,5 @@
 import { ApiError, createApiClient, formatApiError, type RequestOptions } from "@starpage/api-client";
+import { validUserSession } from "../../../../packages/api-client/src/identity";
 
 export type SiteUser = {
   id: string;
@@ -131,6 +132,18 @@ export function useSiteAuth() {
     try { return await request; } finally { if (authRequests.get(app) === request) authRequests.delete(app); }
   }
 
+  function applySession(session: SiteAuthSession) {
+    if (!validUserSession(session)) throw new ApiError("登录结果暂未确认，请重新登录。", 200, 1504);
+    api.token.value = session.accessToken;
+    api.refreshToken.value = session.refreshToken;
+    api.client.resetSession?.();
+    user.value = session.user;
+    balance.value = session.account.balance;
+    loaded.value = true;
+    loading.value = false;
+    return session;
+  }
+
   async function login(account: string, password: string) {
     generation.value++; authRequests.delete(app); loadError.value = "";
     const current = generation.value;
@@ -140,14 +153,7 @@ export function useSiteAuth() {
       password,
     });
     if (current !== generation.value) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
-    api.token.value = session.accessToken;
-    api.refreshToken.value = session.refreshToken;
-    api.client.resetSession?.();
-    user.value = session.user;
-    balance.value = session.account.balance;
-    loaded.value = true;
-    loading.value = false;
-    return session;
+    return applySession(session);
   }
 
   async function loginWithSMS(phone: string, code: string) {
@@ -159,14 +165,7 @@ export function useSiteAuth() {
       code,
     });
     if (current !== generation.value) throw new ApiError("登录状态已变化，请核对当前账号", 0, 1504);
-    api.token.value = session.accessToken;
-    api.refreshToken.value = session.refreshToken;
-    api.client.resetSession?.();
-    user.value = session.user;
-    balance.value = session.account.balance;
-    loaded.value = true;
-    loading.value = false;
-    return session;
+    return applySession(session);
   }
 
   async function register(payload: {
@@ -182,14 +181,7 @@ export function useSiteAuth() {
     const current = generation.value;
     const session = await api.post<SiteAuthSession>("/api/v1/auth/register", payload);
     if (current !== generation.value) throw new ApiError("注册状态已变化，请核对当前账号", 0, 1504);
-    api.token.value = session.accessToken;
-    api.refreshToken.value = session.refreshToken;
-    api.client.resetSession?.();
-    user.value = session.user;
-    balance.value = session.account.balance;
-    loaded.value = true;
-    loading.value = false;
-    return session;
+    return applySession(session);
   }
 
   async function logout() {

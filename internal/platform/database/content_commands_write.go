@@ -152,13 +152,21 @@ func contentCommandAudit(ctx context.Context, tx pgx.Tx, actor identity.Actor, k
 }
 
 func syncContentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User, sourceType, sourceID string, value any) error {
-	publicSeries := false
-	if series, ok := value.(*content.Series); ok && sourceType == "series" {
-		publicSeries = series.Status == "published"
-	}
 	references, err := prepareDocumentCommandMedia(ctx, tx, user, editor.Document{}, value)
 	if err != nil {
 		return err
+	}
+	publicSeries := false
+	if series, ok := value.(*content.Series); ok && sourceType == "series" {
+		publicSeries = series.Status == content.StatusPublished
+		if publicSeries {
+			if err := requirePublicMediaSources(ctx, tx, user.ID, references); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.series_command_id',$1,true)`, series.ID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM asset_references WHERE resource_type=$1 AND resource_id=$2`, sourceType, sourceID); err != nil {
 		return err
@@ -167,11 +175,6 @@ func syncContentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User
 		return err
 	}
 	for _, reference := range references {
-		if reference.Kind == media.ResourceAsset && reference.Protective {
-			if _, err := tx.Exec(ctx, `INSERT INTO asset_references(asset_id,resource_type,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, reference.Asset.ID, sourceType, sourceID); err != nil {
-				return err
-			}
-		}
 		if !reference.Access {
 			continue
 		}
@@ -179,7 +182,7 @@ func syncContentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User
 			if scope == media.AccessOrg && user.OrganizationID == "" {
 				continue
 			}
-			if scope == media.AccessPublic && (!publicSeries || reference.Asset.Status != "ready") {
+			if scope == media.AccessPublic && !publicSeries {
 				continue
 			}
 			subject, organization, owner, permission := user.ID, "", user.ID, ""
@@ -191,6 +194,14 @@ func syncContentCommandMedia(ctx context.Context, tx pgx.Tx, user *identity.User
 				subject = ""
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO media_access_references(resource_kind,resource_id,scope,subject_id,organization_id,owner_id,permission,source_type,source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`, reference.Kind, reference.Asset.ID, scope, subject, organization, owner, permission, sourceType, sourceID); err != nil {
+				return err
+			}
+		}
+	}
+	// 跨作者系列的保护记录须与同一事务写入的封面读取引用相符。
+	for _, reference := range references {
+		if reference.Kind == media.ResourceAsset && reference.Protective {
+			if _, err := tx.Exec(ctx, `INSERT INTO asset_references(asset_id,resource_type,resource_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, reference.Asset.ID, sourceType, sourceID); err != nil {
 				return err
 			}
 		}

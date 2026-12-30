@@ -9,26 +9,36 @@ const (
 )
 
 type Article struct {
-	ID          string     `json:"id"`
-	Type        string     `json:"type"`
-	Title       string     `json:"title"`
-	Slug        string     `json:"slug"`
-	Summary     string     `json:"summary"`
-	Content     string     `json:"content"`
-	CoverURL    string     `json:"coverUrl"`
-	Tags        []string   `json:"tags"`
-	Status      string     `json:"status"`
-	ScheduledAt *time.Time `json:"scheduledAt,omitempty"`
-	SEOKeywords string     `json:"seoKeywords,omitempty"`
-	AuthorID    string     `json:"authorId,omitempty"`
-	AuthorName  string     `json:"authorName,omitempty"`
-	SubmittedAt *time.Time `json:"submittedAt,omitempty"`
-	ReviewedAt  *time.Time `json:"reviewedAt,omitempty"`
-	ReviewedBy  string     `json:"reviewedBy,omitempty"`
-	ReviewNote  string     `json:"reviewNote,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	PublishedAt time.Time  `json:"publishedAt"`
-	UpdatedAt   time.Time  `json:"updatedAt"`
+	ID           string     `json:"id"`
+	Revision     int        `json:"revision,omitempty"`
+	LiveRevision int        `json:"liveRevision,omitempty"`
+	LiveSlug     string     `json:"liveSlug,omitempty"`
+	LiveTitle    string     `json:"liveTitle,omitempty"`
+	Type         string     `json:"type"`
+	Title        string     `json:"title"`
+	Slug         string     `json:"slug"`
+	Summary      string     `json:"summary"`
+	Content      string     `json:"content"`
+	CoverURL     string     `json:"coverUrl"`
+	Tags         []string   `json:"tags"`
+	Status       string     `json:"status"`
+	ScheduledAt  *time.Time `json:"scheduledAt,omitempty"`
+	SEOKeywords  string     `json:"seoKeywords,omitempty"`
+	AuthorID     string     `json:"authorId,omitempty"`
+	AuthorName   string     `json:"authorName,omitempty"`
+	SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
+	ReviewedAt   *time.Time `json:"reviewedAt,omitempty"`
+	ReviewedBy   string     `json:"reviewedBy,omitempty"`
+	ReviewNote   string     `json:"reviewNote,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	PublishedAt  time.Time  `json:"publishedAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+
+	// 以下字段随应用快照保存。管理端只返回在线版摘要，公开端只读取已发布内容。
+	Live              *Article `json:"live,omitempty"`
+	RevisionEditorID  string   `json:"revisionEditorId,omitempty"`
+	SubmittedBy       string   `json:"submittedBy,omitempty"`
+	ScheduledRevision int      `json:"scheduledRevision,omitempty"`
 }
 
 type Banner struct {

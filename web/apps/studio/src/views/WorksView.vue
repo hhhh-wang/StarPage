@@ -7,11 +7,14 @@ import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import PublicationRecovery from "../components/PublicationRecovery.vue";
 import ContentRecovery from "../components/ContentRecovery.vue";
-import { api, downloadPrivateFile } from "../lib/api";
+import { api, downloadPrivateFile, TOKEN_KEY } from "../lib/api";
 import { useToastStore } from "../stores/toast";
 import { useSessionStore } from "../stores/session";
 import type { Artifact, Asset, NotaryRecord, NotaryVerification, Series, Work, WorkList } from "../types";
 import CoverCropModal from "./works/CoverCropModal.vue";
+import WorkBatchPanel from "./works/WorkBatchPanel.vue";
+import { readBatchProfile, selectionTitle, validId, workChange } from "./works/batch-commands";
+import { worksPageSize as pageSize } from "./works/useWorkBatch";
 import { usePrintOrder } from "./works/print-order";
 import { usePublicationActions } from "../lib/publication";
 import { useContentOperations } from "../lib/content-operations";
@@ -31,7 +34,6 @@ const contentRetryForm = reactive({title:'',description:'',tags:'',seriesId:'',c
 const contentRetryOptions = computed(() => contentAction.pending?.operation === 'patch_work' ? [{key:'seriesId',label:'所属系列'},{key:'coverUrl',label:'封面地址'}] : [{key:'title',label:'名称'},{key:'description',label:'简介'},{key:'tags',label:'标签'},{key:'status',label:'发布状态'},{key:'workOrder',label:'作品顺序'}]);
 const total = ref(0);
 const page = ref(1);
-const pageSize = 24;
 const loadError = ref("");
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)));
 const activeType = ref("book");
@@ -44,7 +46,27 @@ const recycleView = ref(false);
 const menuOpen = ref("");
 const menuWork = computed(() => works.value.find(work => work.id === menuOpen.value));
 const menuSeries = computed(() => series.value.find(item => item.id === menuWork.value?.seriesId));
-const writesBlocked = computed(() => contentAction.blocked || publicationAction.blocked);
+const batchPanel = ref<InstanceType<typeof WorkBatchPanel> | null>(null);
+const selectTrigger = ref<HTMLButtonElement | null>(null);
+const selecting = ref(false);
+const selectedIds = ref(new Set<string>());
+const ownerCheck = ref<"ready" | "checking" | "failed">("ready");
+let ownerRequest: AbortController | undefined;
+const singleBlocked = computed(() => ownerCheck.value !== "ready" || contentAction.blocked || publicationAction.blocked);
+const writesBlocked = computed(() => singleBlocked.value || batchPanel.value?.busy === true);
+const selectableIds = computed(() => {
+  const ids = new Set<string>();
+  if (loading.value || loadError.value || recycleView.value || ownerCheck.value !== "ready" ||
+    !session.signedIn || session.user?.status !== "active") return ids;
+  for (const work of works.value) {
+    if (work.ownerId === session.user.id && work.type === activeType.value && validId(work.id) && work.status !== "archived" &&
+      !("readOnly" in work && work.readOnly) && Number.isFinite(Date.parse(work.updatedAt))) ids.add(work.id);
+  }
+  return ids;
+});
+const selection = computed(() => works.value
+  .filter(work => selectableIds.value.has(work.id) && selectedIds.value.has(work.id))
+  .map(work => ({ ...work, title: selectionTitle(work, works.value) })));
 const searchInput = ref<HTMLInputElement | null>(null);
 const filterOpen = ref(false);
 const seriesOpen = ref(false);
@@ -152,7 +174,68 @@ function setType(type: string) {
   activeSeries.value = "";
 }
 
+function resetSelection() {
+  selecting.value = false;
+  selectedIds.value.clear();
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.storageArea === localStorage && (event.key === TOKEN_KEY || event.key === null)) void checkOwner();
+}
+
+async function checkOwner() {
+  // 另一标签页更换登录态时先卸载批次，核实作者后再按其 ID 恢复。
+  ownerRequest?.abort();
+  ownerRequest = new AbortController();
+  const { signal } = ownerRequest;
+  ownerCheck.value = "checking";
+  try {
+    const profile = await readBatchProfile(signal);
+    if (signal.aborted) return;
+    session.applyProfile(profile);
+    ownerCheck.value = "ready";
+  } catch {
+    if (!signal.aborted) ownerCheck.value = "failed";
+  }
+}
+
+async function focusSelectionTrigger() {
+  await nextTick();
+  const trigger = selectTrigger.value ?? resultsHeading.value;
+  trigger?.focus({ preventScroll: true });
+  trigger?.scrollIntoView({ block: "nearest" });
+}
+
+function cancelSelection() {
+  resetSelection();
+  void focusSelectionTrigger();
+}
+
+function toggleWork(id: string) {
+  if (!selecting.value || !selectableIds.value.has(id)) return;
+  if (selectedIds.value.has(id)) selectedIds.value.delete(id);
+  else selectedIds.value.add(id);
+}
+
+function togglePage() {
+  if (!selecting.value) return;
+  selectedIds.value = selection.value.length === selectableIds.value.size ? new Set() : new Set(selectableIds.value);
+}
+
+function onSelectionKey(event: KeyboardEvent) {
+  if (!selecting.value || event.defaultPrevented || event.isComposing || batchPanel.value?.dialogOpen) return;
+  if (!(event.target instanceof HTMLElement) || event.target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    cancelSelection();
+  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && event.target.closest(".works-grid, .batch-bar")) {
+    event.preventDefault();
+    selectedIds.value = new Set(selectableIds.value);
+  }
+}
+
 async function load() {
+  resetSelection();
   if (searchTimer) window.clearTimeout(searchTimer);
   const version = ++loadVersion;
   const owner = session.user?.id, generation = session.generation;
@@ -311,7 +394,7 @@ async function removeWork(work: Work) {
 	if (publicationAction.blocked || contentAction.blocked) return;
   menuOpen.value = "";
   if (!window.confirm(`确定要把《${work.title}》移入回收站吗？`)) return;
-  if (await contentAction.start({ operation: 'delete_work', path: `/api/v1/works/${work.id}`, method: 'DELETE', workId: work.id, expectedUpdatedAt: work.updatedAt }, {expectedUpdatedAt: work.updatedAt})) {
+  if (await contentAction.start(...workChange(work.id, work.updatedAt))) {
     toast.success("作品已移入回收站");
     await load();
   } else if (!contentAction.needsCheck) toast.error(contentAction.error);
@@ -395,7 +478,7 @@ async function downloadNotary() {
   try {
     const artifact = await api.post<Artifact>(`/api/v1/works/${encodeURIComponent(target)}/notary/certificate`);
     if (version !== notaryVersion || session.user?.id !== userID) return;
-    await downloadPrivateFile(artifact.url, artifact.name);
+    await downloadPrivateFile(artifact.url, artifact.name, artifact);
   } catch (error) {
     if (version === notaryVersion) notaryError.value = `证书下载失败：${formatApiError(error)}`;
   } finally { if (version === notaryVersion) notaryDownloading.value = false; }
@@ -588,7 +671,7 @@ function openAssignSeries(work: Work) {
 async function assignSeries() {
   if (!assignWork.value || !assignSeriesID.value || contentAction.blocked) return;
   const work=assignWork.value;
-  if (await contentAction.start({operation:'patch_work',path:`/api/v1/works/${work.id}`,method:'PATCH',workId:work.id,expectedUpdatedAt:work.updatedAt}, { seriesId: assignSeriesID.value, expectedUpdatedAt: work.updatedAt })) {
+  if (await contentAction.start(...workChange(work.id, work.updatedAt, assignSeriesID.value))) {
     assignOpen.value = false;
     toast.success("作品已加入系列");
     await load();
@@ -685,7 +768,12 @@ watch([activeType, statusFilter, activeSeries, sortOrder, recycleView], () => {
   page.value = 1;
   void load();
 });
-watch(search, onSearchInput);
+watch(search, () => { resetSelection(); onSearchInput(); });
+watch([() => session.user?.id, () => session.user?.status, () => session.generation, singleBlocked], resetSelection, { flush: "sync" });
+watch(() => session.generation, () => {
+  ownerRequest?.abort();
+  ownerCheck.value = "ready";
+});
 watch(viewMode, (mode) => localStorage.setItem("starpage.studio.worksView", mode));
 onBeforeRouteLeave(() => session.signedIn === false || !printing.busy && !notaryCreating.value && !publicationAction.blocked && !contentAction.blocked);
 watch([() => session.user?.id, () => session.generation], () => publicationAction.restore());
@@ -701,6 +789,7 @@ watch([() => session.user?.id, () => session.generation], () => {
 });
 watch(() => session.user?.id, () => { notaryVersion++; notaryOpen.value=false; notaryWork.value=null; notaryRecord.value=null; notaryVerification.value=null; notaryLoading.value=false; notaryChecking.value=false; notaryCreating.value=false; notaryDownloading.value=false; });
 onMounted(() => {
+  window.addEventListener("storage", onStorage);
 	publicationAction.restore();
 	contentAction.restore();
   const saved = localStorage.getItem("starpage.studio.worksView");
@@ -708,6 +797,8 @@ onMounted(() => {
   void load();
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("storage", onStorage);
+  ownerRequest?.abort();
 	publicationAction.reset();
 	contentAction.reset();
   notaryVersion++;
@@ -718,7 +809,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="works-view">
+  <div class="works-view" @keydown="onSelectionKey">
     <ContentRecovery :open="contentAction.needsCheck && !contentAction.submitting && !contentReentry" :busy="contentAction.checking" :error="contentAction.error" :can-retry="contentAction.canRetry" :has-original-body="contentAction.hasOriginalBody" :can-abandon="contentAction.canAbandon" :retry-busy="contentAction.submitting" @inspect="inspectContentOperation" @retry="retryContentOperation" @edit="reenterContentInput" @abandon="abandonContentRecovery" />
     <AppModal :open="contentReentry" title="重新填写原内容操作" width="600px" @close="contentReentry = false">
       <p class="muted-label">请按首次提交时的内容重新填写，系统将沿用原操作目标和版本。</p>
@@ -845,6 +936,12 @@ onBeforeUnmount(() => {
         </button>
         <button class="text-button" @click="clearFilters">清除条件</button>
       </div>
+      <button
+        v-if="!selecting && !batchPanel?.active && selectableIds.size" ref="selectTrigger"
+        class="ghost-button works-select-trigger" :disabled="writesBlocked" @click="selecting = true"
+      >
+        <span class="works-select-icon"><AppIcon name="check" :size="13" :stroke-width="2.5" /></span>批量选择
+      </button>
       <div class="works-view-toggle" role="group" aria-label="显示方式">
         <button class="view-switch" :class="{ active: viewMode === 'grid' }" :aria-pressed="viewMode === 'grid'" aria-label="网格视图" title="网格视图" @click="viewMode = 'grid'">
           <AppIcon name="grid" :size="18" />
@@ -854,6 +951,17 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+
+    <div v-if="ownerCheck === 'failed'" class="page-load-error" role="alert">
+      <span>登录状态有变化，请核对当前账号后再操作。</span>
+      <button class="secondary-button" @click="checkOwner">重新核对账号</button>
+    </div>
+    <span v-else-if="ownerCheck === 'checking'" role="status">正在核对当前账号…</span>
+    <WorkBatchPanel v-else
+      ref="batchPanel" :selecting="selecting" :selected="selection" :selectable-count="selectableIds.size"
+      :works="works" :series="series" :blocked="singleBlocked" :work-type="activeType"
+      @toggle-all="togglePage" @cancel="cancelSelection" @started="resetSelection" @refresh="load" @finished="focusSelectionTrigger"
+    />
 
     <div v-if="loading" class="works-grid" :class="viewMode" aria-busy="true" aria-label="正在加载作品">
       <div v-for="i in 6" :key="i" class="skeleton-card" aria-hidden="true">
@@ -868,10 +976,10 @@ onBeforeUnmount(() => {
       <p>{{ loadError }}</p>
       <button class="secondary-button" @click="load">重新加载</button>
     </div>
-    <div v-else-if="works.length" class="works-grid" :class="viewMode">
+    <div v-else-if="works.length" class="works-grid" :class="[viewMode, { selecting }]">
       <article
         v-for="work in works" :key="work.id" class="work-tile"
-        :class="{ 'recycle-tile': recycleView, 'menu-open': menuOpen === work.id }"
+        :class="{ 'recycle-tile': recycleView, 'menu-open': menuOpen === work.id, 'is-selected': selecting && selectedIds.has(work.id) }"
       >
         <div
           class="work-tile-cover"
@@ -889,10 +997,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="work-tile-body">
           <div class="work-title-row">
-            <h3 :title="work.title">
-              <button v-if="!recycleView && canEdit(work)" class="work-title-link" @click="openWork(work)">{{ work.title }}</button>
-              <a v-else-if="!recycleView && work.coverUrl" class="work-title-link" v-media-href="work.coverUrl" target="_blank" rel="noreferrer">{{ work.title }}</a>
-              <template v-else>{{ work.title }}</template>
+            <h3 :title="selecting ? selectionTitle(work, works) : work.title">
+              <button v-if="!selecting && !recycleView && canEdit(work)" class="work-title-link" @click="openWork(work)">{{ work.title }}</button>
+              <a v-else-if="!selecting && !recycleView && work.coverUrl" class="work-title-link" v-media-href="work.coverUrl" target="_blank" rel="noreferrer">{{ work.title }}</a>
+              <template v-else>{{ selecting ? selectionTitle(work, works) : work.title }}</template>
             </h3>
             <span class="badge" :class="work.status">{{ statusLabel(work.status) }}</span>
           </div>
@@ -905,7 +1013,17 @@ onBeforeUnmount(() => {
             <time v-if="work.updatedAt" :datetime="work.updatedAt">{{ formatDate(work.updatedAt) }} 更新</time>
           </div>
         </div>
-        <div class="work-tile-foot">
+        <label v-if="selecting" class="work-selection">
+          <input
+            type="checkbox" :checked="selectedIds.has(work.id)" :disabled="!selectableIds.has(work.id)"
+            :aria-label="`选择作品：${selectionTitle(work, works)}`" @change="toggleWork(work.id)" @keydown.enter.prevent="toggleWork(work.id)"
+          />
+          <span v-if="selectableIds.has(work.id)" class="work-checkmark">
+            <AppIcon v-if="selectedIds.has(work.id)" name="check" :size="17" :stroke-width="2.5" />
+          </span>
+          <span v-else class="work-readonly">只读</span>
+        </label>
+        <div v-else class="work-tile-foot">
           <template v-if="!recycleView">
             <div class="work-tile-hover">
               <button v-if="canEdit(work)" class="cover-action" :aria-label="`编辑作品：${work.title}`" @click="openWork(work)">

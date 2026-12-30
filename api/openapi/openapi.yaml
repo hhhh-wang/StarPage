@@ -97,7 +97,15 @@ paths:
       operationId: login
       security: []
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LoginInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/AuthSession" }, "401": { $ref: "#/components/responses/Error" } }
+      description: 手机验证码登录使用 login 用途的有效验证码。成功建立会话时一次性消费，验证过期或已使用时需重新获取。
+      responses:
+        "200": { $ref: "#/components/responses/AuthSession" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/auth/sms/send:
     post:
       tags: [Auth]
@@ -111,8 +119,17 @@ paths:
               type: object
               required: [phone]
               properties: { phone: { type: string, pattern: "^1[0-9]{10}$" }, purpose: { type: string, enum: [login, reset], default: login } }
-      description: 公开发送入口仅支持登录与密码恢复；监护授权需独立鉴权入口。development/test 提供测试验证码；尚未接入真实短信供应商的其他环境返回 503/code1505，不伪报发送成功。
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "429": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      parameters: [{ $ref: "#/components/parameters/SMSKey" }]
+      description: |
+        登录和密码找回按手机号、用途分别发送。60 秒内限发一次，验证码有效期为 5 分钟，累计 5 次输错后失效。
+        同键重放可查询仍有效的发送结果，发送中、已失效或发送失败时根据原状态返回错误。
+        未配置服务的开发与测试环境仅首次成功时返回随机 devCode。其余环境通道不可用时返回 503/1505，结果未确认时返回 503/1504。
+      responses:
+        "200": { $ref: "#/components/responses/SMSDelivery" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/auth/refresh:
     post:
       tags: [Auth]
@@ -130,7 +147,7 @@ paths:
       tags: [Auth]
       operationId: resetPassword
       security: []
-      description: 验证码最多允许五次错误尝试；成功重置后清除登录失败锁定，并使该用户所有旧访问与刷新会话失效。
+      description: 需要 reset 用途的验证码。成功重置和验证码消费在同一事务提交，清除登录锁定并使该账号已有访问和刷新会话失效。
       requestBody:
         required: true
         content:
@@ -139,7 +156,15 @@ paths:
               type: object
               required: [phone, code, newPassword]
               properties: { phone: { type: string, pattern: "^1[0-9]{10}$" }, code: { type: string, pattern: "^[0-9]{6}$" }, newPassword: { type: string, minLength: 8 } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "401": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "429": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/auth/logout:
     post: { tags: [Auth], operationId: logout, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
   /api/v1/me:
@@ -196,16 +221,35 @@ paths:
       tags: [Profile]
       operationId: submitGuardianConsent
       security: [{ BearerAuth: [] }]
+      description: 使用为当前未成年人和监护人手机号发送的专属验证码。已有监护授权被替换、过期或撤销时，停用关联个人音色并终止待处理录音。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/GuardianConsentInput" } } } }
-      responses: { "201": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" } }
+      responses:
+        "201": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     delete: { tags: [Profile], operationId: revokeGuardianConsent, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" } } }
   /api/v1/me/guardian-consent/request-code:
     post:
       tags: [Profile]
       operationId: requestGuardianConsentCode
       security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/SMSKey" }]
+      description: 登录的儿童或未成年人向独立的监护人手机号申请验证码。guardian_consent 用途绑定发起账户，发送与重放规则同登录短信。
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [guardianPhone], properties: { guardianPhone: { type: string, pattern: "^1[0-9]{10}$" } } } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "429": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200": { $ref: "#/components/responses/SMSDelivery" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/works:
     get:
       tags: [Works]
@@ -386,34 +430,91 @@ paths:
       tags: [Works, Jobs]
       operationId: estimateBatchPageGeneration
       security: [{ BearerAuth: [] }]
-      description: 一键生成全部页面前的服务端成本预估。
+      description: 基于作者当前已保存文档、可用模型、会员折扣和积分余额返回批量报价。提交前核对 revision、pageCount 和 totalCost。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200": { $ref: "#/components/responses/BatchPageGeneration" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/works/{workID}/pages/generate-all:
     post:
       tags: [Works, Jobs]
       operationId: generateAllPages
       security: [{ BearerAuth: [] }]
-      description: 为每页创建一个场景生图任务并逐页预扣积分；余额不足时整体拒绝。
-      parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      responses: { "202": { $ref: "#/components/responses/Ok" }, "402": { $ref: "#/components/responses/Error" } }
+      description: |
+        按同一文档版本准备每页输入，依据模型价逐页预扣。初始余额不足时整体拒绝。
+        确认版本或价格失效返回 409。已提交部分页面时返回 202、原始 pageCount、已创建的 jobs、实际 totalCost 与 blockedReason。
+        结果未确认时先用同一 requestId、作品和 page_image 查询本批任务。任务 input 包含从 1 开始的 batchPageNumber、batchPageCount 和 batchRevision。
+        按原请求标识和确认参数再次提交时返回原任务，保留已建单的页数与积分。重放不受后续版号变化和剩余余额影响。
+      parameters:
+        - { $ref: "#/components/parameters/WorkID" }
+        - { name: X-Request-ID, in: header, schema: { type: string, maxLength: 200 }, description: 本批共用的请求标识，按不同页面派生独立幂等键 }
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/BatchPageConfirmation" } } } }
+      responses:
+        "202": { $ref: "#/components/responses/BatchPageGeneration" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/works/{workID}/pages/generation-cancel:
     post:
       tags: [Works, Jobs]
       operationId: cancelWorkGenerationBatch
       security: [{ BearerAuth: [] }]
-      description: 取消该作品所有排队或运行中的页面场景生成任务，并逐项释放冻结积分；已结束任务计入 skipped。
+      description: 仅取消当前作者、本作品中指定且仍在进行的场景生图任务，释放对应预扣。重复 ID 去重，已结束或不匹配的计入 skipped。旧客户端完全省略请求体时按作品取消。
       parameters: [{ $ref: "#/components/parameters/WorkID" }]
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
-  /api/v1/works/{workID}/pages/{pageID}/generate: { post: { tags: [Works, Jobs], operationId: generatePageArt, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }], responses: { "202": { $ref: "#/components/responses/Ok" } } } }
+      requestBody: { required: false, content: { application/json: { schema: { $ref: "#/components/schemas/BatchPageCancelInput" } } } }
+      responses:
+        "200": { $ref: "#/components/responses/BatchPageCanceled" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/works/{workID}/pages/{pageID}/generate:
+    post:
+      tags: [Works, Jobs]
+      operationId: generatePageArt
+      security: [{ BearerAuth: [] }]
+      description: 生成当前页面的背景。提交时可核验预估积分和文档版本，完成时复核目标页面与角色设定。
+      parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PageArtInput" } } } }
+      responses:
+        "202": { $ref: "#/components/responses/GenerationJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/works/{workID}/pages/{pageID}/tts:
     post:
       tags: [Works, Jobs]
       operationId: generateNarration
       security: [{ BearerAuth: [] }]
-      description: 创建异步旁白合成任务；完成后页面 audioUrl 指向可播放、可下载的服务端音频资产，并记录音色与状态。
+      description: 创建旁白合成任务，完成后写入页面音频资产、音色及状态。个人音色需属于当前作者且授权有效。
       parameters: [{ $ref: "#/components/parameters/WorkID" }, { $ref: "#/components/parameters/PageID" }]
-      responses: { "202": { $ref: "#/components/responses/Ok" } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PageSpeechInput" } } } }
+      responses:
+        "202": { $ref: "#/components/responses/GenerationJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/works/{workID}/editor:
     parameters: [{ $ref: "#/components/parameters/WorkID" }]
     get: { tags: [Editor], operationId: getEditorDocument, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
@@ -631,17 +732,23 @@ paths:
     post:
       tags: [Jobs]
       operationId: estimateJob
-      description: 工具存在且启用时才能预估，传入 capability 必须与工具配置匹配；从参数中恢复的工具标识适用相同校验。
+      description: 工具、能力与配置的模型和供应商须匹配。语音克隆按独立工具报价。画布本地预览返回 localPreview=true 和零积分。受限时查看 canRun 及 blockedReason。
       security: [{ BearerAuth: [] }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/JobEstimateInput" } } } }
-      responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200": { $ref: "#/components/responses/JobEstimate" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/jobs/{jobID}:
     get: { tags: [Jobs], operationId: getJob, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/JobID" }], responses: { "200": { $ref: "#/components/responses/GenerationJob" } } }
     delete:
       tags: [Jobs]
       operationId: deleteJobHistory
       security: [{ BearerAuth: [] }]
-      description: 删除已结束任务的历史记录；执行中的任务返回 409。
+      description: 删除已结束任务的历史记录。个人音色与本人授权独立保存，可以在音色库继续使用或撤销。执行中的任务返回 409。
       parameters: [{ $ref: "#/components/parameters/JobID" }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "409": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
   /api/v1/jobs/{jobID}/events:
@@ -655,22 +762,81 @@ paths:
     post:
       tags: [Jobs]
       operationId: retryJob
-      description: 仅失败、取消或已完成的导出任务可重试；创建新任务并保留原任务工具、模型、提示词与计价参数，重新预扣积分。进行中任务返回 409。
+      description: 失败、取消或已完成的导出任务可重试。按当前配置复核模型、工具及权限，重新预扣积分。个人音色创建需本人重新授权并录音，独立发布审核通过作品重新送审。上述两类普通重试返回 409。请求携带确认积分或文档版号时，价格或版本变化返回 409。重试使用新的请求标识，结果未确认时按此标识查询并核对 retryOf。相同作品与目标沿用同一请求标识但更换来源任务时返回 409。
       security: [{ BearerAuth: [] }]
-      parameters: [{ $ref: "#/components/parameters/JobID" }]
-      responses: { "202": { $ref: "#/components/responses/Ok" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
-  /api/v1/tools: { get: { tags: [AI], operationId: listTools, security: [{ BearerAuth: [] }], responses: { "200": { $ref: "#/components/responses/Ok" } } } }
+      parameters:
+        - { $ref: "#/components/parameters/JobID" }
+        - { name: X-Request-ID, in: header, schema: { type: string, maxLength: 200 }, description: 本次重试的请求标识，同一请求重复提交按原结果返回 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expectedCost: { type: integer, format: int64, minimum: 0 }
+                expectedRevision: { type: integer, format: int64, minimum: 1, description: 仅文档导出、书页配图和书页旁白使用 }
+      responses:
+        "202": { $ref: "#/components/responses/GenerationJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/tools:
+    get:
+      tags: [AI]
+      operationId: listTools
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Tools" }
+        "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/tools/{toolKey}:
-    get: { tags: [AI], operationId: getTool, security: [{ BearerAuth: [] }], parameters: [{ $ref: "#/components/parameters/ToolKey" }], responses: { "200": { $ref: "#/components/responses/Ok" } } }
+    get:
+      tags: [AI]
+      operationId: getTool
+      security: [{ BearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ToolKey" }]
+      description: 已停用的语音克隆仍允许进入个人音色管理页。
+      responses:
+        "200": { $ref: "#/components/responses/Tool" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/tools/{toolKey}/runs:
     post:
       tags: [AI, Jobs]
       operationId: runTool
-      description: 工具必须启用，扣分和入队前重新检查工具与能力绑定。可传 requestKey，同用户同键同参数返回原任务，不重复预扣或入队；同键参数变化返回409。任务、积分账户、账本和外部队列同事务提交，503/code1504后按原请求查询核对。
+      description: |
+        工具须已启用。相同作者、相同 requestKey 和输入返回原任务，输入变化返回 409。提交结果未确认时通过原请求键查询任务。
+        doodle、eraser、inpaint、outpaint 使用 JSON 的 parameters 指定本人上传的原图。除 doodle 外，另提交同尺寸的黑底白选区 PNG。开发环境未配置网关时，结果标记为 local-preview。
+        voice-clone 专用 multipart/form-data 提交本人授权、待确认的积分和单段录音。成功任务 output 含 voiceId、voiceName、status、mode。失败与取消释放预扣并终止本次授权。录音在终态进入清理流程。
+        tts 的 parameters.voice 可选择已启用的系统音色或本人的有效音色 ID。个人音色合成失败将释放积分。
       security: [{ BearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/ToolKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ToolRunInput" } } } }
-      responses: { "202": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "402": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ToolRunInput" }
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/VoiceCloneInput" }
+            encoding:
+              file: { contentType: audio/wav }
+      responses:
+        "202": { $ref: "#/components/responses/GenerationJob" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/presets:
     get: { tags: [AI], operationId: listPresets, security: [{ BearerAuth: [] }], description: 在同一只读重复读事务核对当前有效用户和登记会话；返回官方模板及本人预设，按最近使用和原创建时间排序，保留原时间精度，响应禁止缓存。读取失败为503/code 1507。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } }
     post:
@@ -688,7 +854,41 @@ paths:
       description: 记录预设最近使用时间；官方模板共享，用户只能标记自己的私有预设。
       parameters: [{ name: presetID, in: path, required: true, schema: { type: string } }]
       responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
-  /api/v1/catalog/voices: { get: { tags: [AI], operationId: listVoices, security: [{ BearerAuth: [] }], description: 同一只读重复读事务核对当前有效用户及登记会话，只返回关系表中启用音色；响应禁止缓存，读取失败为503/code 1507。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } } }
+  /api/v1/catalog/voices:
+    get:
+      tags: [AI]
+      operationId: listVoices
+      security: [{ BearerAuth: [] }]
+      description: 核对当前有效用户及登记会话，返回启用的系统音色和本人的可用个人音色。前端使用 id 选择，个人音色标记 personal=true。响应禁止缓存。
+      responses:
+        "200": { $ref: "#/components/responses/Voices" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/voice-clones:
+    get:
+      tags: [AI]
+      operationId: listPersonalVoices
+      security: [{ BearerAuth: [] }]
+      description: 返回当前授权协议、录音开放状态及本人已创建且尚未撤销的音色。通道暂停时仍可管理已有音色。
+      responses:
+        "200": { $ref: "#/components/responses/VoiceLibrary" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/voice-clones/{voiceID}:
+    delete:
+      tags: [AI]
+      operationId: revokePersonalVoice
+      security: [{ BearerAuth: [] }]
+      parameters: [{ name: voiceID, in: path, required: true, schema: { type: string } }]
+      description: 本人撤销后立即停用，通知原服务商删除。重复撤销返回相同成功状态。已经生成的旁白仍可播放。
+      responses:
+        "200": { $ref: "#/components/responses/VoiceRevoked" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /api/v1/catalog/music: { get: { tags: [AI], operationId: listMusic, security: [{ BearerAuth: [] }], description: 同一只读重复读事务核对当前有效用户及登记会话，只返回关系表中启用音乐；保留原授权和durationSeconds，响应禁止缓存，读取失败为503/code 1507。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } } }
   /api/v1/catalog/styles: { get: { tags: [AI], operationId: listStyles, security: [{ BearerAuth: [] }], description: 同一只读重复读事务核对当前有效用户及登记会话，只返回关系表中启用画风；保留原提示词与版本，响应禁止缓存，读取失败为503/code 1507。, responses: { "200": { $ref: "#/components/responses/Ok" }, "401": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } } } }
   /api/v1/catalog/character-motion:
@@ -1094,7 +1294,7 @@ paths:
       tags: [Export, Jobs]
       operationId: createExport
       security: [{ BearerAuth: [] }]
-      description: 冻结当前已保存文档或视频，异步渲染并返回任务。requestKey 按作者去重，同键不同参数返回 409。文档记录 sourceRevision，MP4 按 expectedUpdatedAt 校验视频项目并记录 sourceUpdatedAt。两者均返回 sourceCapturedAt 和 sourceHash。MP4 可选本人已审核音轨，按订阅权益合成，免费账户成功时扣一次滚动 24 小时额度。失败和取消后释放占位。通过任务中心领取有效期 7 天的文件。
+      description: 冻结当前已保存文档或视频，异步渲染并返回任务。requestKey 按作者去重，同键不同参数返回 409。提交时按可选 expectedCost 核对积分，文档按可选 expectedRevision 核对已保存修订号并记录 sourceRevision，MP4 按 expectedUpdatedAt 校验视频项目并记录 sourceUpdatedAt。两者均返回 sourceCapturedAt 和 sourceHash。MP4 可选本人已审核音轨，按订阅权益合成，免费账户成功时扣一次滚动 24 小时额度。失败和取消后释放占位。通过任务中心领取有效期 7 天的文件。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ExportInput" } } } }
       responses: { "202": { $ref: "#/components/responses/GenerationJob" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/v1/artifacts/{artifactID}/download:
@@ -1469,7 +1669,7 @@ paths:
       tags: [Admin]
       operationId: adminCreateAccount
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效账号的 admins.write。只有超级管理员可创建超级管理员。用户名忽略大小写且唯一；原因去除首尾空白后为1–200字符。写入审计，密码不会返回；503/code1504时先按用户名查询和核对审计，不自动重放。twoFactor=true要求本人首次登录完成动态验证器绑定；生产始终要求绑定，新账号不继承legacy配置码或他人密钥。
+      description: 需要当前有效账号的 admins.write。只有超级管理员可创建超级管理员。用户名忽略大小写且唯一。生产环境和启用 twoFactor 的新账号要求本人首次绑定动态验证器。账号、授权、审计和原回执同事务提交。同一操作员按 requestKey 重放原输入，输入变化返回 409。结果未确认时按原请求查询。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountInput" } } } }
       responses:
         "201":
@@ -1485,7 +1685,7 @@ paths:
       tags: [Admin]
       operationId: adminUpdateAccount
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效账号的 admins.write。只有超级管理员能修改超级管理员的任意字段；不能修改自身角色/状态，始终保留一个启用超管。所有字段校验通过后一次性更新；可携带expectedUpdatedAt拒绝过期修改。角色、状态、验证要求变化及密码重置均递增sessionVersion，使旧访问/刷新令牌失效。已要求或已绑定的动态验证不能通过twoFactor=false关闭，必须由本人在账号安全中重新验证；生产不能关闭。原因及前后资料写审计，密码仅记录是否重置。503/code1504或409后先查询核对，密码结果需结合审计或重新登录，不自动重放。
+      description: 需要 admins.write。只有超级管理员能修改超级管理员资料，始终保留一名启用超管。禁止修改本人角色与状态。expectedUpdatedAt 原样传回以核对目标版本。角色、状态、数据范围备注、验证要求变化和密码重置均使原会话失效。已要求或已绑定的动态验证只能由本人重新验证后按策略管理。审计与回执只记录是否重置密码。503/code1504 时先核对原回执，重试沿用原 requestKey、版本和输入。
       parameters: [{ name: adminID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AdminAccountPatch" } } } }
       responses:
@@ -1497,6 +1697,32 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/admins/commands/{requestKey}:
+    get:
+      tags: [Admin]
+      operationId: adminGetAccountCommand
+      security: [{ AdminBearerAuth: [] }]
+      description: 核对当前登记会话和 admins.write 许可，仅返回本人原操作的提交回执。data 为 null 时表示暂未查到结果。当前资料另查管理员列表。响应禁止缓存。
+      parameters:
+        - name: requestKey
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/AdminAccountRequestKey" }
+      responses:
+        "200":
+          description: 本人原账号操作回执或 null
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { oneOf: [{ $ref: "#/components/schemas/AdminAccountReceipt" }, { type: "null" }] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /api/admin/v1/users/{userID}/points:
     post:
@@ -1903,7 +2129,7 @@ paths:
       tags: [Admin, AI]
       operationId: adminUpdateProvider
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 ai.write。更新路由状态、优先级和配置容量；只有 resetCircuit=true 才清零熔断，设置 healthy 不隐式重置。人工配置不更新 lastCheckedAt，不代表执行了健康探测。全部输入验证后提交，503/code 1504 后读取配置核对。
+      description: 需要 ai.write。容量限制同一供应商同时执行的生成任务数，多个 Worker 共用上限。调低容量后已认领任务继续执行，后续任务等到有空位时按队列顺序认领。仅 resetCircuit=true 清零熔断。503/code 1504 后读取配置核对。
       parameters: [{ name: providerID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProviderUpdateInput" } } } }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" } }
@@ -1914,7 +2140,7 @@ paths:
       tags: [Admin, AI]
       operationId: adminUpdateModel
       security: [{ AdminBearerAuth: [] }]
-      description: 需要 ai.write。完整校验后提交模型名称、供应商映射、能力、权重、上游成本或启停；停用或移除能力前必须有其他启用模型覆盖原能力。更新同时刷新供应商模型列表。权重为当前路由优先分数，0 仍可参与路由，不等同停用；503/code 1504 后读取核对。
+      description: 需要 ai.write。完整校验后提交模型名称、供应商映射、能力、权重、上游成本或启停；停用或移除能力前必须有其他启用模型覆盖原能力。更新同时刷新供应商模型列表。权重为当前路由优先分数，0 仍可参与路由，不等同停用；503/code 1504 后读取核对。 启用的 tts 模型须归属 starpage-audio。能力明确匹配优先于兼容模型，依次按权重降序、供应商优先级升序和模型 ID 升序选择。
       parameters: [{ name: modelID, in: path, required: true, schema: { type: string } }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ModelUpdateInput" } } } }
       responses: { "200": { $ref: "#/components/responses/Ok" }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
@@ -2014,7 +2240,7 @@ paths:
       operationId: adminEstimateRetry
       security: [{ AdminBearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/JobID" }]
-      description: 需要 jobs.write。按原任务工具、模型和参数预估当前积分，原模型停用/能力或渠道变更、供应商不可用时拒绝。返回 cost/originalCost/balance/held/canRun/sufficient/model/provider 等字段；真正提交仍会核对费用、归属和额度。
+      description: 需要 jobs.write。按原任务工具、模型和参数预估当前积分，原模型停用/能力或渠道变更、供应商不可用时拒绝。返回 cost/originalCost/balance/held/canRun/sufficient/model/provider 等字段；真正提交仍会核对费用、归属和额度。 个人音色创建或独立发布审核返回 409。
       responses: { "200": { $ref: "#/components/responses/Ok" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/jobs/{jobID}/retry:
     post:
@@ -2050,24 +2276,46 @@ paths:
       tags: [Admin, CMS]
       operationId: adminCreateArticle
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效管理员的 cms.write；发布/排期另需 cms.review 或 cms.publish，驳回需 cms.review。正文按白名单净化，支持图片/链接/视频；短链接不区分大小写唯一，留空按 ID 生成。review 可附未来排期，审核通过后发布；draft/rejected 清除排期。完整校验后保存，重复短链接返回 409。
+      description: 需要 cms.write。新建仅接受草稿或送审，送审可指定未来排期。保存时净化正文并检查当前稿和在线版占用的短链接，冲突返回 409。
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArticleInput" } } } }
       responses: { "200": { $ref: "#/components/responses/Article" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/cms/articles/{articleID}:
+    get:
+      tags: [Admin, CMS]
+      operationId: adminGetArticle
+      security: [{ AdminBearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ArticleID" }]
+      description: 需要 cms.read。读取当前稿件、审核状态和在线版本摘要，支持冲突与提交结果核对。
+      responses:
+        "200": { $ref: "#/components/responses/Article" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     patch:
       tags: [Admin, CMS]
       operationId: adminUpdateArticle
       security: [{ AdminBearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/ArticleID" }]
-      description: 与创建相同权限和完整内容校验。可选 expectedUpdatedAt 原样回传上次更新时间，时间不匹配返回 409；不存在 ID 返回 404。503/code 1504 表示提交未确认，应查询最新文章核对，不直接重发。
-      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArticleInput" } } } }
+      description: |
+        编辑需要 cms.write，修改稿件内容会递增 revision，已上线的旧版仍可公开阅读。expectedUpdatedAt 不匹配返回 409。
+        直接发布或排期还需 cms.review 或 cms.publish 权限和原更新时间。仅可对其他人未变动的草稿或已排期稿操作。待审核稿通过审核入口处理。
+        单独撤下使用 withdrawPublished=true 和原更新时间，需 cms.review 或 cms.publish。撤下会取消排期，保留当前稿件。提交未确认时读取详情核对。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { $ref: "#/components/schemas/ArticleInput" }
+                - { $ref: "#/components/schemas/ArticleWithdrawal" }
       responses: { "200": { $ref: "#/components/responses/Article" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
   /api/admin/v1/cms/articles/{articleID}/review:
     post:
       tags: [Admin, CMS]
       operationId: adminReviewArticle
       security: [{ AdminBearerAuth: [] }]
-      description: 需要当前有效管理员的 cms.review；仅审核待审核文章，通过和驳回均需 1–200 字说明。通过后立即发布或进入未来排期，驳回取消排期；expectedUpdatedAt 不匹配返回 409。
+      description: 需要 cms.review。作者、当前内容编辑人和送审人不能审核自己的稿件。通过或驳回需填写说明和原更新时间，可同时传原稿件版号。版本冲突返回 409。通过后立即发布或按审核版号排期。驳回取消排期，旧在线版继续可读。
       parameters: [{ $ref: "#/components/parameters/ArticleID" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArticleReviewInput" } } } }
       responses: { "200": { $ref: "#/components/responses/Article" }, "400": { $ref: "#/components/responses/Error" }, "403": { $ref: "#/components/responses/Error" }, "404": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
@@ -2843,6 +3091,12 @@ components:
     JobID: { name: jobID, in: path, required: true, schema: { type: string } }
     ToolKey: { name: toolKey, in: path, required: true, schema: { type: string } }
     PublicationID: { name: publicationID, in: path, required: true, schema: { type: string } }
+    SMSKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: 发送标识保留 15 分钟，缺省取请求 ID。重放同次发送使用相同标识，主动重新获取使用新标识。
+      schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$' }
     InteractionKey:
       name: Idempotency-Key
       in: header
@@ -3061,6 +3315,96 @@ components:
     Organization:
       description: 当前机构资料
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/Organization" } } }] } } }
+    SMSDelivery:
+      description: 短信发送结果。重放只返回剩余有效期及消息。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SMSDelivery" }
+    BatchPageGeneration:
+      description: 批量报价或创建结果
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/BatchPageGeneration" }
+    BatchPageCanceled:
+      description: 本次取消结果
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/BatchPageCanceled" }
+    JobEstimate:
+      description: 本次计费、余额和能否提交
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/JobEstimate" }
+    Tool:
+      description: 工具详情
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ToolDefinition" }
+    Tools:
+      description: 当前工具目录
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/ToolDefinition" } }
+    Voices:
+      description: 可选旁白音色
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/VoiceOption" } }
+    VoiceLibrary:
+      description: 本人音色及授权条款
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/VoiceLibrary" }
+    VoiceRevoked:
+      description: 本人已撤销音色授权
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: "#/components/schemas/Envelope" }
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/VoiceRevoked" }
     Article:
       description: 当前文章
       content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { data: { $ref: "#/components/schemas/Article" } } }] } } }
@@ -3559,9 +3903,178 @@ components:
         copyId: { type: string, description: 本文档待复制页面；原页面与对象不改写 }
         expectedRevision: { $ref: "#/components/schemas/EditorMutationOptions/properties/expectedRevision" }
         requestKey: { $ref: "#/components/schemas/EditorMutationOptions/properties/requestKey" }
+    SMSDelivery:
+      type: object
+      required: [expiresIn, message]
+      properties:
+        expiresIn: { type: integer, minimum: 1, maximum: 300, description: 当前验证码剩余有效秒数 }
+        message: { type: string }
+        devCode: { type: string, pattern: '^[0-9]{6}$', description: 仅供开发或测试环境首次模拟发送时显示 }
+    VoiceOption:
+      type: object
+      required: [id, name, enabled]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        gender: { type: string }
+        age: { type: string }
+        style: { type: string }
+        previewText: { type: string }
+        copyrightFileUrl: { type: string }
+        premium: { type: boolean }
+        enabled: { type: boolean }
+        personal: { type: boolean, default: false }
+    VoiceLibrary:
+      type: object
+      required: [enabled, agreementVersion, agreementText, items]
+      properties:
+        enabled: { type: boolean }
+        reason: { type: string }
+        agreementVersion: { type: string }
+        agreementText: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name, jobId, agreementVersion, consentedAt, createdAt, available]
+            properties:
+              id: { type: string, pattern: '^vcl_' }
+              name: { type: string }
+              jobId: { type: string }
+              agreementVersion: { type: string }
+              consentedAt: { type: string, format: date-time }
+              createdAt: { type: string, format: date-time }
+              available: { type: boolean }
+    VoiceRevoked:
+      type: object
+      required: [revoked]
+      properties:
+        revoked: { type: boolean, const: true }
+    VoiceCloneInput:
+      type: object
+      required: [file, voiceName, consent, agreementVersion, expectedCost, requestKey]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: 本人单声道 WAV 录音，标准 44 字节头，16 kHz、16 位 PCM，时长 5–30 秒，整个表单限制为 1 MiB。
+        voiceName: { type: string, minLength: 1, maxLength: 24 }
+        consent: { type: string, const: "true" }
+        agreementVersion: { type: string, description: 读取个人音色库返回的当前版本 }
+        expectedCost: { type: integer, minimum: 0, description: 本人确认的积分，价格变化返回 409 }
+        requestKey: { type: string, minLength: 1, maxLength: 100 }
+    ToolDefinition:
+      type: object
+      required: [key, name, description, category, capability, points, memberPoints, enabled]
+      properties:
+        key: { type: string }
+        name: { type: string }
+        description: { type: string }
+        category: { type: string }
+        capability: { type: string }
+        points: { type: integer, minimum: 0 }
+        memberPoints: { type: integer, minimum: 0 }
+        ratio: { type: string }
+        accent: { type: string }
+        inputs: { type: [array, "null"], items: { type: string } }
+        enabled: { type: boolean }
+        runMode: { type: string, enum: [local-preview, unavailable], description: 本地免费预览或通道暂不可用。提交条件以估价结果为准。 }
+    BatchPageConfirmation:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedRevision: { type: integer, format: int64, minimum: 0 }
+        expectedTotalCost: { type: integer, format: int64, minimum: 0 }
+    BatchPageGeneration:
+      type: object
+      required: [revision, pageCount, costPerPage, totalCost, originalCost, discountPercent, balance, canRun, jobs]
+      properties:
+        revision: { type: integer, format: int64 }
+        pageCount: { type: integer, minimum: 1, description: 确认时的总页数 }
+        costPerPage: { type: integer, minimum: 0 }
+        totalCost: { type: integer, minimum: 0, description: 估价时为整批预计价格，提交后为已创建任务的积分合计 }
+        originalCost: { type: integer, minimum: 0 }
+        discountPercent: { type: integer }
+        balance: { type: integer, description: 预扣前的可用积分 }
+        canRun: { type: boolean }
+        blockedReason: { type: string }
+        jobs: { type: [array, "null"], items: { $ref: "#/components/schemas/GenerationJob" }, description: 预估时为 null }
+    BatchPageCancelInput:
+      type: object
+      required: [jobIds]
+      additionalProperties: false
+      properties:
+        jobIds: { type: array, minItems: 1, items: { type: string } }
+    BatchPageCanceled:
+      type: object
+      required: [canceled, skipped, jobIds]
+      properties:
+        canceled: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+        jobIds: { type: array, items: { type: string }, description: 已成功取消的任务 }
+    PageGenerationConfirmation:
+      type: object
+      properties:
+        expectedCost: { type: integer, minimum: 0 }
+        expectedRevision: { type: integer, format: int64, minimum: 0 }
+    PageArtInput:
+      allOf:
+        - { $ref: "#/components/schemas/PageGenerationConfirmation" }
+        - type: object
+          properties:
+            prompt: { type: string }
+            style: { type: string }
+            ratio: { type: string }
+    PageSpeechInput:
+      allOf:
+        - { $ref: "#/components/schemas/PageGenerationConfirmation" }
+        - type: object
+          properties:
+            text: { type: string }
+            voice: { type: string }
+            speed: { type: number }
     ToolRunInput:
       type: object
-      properties: { requestKey: { type: string, maxLength: 100 }, workId: { type: string }, prompt: { type: string }, provider: { type: string }, model: { type: string }, parameters: { type: object, additionalProperties: true } }
+      properties:
+        requestKey: { type: string, maxLength: 100 }
+        workId: { type: string }
+        expectedCost: { type: integer, minimum: 0, description: 提交前展示的积分，价格变化返回 409 }
+        prompt: { type: string }
+        provider: { type: string, description: 可选的有效供应商标识 }
+        model: { type: string, description: 可选的已启用且支持本次能力的模型标识 }
+        parameters:
+          type: object
+          additionalProperties: true
+          description: 画布使用素材地址。图像单边至多 4096 像素，总像素至多 4194304。原始媒体字节和供应商音色标识由服务端处理。
+          properties:
+            tool: { type: string, description: 与路径中的工具键一致 }
+            referenceUrl: { type: string, description: 画布工具原图或线稿，扩图使用已扩边的底图 }
+            maskUrl: { type: string, description: 消除、重绘和扩图必填。同尺寸独立 PNG，白色编辑、黑色保留 }
+            count: { type: integer, description: 画布工具接受 1、2、4 }
+            voice: { type: string, description: 音色目录中的 id }
+    JobEstimate:
+      type: object
+      required: [capability, provider, model, cost, balance, held, canRun, sufficient]
+      properties:
+        capability: { type: string }
+        tool: { type: string }
+        name: { type: string }
+        provider: { type: string }
+        model: { type: string }
+        unit: { type: string }
+        cost: { type: integer, minimum: 0 }
+        originalCost: { type: integer, minimum: 0 }
+        discountPercent: { type: integer }
+        balance: { type: integer }
+        held: { type: integer }
+        sufficient: { type: boolean }
+        canRun: { type: boolean }
+        blockedReason: { type: string }
+        queueName: { type: string }
+        estimatedSeconds: { type: integer }
+        localPreview: { type: boolean, default: false }
+        revision: { type: integer, format: int64, minimum: 1, description: 文档导出、指定页面的配图和旁白返回当前文档修订号。 }
     JobEstimateInput:
       type: object
       properties: { workId: { type: string }, capability: { type: string }, tool: { type: string }, prompt: { type: string }, provider: { type: string }, model: { type: string }, parameters: { type: object, additionalProperties: true } }
@@ -3664,14 +4177,29 @@ components:
     ArticleInput:
       allOf:
         - { $ref: "#/components/schemas/ArticleFields" }
-        - { type: object, properties: { expectedUpdatedAt: { type: string, format: date-time, description: 编辑时原样回传 updatedAt；可选，不匹配返回 409 } } }
+        - type: object
+          properties:
+            status: { type: string, enum: [draft, review, published, scheduled], description: 创建时仅允许 draft 或 review }
+            expectedUpdatedAt: { type: string, format: date-time, description: 原样回传 updatedAt，直接发布或排期时必填 }
+            withdrawPublished: { type: boolean, const: false }
+    ArticleWithdrawal:
+      type: object
+      required: [withdrawPublished, expectedUpdatedAt]
+      additionalProperties: false
+      properties:
+        withdrawPublished: { type: boolean, const: true }
+        expectedUpdatedAt: { type: string, format: date-time }
     Article:
       allOf:
         - { $ref: "#/components/schemas/ArticleFields" }
         - type: object
-          required: [id, createdAt, publishedAt, updatedAt]
+          required: [id, revision, createdAt, publishedAt, updatedAt]
           properties:
             id: { type: string, readOnly: true }
+            revision: { type: integer, minimum: 1, readOnly: true, description: 当前稿件内容版号 }
+            liveRevision: { type: integer, minimum: 1, readOnly: true, description: 正在公开阅读的内容版号 }
+            liveSlug: { type: string, readOnly: true }
+            liveTitle: { type: string, readOnly: true }
             authorId: { type: string, readOnly: true }
             authorName: { type: string, readOnly: true }
             submittedAt: { type: string, format: date-time, readOnly: true }
@@ -3683,8 +4211,12 @@ components:
             updatedAt: { type: string, format: date-time, readOnly: true }
     ArticleReviewInput:
       type: object
-      required: [action, note]
-      properties: { action: { type: string, enum: [approve, reject] }, note: { type: string, minLength: 1, maxLength: 200 }, expectedUpdatedAt: { type: string, format: date-time, description: 可选条件版本，原样回传文章 updatedAt } }
+      required: [action, note, expectedUpdatedAt]
+      properties:
+        action: { type: string, enum: [approve, reject] }
+        note: { type: string, minLength: 1, maxLength: 200 }
+        expectedUpdatedAt: { type: string, format: date-time, description: 原样回传正在审核的稿件 updatedAt }
+        expectedRevision: { type: integer, minimum: 1, description: 正在审核的稿件 revision }
     Feedback:
       type: object
       required: [id, userId, userName, content, contact, images, status, createdAt, updatedAt]
@@ -4668,7 +5200,7 @@ components:
       properties: { name: { type: string, minLength: 1, maxLength: 40 }, providerId: { type: string }, capabilities: { type: array, minItems: 1, items: { type: string, enum: [story, storyboard, image, page_image, character, text, image_edit, video, tts, card, export, moderation] } }, weight: { type: integer, minimum: 0, maximum: 1000 }, upstreamCostMicros: { type: integer, minimum: 0, maximum: 100000000, description: 单次任务上游成本，单位百万分之一元 }, enabled: { type: boolean } }
     ProviderUpdateInput:
       type: object
-      properties: { status: { type: string, enum: [healthy, degraded, down, disabled] }, priority: { type: integer, minimum: 0, maximum: 1000, description: 0 或缺省不修改 }, capacity: { type: integer, minimum: 0, maximum: 100000, description: 0 或缺省不修改 }, resetCircuit: { type: boolean, description: 唯一显式重置熔断的开关，默认 false } }
+      properties: { status: { type: string, enum: [healthy, degraded, down, disabled] }, priority: { type: integer, minimum: 0, maximum: 1000, description: 同权重时优先使用较小的正整数，0 或缺省不修改 }, capacity: { type: integer, minimum: 0, maximum: 100000, description: 同一供应商的生成并发上限，0 或缺省保持原值 }, resetCircuit: { type: boolean, description: 唯一显式重置熔断的开关，默认 false } }
     AdminJobList:
       type: object
       required: [items, total, page, pageSize]
@@ -4724,7 +5256,7 @@ components:
         createdAt: { type: string, format: date-time }
         startedAt: { type: string, format: date-time }
         completedAt: { type: string, format: date-time }
-        retryOf: { type: string, description: 管理员重试的原任务 ID }
+        retryOf: { type: string, description: 用户或管理员重试的原任务 ID，旧任务可缺失 }
         retryRequestKey: { type: string, description: 按管理员隔离的原重试请求标识 }
         retryAdminId: { type: string, description: 创建重试的管理员 ID }
     GenerationJob:
@@ -4808,6 +5340,8 @@ components:
         bleed: { type: boolean }
         includeAudio: { type: boolean, description: 仅剪映草稿使用，核验全部音轨的实际时长。 }
         requestKey: { type: string, minLength: 1, maxLength: 100 }
+        expectedCost: { type: integer, format: int64, minimum: 0, description: 已确认的积分价格。价格变化时返回 409。 }
+        expectedRevision: { type: integer, format: int64, minimum: 1, description: 已保存的星页文档修订号。版本变化时返回 409。 }
         expectedUpdatedAt: { type: string, format: date-time, description: 已保存的视频项目版本。 }
         narrationAssetId: { type: string, description: 整片旁白素材 ID，封面结束后播放。 }
         musicAssetId: { type: string, description: 配乐素材 ID，循环至片尾。 }
@@ -4815,6 +5349,7 @@ components:
       then:
         required: [expectedUpdatedAt]
         properties:
+          expectedRevision: false
           resolution: { enum: [720p, 1080p] }
           includeAudio: { const: false }
           bleed: { const: false }
@@ -5066,14 +5601,32 @@ components:
         permissions: { type: array, items: { type: string } }
         dataScope: { type: string, description: 分工备注，不作为数据过滤或租户授权 }
         sessionVersion: { type: integer, format: int64, minimum: 0, description: 会话版本，旧账号默认为 0，0 时可能省略 }
+    AdminAccountRequestKey:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: "^[A-Za-z0-9_.:-]+$"
+      not: { enum: [".", ".."] }
+      description: 客户端生成的独立原请求标识。同一操作员名下唯一。兼容旧写请求，省略时服务端生成。
+    AdminAccountReceipt:
+      type: object
+      required: [requestKey, operation, adminId, admin, passwordReset, sessionsInvalidated, createdAt]
+      properties:
+        requestKey: { $ref: "#/components/schemas/AdminAccountRequestKey" }
+        operation: { type: string, enum: [create, update] }
+        adminId: { type: string }
+        admin: { $ref: "#/components/schemas/AdminAccount" }
+        passwordReset: { type: boolean }
+        sessionsInvalidated: { type: boolean }
+        createdAt: { type: string, format: date-time }
     AdminAccountInput:
       type: object
       required: [username, displayName, password, role, reason]
-      properties: { username: { type: string, minLength: 3, maxLength: 32, pattern: "^[A-Za-z0-9_-]+$" }, displayName: { type: string, minLength: 1, maxLength: 30 }, password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string, maxLength: 80, description: 仅分工备注 }, twoFactor: { type: boolean }, reason: { type: string, minLength: 1, maxLength: 200 } }
+      properties: { requestKey: { $ref: "#/components/schemas/AdminAccountRequestKey" }, username: { type: string, minLength: 3, maxLength: 32, pattern: "^[A-Za-z0-9_-]+$" }, displayName: { type: string, minLength: 1, maxLength: 30 }, password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string, maxLength: 80, description: 仅分工备注 }, twoFactor: { type: boolean }, reason: { type: string, minLength: 1, maxLength: 200 } }
     AdminAccountPatch:
       type: object
       required: [reason]
-      properties: { displayName: { type: string, minLength: 1, maxLength: 30 }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string, maxLength: 80, description: 仅分工备注 }, status: { type: string, enum: [active, disabled] }, password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }, twoFactor: { type: boolean }, expectedUpdatedAt: { type: string, format: date-time }, reason: { type: string, minLength: 1, maxLength: 200 } }
+      properties: { requestKey: { $ref: "#/components/schemas/AdminAccountRequestKey" }, displayName: { type: string, minLength: 1, maxLength: 30 }, role: { type: string, enum: [super_admin, admin_manager, reviewer, finance, operator, auditor] }, dataScope: { type: string, maxLength: 80, description: 仅分工备注 }, status: { type: string, enum: [active, disabled] }, password: { type: string, minLength: 8, maxLength: 128, writeOnly: true }, twoFactor: { type: boolean }, expectedUpdatedAt: { type: string, format: date-time }, reason: { type: string, minLength: 1, maxLength: 200 } }
     OrgMemberInput:
       type: object
       required: [role, name, phone, password]

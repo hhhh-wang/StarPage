@@ -831,7 +831,8 @@
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
-.ai-page-preview small, .ai-batch-warning, .ai-drawer-tip { font-size: 12px; line-height: 1.7; }
+.ai-batch-result { color: var(--ink); overflow-wrap: anywhere; }
+.ai-page-preview small, .ai-batch-warning, .ai-batch-result, .ai-drawer-tip { font-size: 12px; line-height: 1.7; }
 .ai-generation-progress > div:first-child, .export-progress > div:first-child { gap: 8px; font-size: 13px; }
 .job-progress-track i { background: var(--violet); }
 .ai-generate-submit {
@@ -991,6 +992,7 @@
 .modal-foot-note { margin-right: auto; color: var(--muted-strong); font-size: 13px; overflow-wrap: anywhere; }
 .modal-foot-note .text-button { min-height: 36px; }
 .export-estimate { align-self: center; }
+.export-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .version-row { gap: 10px; padding: 14px 0; }
 .version-row .ghost-button { font-size: 13px; flex: none; }
 .small-empty { display: grid; justify-items: center; gap: 10px; padding: 24px 12px; font-size: 14px; line-height: 1.7; }

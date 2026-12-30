@@ -36,6 +36,7 @@ type Repository interface {
 	LoadTopics(context.Context) ([]Topic, error)
 	LoadTopic(context.Context, string) (*Topic, error)
 	LoadAdminCatalog(context.Context, identity.Actor) (*AdminCatalog, error)
+	LoadAdminArticle(context.Context, identity.Actor, string) (*Article, error)
 	LoadAdminActivities(context.Context, identity.Actor) ([]Activity, error)
 	LoadFeedback(context.Context, identity.Actor) ([]Feedback, error)
 	LoadActivitySignups(context.Context, identity.Actor, string) ([]ActivitySignup, error)

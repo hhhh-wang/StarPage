@@ -79,6 +79,7 @@ type accessSource struct {
 	CustomerServiceQR string          `json:"customerServiceQr"`
 	ShareImageURL     string          `json:"shareImageUrl"`
 	Content           string          `json:"content"`
+	Live              *accessSource   `json:"live"`
 	Images            []string        `json:"images"`
 	Evidence          []string        `json:"evidence"`
 	ClassIDs          []string        `json:"classIds"`
@@ -129,7 +130,7 @@ func structuredMediaValues(value any) []any {
 	case map[string]any:
 		for key, child := range value {
 			switch key {
-			case "src", "background", "audioUrl", "imageUrl", "refImageUrl", "clipUrl", "coverUrl", "videoUrl", "previewUrl", "thumbUrl", "referenceUrl", "referenceImage", "referenceImageUrl", "url":
+			case "src", "background", "audioUrl", "imageUrl", "refImageUrl", "clipUrl", "coverUrl", "videoUrl", "previewUrl", "thumbUrl", "referenceUrl", "maskUrl", "referenceImage", "referenceImageUrl", "url":
 				if text, ok := child.(string); ok {
 					result = append(result, text)
 				}
@@ -305,7 +306,7 @@ func BuildAccessProjection(payload []byte) (*AccessProjection, error) {
 		value := collections["publications"][id]
 		work, exists := collections["works"][value.WorkID]
 		ownerRef("publications", id, value.AuthorID, "works.preview", sourceMediaValues(value))
-		if exists && work.DeletedAt == nil && value.Status == "published" {
+		if exists && work.OwnerID == value.AuthorID && work.DeletedAt == nil && value.Status == "published" {
 			add(sourceMediaValues(value), AccessReference{Scope: AccessPublic, OwnerID: value.AuthorID, SourceType: "publications", SourceID: id})
 		}
 	}
@@ -315,7 +316,9 @@ func BuildAccessProjection(payload []byte) (*AccessProjection, error) {
 			continue
 		}
 		for _, publication := range collections["publications"] {
-			if publication.SeriesID == id && publication.AuthorID == value.OwnerID && publication.Status == "published" && collections["works"][publication.WorkID].DeletedAt == nil {
+			work, exists := collections["works"][publication.WorkID]
+			if exists && work.DeletedAt == nil && work.OwnerID == value.OwnerID &&
+				publication.SeriesID == id && publication.AuthorID == value.OwnerID && publication.Status == "published" {
 				add([]any{value.CoverURL}, AccessReference{Scope: AccessPublic, OwnerID: value.OwnerID, SourceType: "series", SourceID: id})
 				break
 			}
@@ -338,6 +341,11 @@ func BuildAccessProjection(payload []byte) (*AccessProjection, error) {
 			}
 			values := sourceMediaValues(value)
 			add(values, AccessReference{Scope: AccessAdmin, Permission: permission, SourceType: name, SourceID: id})
+			// 文章分稿后，编辑稿只供后台预览，公开授权仅取仍在线的封面与正文。
+			if name == "articles" && !public && value.Live != nil && value.Live.Status == "published" && value.Live.ID == id {
+				values = sourceMediaValues(*value.Live)
+				public = true
+			}
 			if public {
 				add(values, AccessReference{Scope: AccessPublic, SourceType: name, SourceID: id})
 			}

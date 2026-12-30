@@ -214,7 +214,13 @@ func (s *StateStore) ReviewPublicationCommand(ctx context.Context, actor identit
 			if _, err := publicationRights(ctx, tx, user, now); err != nil {
 				return nil, err
 			}
-			if _, err := preparePublicationMedia(ctx, tx, user, *publication); err != nil {
+			references, err := preparePublicationMedia(ctx, tx, user, *publication)
+			if err != nil {
+				return nil, err
+			}
+			review.Status, publication.Status, publication.PublishedAt = "approved", content.StatusPublished, &now
+			// 待审期间全量投影可能已移除预写的公开引用，按冻结快照在上架事务内补齐。
+			if err := addPublicationMediaReferences(ctx, tx, user, *publication, references); err != nil {
 				return nil, err
 			}
 			for _, prior := range publications {
@@ -226,7 +232,6 @@ func (s *StateStore) ReviewPublicationCommand(ctx context.Context, actor identit
 					patches = append(patches, compatibilityPatch{Path: []string{"publications", prior.ID}, Value: prior, CreateParent: true})
 				}
 			}
-			review.Status, publication.Status, publication.PublishedAt = "approved", content.StatusPublished, &now
 		} else {
 			review.Status, publication.Status = "rejected", content.StatusRejected
 			if review.MachineTaskID != "" {

@@ -11,17 +11,19 @@ import {useAdminContentOperations,type AdminContentReceipt} from '../lib/content
 import {api,API_BASE_URL,SITE_BASE_URL} from '../lib/api';
 import {downloadFile} from '../lib/download';
 import {useAdminSession} from '../stores/session';
+import type {Article, ArticleInput, ArticleReviewInput} from '../types';
 import {localDate,isoDate,date,integer} from './billing/values';
 import {tabs,fields,label,normalize,type Tab,type Row,type Data,type Field} from './cms/schema';
 import {safeURL,cleanHTML,previewHTML} from './cms/rich-text';
 import './cms/console.css';
 
-type Mode='create'|'edit'|'detail'|'delete'|'review'|'reply'|'feedback-status';
+type Mode='create'|'edit'|'detail'|'delete'|'review'|'withdraw'|'reply'|'feedback-status';
 type Pending={tab:Tab;recordId:string;operation:Exclude<Mode,'detail'>};
 const session=useAdminSession();
 const active=ref<Tab>('articles'),query=ref(''),status=ref('all'),page=ref(1),message=ref('');
 const articleType = ref('all');
 const articleTypes = fields.articles.find(field => field.key === 'type')?.options || [];
+const canPublishArticle = computed(() => session.can('cms.publish') || session.can('cms.review'));
 const errorNotice = ref<HTMLElement | null>(null);
 const rows=reactive<Record<Tab,Row[]>>({articles:[],activities:[],series:[],topics:[],tags:[],banners:[],notices:[],faqs:[],feedback:[]});
 const loading=reactive<Record<string,boolean>>({}),errors=reactive<Record<string,string>>({}),loaded=reactive<Record<string,boolean>>({});
@@ -57,15 +59,25 @@ const filtered = computed(() => {
   return rows[active.value].filter(row => {
     if (status.value !== 'all' && rowState(row) !== status.value) return false;
     if (active.value === 'articles' && articleType.value !== 'all' && row.data.type !== articleType.value) return false;
-    return !keyword || `${row.name} ${row.id} ${summary(row)}`.toLowerCase().includes(keyword);
+    if (!keyword) return true;
+    const articleFields = active.value === 'articles' ? [row.data.slug, row.data.liveTitle, row.data.liveSlug] : [];
+    return [row.name, row.id, summary(row), ...articleFields].join(' ').toLowerCase().includes(keyword);
   });
 });
 const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/20)));
 const visible=computed(()=>filtered.value.slice((page.value-1)*20,page.value*20));
 const snapshot=computed(()=>JSON.stringify({form,content:content.value,selectedWorks:selectedWorks.value}));
 const dirty=computed(()=>mode.value!=='detail'&&snapshot.value!==original.value);
-const modalTitle=computed(()=>needsCheck.value?`核对${sourceTab.value.label}操作结果`:mode.value==='review'?'文章审核':mode.value==='reply'?'回复用户反馈':mode.value==='feedback-status'?'变更反馈状态':`${mode.value==='create'?'新建':mode.value==='edit'?'编辑':mode.value==='delete'?'删除':'查看'}${sourceTab.value.label}`);
+const modalTitle = computed(() => {
+  if (needsCheck.value) return `核对${sourceTab.value.label}操作结果`;
+  if (mode.value === 'withdraw') return '撤回线上版本';
+  if (mode.value === 'review') return '文章审核';
+  if (mode.value === 'reply') return '回复用户反馈';
+  if (mode.value === 'feedback-status') return '变更反馈状态';
+  return ({create: '新建', edit: '编辑', delete: '删除', detail: '查看'})[mode.value] + sourceTab.value.label;
+});
 const editorFields = computed<Field[]>(() => {
+  if (mode.value === 'withdraw') return [];
   if (mode.value === 'review') return [
     { key: 'action', label: '审核决定', required: true, type: 'select', options: [{ value: '', label: '请选择' }, { value: 'approve', label: '通过' }, { value: 'reject', label: '驳回' }] },
     { key: 'note', label: '审核说明', required: true, type: 'textarea', max: 200 },
@@ -94,13 +106,50 @@ const editorGroups = computed(() => {
 });
 const modalWidth = computed(() => {
   if (needsCheck.value || seriesOriginal.value) return '720px';
-  if (mode.value === 'delete' || source.value === 'feedback' && mode.value !== 'detail') return '580px';
+  if (mode.value === 'delete' || mode.value === 'withdraw' || source.value === 'feedback' && mode.value !== 'detail') return '580px';
   if (editing.value && editorGroups.value.length > 1) return '1160px';
   if (source.value === 'articles' || source.value === 'topics') return '980px';
   return '780px';
 });
 const articlePreview = computed(() => source.value === 'articles' && (mode.value === 'detail' || mode.value === 'review'));
+const liveArticleURL = computed(() => publicArticleURL(target.value?.data.liveSlug));
+const canPublishSavedArticle = computed(() => canPublishArticle.value && !!target.value
+  && ['draft', 'scheduled'].includes(target.value.data.status) && !isArticleAuthor(target.value));
+const originalArticle = computed(() => original.value
+  ? JSON.parse(original.value) as { form: Record<string, string>; content: string }
+  : null);
+const publishingEdits = computed(() => {
+  if (source.value !== 'articles' || !editing.value || !['published', 'scheduled'].includes(form.status)) return false;
+  const saved = originalArticle.value;
+  if (!saved || content.value !== saved.content) return true;
+  return fields.articles.some(({ key }) => key !== 'status' && key !== 'scheduledAt' && form[key] !== saved.form[key]);
+});
+const articleNotice = computed(() => {
+  if (publishingEdits.value) return '稿件内容已修改。请先保存草稿或提交审核，再由其他审核员发布。';
+  const current = target.value?.data;
+  const live = current?.liveRevision;
+  const visibility = live ? `发布前，读者仍可阅读线上 v${live}。` : '发布前仅后台可见。';
+  switch (form.status) {
+    case 'published':
+      return `立即发布稿件 v${current?.revision}${live ? '，替换线上 v' + live : ''}。作者、编辑人和送审人需交由他人发布。`;
+    case 'scheduled':
+      return `按本地时间填写未来排期，届时发布稿件 v${current?.revision}。${visibility}`;
+    case 'review':
+      return `请交由其他审核员审核。通过后按排期发布，未设置或已过期则立即发布。${visibility}`;
+    default:
+      if (current?.status === 'published') return `保存后生成独立草稿，读者仍可阅读线上 v${live}。`;
+      return (current?.scheduledAt ? '保存后取消原排期。' : '') + visibility;
+  }
+});
 const previewFailed = ref(false);
+const canResumeArticle = computed(() => {
+  if (source.value !== 'articles' || !needsCheck.value || !checked.value || !editing.value || !dirty.value) return false;
+  if (!canOperate('articles', mode.value, target.value)) return false;
+  if (mode.value === 'create') return true;
+  const current = inspected.value[0];
+  return !!current && current.id === target.value?.id && current.data.updatedAt === target.value.data.updatedAt
+    && current.data.revision === target.value.data.revision;
+});
 const availableWorks=computed(()=>works.value.filter(row=>`${row.title} ${row.ownerName} ${row.id}`.toLowerCase().includes(workQuery.value.trim().toLowerCase())));
 const inspectionRows=computed(()=>inspected.value.filter(row=>`${row.name} ${row.id}`.toLowerCase().includes(inspectionQuery.value.trim().toLowerCase())));
 const mediaBase=(()=>{const pageURL=window.location?.href||'https://admin.example.invalid/';try{const url=new URL(API_BASE_URL||'/',pageURL);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)return url.href;}catch{}return new URL('/',pageURL).href;})();
@@ -108,7 +157,16 @@ const feedbackAttachments=computed(()=>(Array.isArray(target.value?.data.images)
 
 function identity(){return `${session.admin?.id||''}:${session.generation||0}`;}
 function canRead(tab:Tab){return session.signedIn!==false&&session.can(tabs.find(item=>item.key===tab)!.read);}
-function writePermission(){return mode.value==='review'?'cms.review':sourceTab.value.write;}
+function isArticleAuthor(row?: Row | null) {
+  return !!row?.data.authorId && row.data.authorId === session.admin?.id;
+}
+function canOperate(tab: Tab, operation: Mode, row?: Row | null) {
+  if (!canRead(tab)) return false;
+  if (operation === 'detail') return true;
+  if (operation === 'review') return tab === 'articles' && row?.data.status === 'review' && session.can('cms.review') && !isArticleAuthor(row);
+  if (operation === 'withdraw') return tab === 'articles' && !!row?.data.liveRevision && canPublishArticle.value;
+  return session.can(tabs.find(item => item.key === tab)!.write);
+}
 function recoveryKey(){return session.admin?.id?`starpage.admin.pendingCms.${session.admin.id}`:'';}
 function persistPending(value:Pending|null){
   const key=recoveryKey();if(!key)return;
@@ -118,13 +176,22 @@ function restorePending(){
   const key=recoveryKey();if(!key)return;
   try{
     const value=JSON.parse(sessionStorage.getItem(key)||'null');
-    if(!value||!tabs.some(tab=>tab.key===value.tab)||typeof value.recordId!=='string'||value.recordId.length>200||!['create','edit','delete','review','reply','feedback-status'].includes(value.operation))return;
+    if(!value||!tabs.some(tab=>tab.key===value.tab)||typeof value.recordId!=='string'||value.recordId.length>200||!['create','edit','delete','review','withdraw','reply','feedback-status'].includes(value.operation))return;
+    if (value.tab === 'articles' && !canRead('articles')) return;
+    if (value.operation === 'withdraw' && (value.tab !== 'articles' || !value.recordId)) return;
     pending.value={tab:value.tab,recordId:value.recordId,operation:value.operation};source.value=value.tab;mode.value=value.operation;
     needsCheck.value=true;modalOpen.value=true;checked.value=false;target.value=null;original.value=snapshot.value;
     actionError.value='上次操作结果未确认，请读取该分区的服务器记录并核对；本页不会自动重发操作。';
   }catch{}
 }
-function options(field:Field){return field.key==='status'&&source.value==='articles'&&!session.can('cms.review')?(field.options||[]).filter(option=>['draft','review'].includes(option.value)):field.options||[];}
+function options(field: Field) {
+  const items = field.options || [];
+  if (source.value !== 'articles' || field.key !== 'status') return items;
+  return items.filter(({ value }) => {
+    if (value === 'published' || value === 'scheduled') return canPublishSavedArticle.value;
+    return value === 'draft' || value === 'review';
+  });
+}
 async function fetchRows(tab:Tab){return normalize(tab,await api.get<Data[]>('/api/admin/v1'+tabs.find(value=>value.key===tab)!.path));}
 async function load(tab=active.value){
   if(disposed||!canRead(tab)||saving.value||checking.value)return;
@@ -136,9 +203,19 @@ async function load(tab=active.value){
 function invalidateCatalog(){catalogVersion++;suggestionVersion++;catalogLoading.value=false;suggesting.value=false;}
 function resetForm(row?:Row){
   for(const key of Object.keys(form))delete form[key];const data=row?.data||{};
+  if (mode.value === 'withdraw') {
+    content.value = '';
+    selectedWorks.value = [];
+    original.value = snapshot.value;
+    return;
+  }
   for(const field of editorFields.value)form[field.key]=String(data[field.key]??(field.type==='number'?0:field.boolean?field.key==='enabled':field.type==='select'?field.options?.[0]?.value||'':''));
   if(Array.isArray(data.tags))form.tags=data.tags.join('、');
-  if(source.value==='articles'){form.scheduledAt=localDate(data.scheduledAt);if(!row)form.status='draft';if(!session.can('cms.review')&&!['draft','review'].includes(form.status))form.status='review';}
+  if (source.value === 'articles' && editing.value) {
+    if (data.status === 'published' || data.status === 'rejected') form.status = 'draft';
+    if (data.status === 'scheduled' && !canPublishSavedArticle.value) form.status = 'review';
+    form.scheduledAt = localDate(data.scheduledAt);
+  }
   if(source.value==='activities'){form.startAt=localDate(data.startAt);form.endAt=localDate(data.endAt);}
   if(source.value==='tags'&&!row){form.color='#6D4C91';form.category='主题';}
   content.value=String(data.content||'');selectedWorks.value=[...(Array.isArray(data.workIds)?data.workIds:[])];
@@ -147,9 +224,10 @@ function resetForm(row?:Row){
 }
 function open(nextMode:Mode,row?:Row){
   if(busy.value||rosterOpen.value)return;if(needsCheck.value){modalOpen.value=true;return;}
-  if(!canRead(active.value)||nextMode!=='detail'&&!session.can(nextMode==='review'?'cms.review':currentTab.value.write)||modalOpen.value&&dirty.value)return;
+  if (!canOperate(active.value, nextMode, row) || modalOpen.value && dirty.value) return;
   invalidateCatalog();editorVersion++;source.value=active.value;mode.value=nextMode;
   target.value=row?{...row,data:JSON.parse(JSON.stringify(row.data))}:null;resetForm(row);
+  if (source.value === 'articles') message.value = '';
   confirmed.value=false;deleteName.value='';actionError.value='';checked.value=false;inspected.value=[];inspectionQuery.value='';
   reloadPreview();attachmentErrors.value=[];modalOpen.value=true;
   if(source.value==='topics'&&['create','edit'].includes(nextMode)){workQuery.value='';tagID.value='';works.value=[];topicTags.value=[];suggestionError.value='';void loadTopicCatalog();}
@@ -181,8 +259,19 @@ async function suggest(){
   catch(failure){if(!disposed&&version===suggestionVersion&&editor===editorVersion&&identity()===account)suggestionError.value=formatApiError(failure);}
   finally{if(version===suggestionVersion)suggesting.value=false;}
 }
+function articleUpdatedAt(): string {
+  const updatedAt = target.value?.data.updatedAt;
+  if (!target.value?.id || typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) {
+    throw new Error('缺少稿件更新时间，请刷新列表后重新打开文章。');
+  }
+  return updatedAt;
+}
 function prepareBody():Data{
   if(mode.value==='delete')return {};
+  if (mode.value === 'withdraw') {
+    if (dirty.value || !target.value?.data.liveRevision) throw new Error('请关闭编辑器，从列表重新选择要撤回的线上版本。');
+    return { withdrawPublished: true, expectedUpdatedAt: articleUpdatedAt() } satisfies ArticleInput;
+  }
   const body:Data={};
   for(const field of editorFields.value){
     const value = String(form[field.key] ?? '').trim();
@@ -193,16 +282,35 @@ function prepareBody():Data{
     body[field.key]=field.type==='number'?integer(value,0,field.key==='capacity'?1000000:9999):field.type==='datetime-local'?(target.value&&value===localDate(target.value.data[field.key])?target.value.data[field.key]||null:isoDate(value)):field.boolean?value==='true':value;
   }
   if(source.value==='articles'&&['create','edit'].includes(mode.value)){
-    body.content=cleanHTML(content.value);if(Array.from(body.content).length>100000)throw new Error('文章正文超过 100000 个字符。');
+    if (publishingEdits.value) throw new Error(articleNotice.value);
+    // 原稿只改发布设置时保留服务端净化后的正文，避免浏览器重新序列化导致内容版号变化。
+    body.content = target.value && content.value === target.value.data.content ? content.value : cleanHTML(content.value);
+    if (Array.from(body.content).length > 100000) throw new Error('文章正文超过 100000 个字符。');
     if(body.slug&&!/^[a-zA-Z0-9_-]+$/.test(body.slug))throw new Error('文章短链接只支持字母、数字、连字符与下划线。');
-    if(body.status==='scheduled'&&!body.scheduledAt||['review','scheduled'].includes(body.status)&&body.scheduledAt&&Date.parse(body.scheduledAt)<=Date.now())throw new Error('定时发布需要未来时间。');
-    if(!['review','scheduled'].includes(body.status))body.scheduledAt=null;if(target.value)body.expectedUpdatedAt=target.value.data.updatedAt;
+    if (!['review', 'scheduled'].includes(body.status)) body.scheduledAt = null;
+    if (body.status === 'scheduled' && !body.scheduledAt) throw new Error('定时发布需要填写计划发布时间。');
+    if (body.scheduledAt && !(Date.parse(body.scheduledAt) > Date.now())) throw new Error('请设置未来的发布时间，或清空待审核稿件的排期。');
+    if (mode.value === 'edit') body.expectedUpdatedAt = articleUpdatedAt();
   }
-  if(mode.value==='review')body.expectedUpdatedAt=target.value?.data.updatedAt;
+  if (mode.value === 'review') {
+    return {
+      action: body.action,
+      note: body.note,
+      expectedUpdatedAt: articleUpdatedAt(),
+      expectedRevision: target.value?.data.revision,
+    } satisfies ArticleReviewInput;
+  }
   if(source.value==='series'&&mode.value==='edit')body.expectedUpdatedAt=target.value?.data.updatedAt;
   if(source.value==='activities'&&['create','edit'].includes(mode.value)&&(!body.startAt||!body.endAt||Date.parse(body.endAt)<=Date.parse(body.startAt)))throw new Error('活动结束时间必须晚于开始时间。');
   if(['create','edit'].includes(mode.value)){
-    if(form.tags!==undefined){body.tags=form.tags.split(/[、,，]/).map(value=>value.trim()).filter(Boolean);if(source.value==='articles'&&(body.tags.length>12||body.tags.some((tag:string)=>Array.from(tag).length>20)))throw new Error('文章最多 12 个标签，每个标签不超过 20 个字符。');if(source.value==='series'&&body.tags.length>8)throw new Error('系列最多 8 个标签。');}
+    if (form.tags !== undefined) {
+      const savedTags = target.value?.data.tags;
+      body.tags = source.value === 'articles' && Array.isArray(savedTags) && form.tags === savedTags.join('、')
+        ? savedTags
+        : form.tags.split(/[、,，]/).map(value => value.trim()).filter(Boolean);
+      if (source.value === 'articles' && (body.tags.length > 12 || body.tags.some((tag: string) => Array.from(tag).length > 20))) throw new Error('文章最多 12 个标签，每个标签不超过 20 个字符。');
+      if (source.value === 'series' && body.tags.length > 8) throw new Error('系列最多 8 个标签。');
+    }
     for(const key of ['coverUrl','imageUrl'])if(body[key]&&!safeURL(body[key],true))throw new Error('图片地址格式无效。');
     if(body.link&&(!body.link.startsWith('/')||body.link.startsWith('//')||/[\\\s]/.test(body.link)))throw new Error('跳转地址须为安全的站内路径。');
     if(source.value==='tags'&&!/^#[0-9a-fA-F]{6}$/.test(body.color))throw new Error('颜色需为 #RRGGBB。');
@@ -210,26 +318,57 @@ function prepareBody():Data{
   }
   return body;
 }
+function applyArticleResult(article: Article | undefined, operation: Mode) {
+  if (!article?.id || target.value && article.id !== target.value.id || !article.status || !article.updatedAt) {
+    throw new Error('文章回执缺少对应稿件信息。');
+  }
+  const [row] = normalize('articles', [article]);
+  if (operation === 'withdraw' && (row.data.liveRevision || article.scheduledAt || article.status === 'scheduled')) {
+    throw new Error('撤回结果仍显示线上版本或排期。');
+  }
+  rows.articles = [row, ...rows.articles.filter(item => item.id !== row.id)];
+  if (active.value === 'articles') page.value = Math.min(page.value, pages.value);
+  const state = `稿件 v${row.data.revision} · ${label(row.data.status)}`;
+  if (operation === 'withdraw') return `已撤回线上版本。${state}。`;
+  const result = operation === 'review' ? '审核已完成' : '文章已保存';
+  return `${result}。${state}，${liveVersion(row.data)}。`;
+}
 async function save(){
-  if(busy.value||locked.value&&!seriesEditing.value||mode.value==='detail'||!canRead(source.value)||!session.can(writePermission()))return;
+  if (!modalOpen.value || busy.value || locked.value && !seriesEditing.value || mode.value === 'detail' || !canOperate(source.value, mode.value, target.value)) return;
   if(!confirmed.value){actionError.value='请确认当前内容、状态和操作影响。';return;}
   if(mode.value==='delete'&&deleteName.value!==target.value?.name){actionError.value='请输入完整内容名称确认删除。';return;}
   let body:Data;try{body=prepareBody();}catch(failure){actionError.value=formatApiError(failure);return;}
   if(source.value==='series'){if(mode.value!=='edit'){actionError.value='系列仅支持整理已有资料。';return;}await saveSeries(body);return;}
-  const tab=source.value,operation=mode.value,account=identity();
+  const tab=source.value,operation=mode.value,account=identity(),editor=editorVersion;
   const path='/api/admin/v1'+sourceTab.value.path+(target.value?'/'+encodeURIComponent(target.value.id):'');
   saving.value=true;actionError.value='';invalidateCatalog();versions[tab]=(versions[tab]||0)+1;loading[tab]=false;
   pending.value={tab,recordId:target.value?.id||'',operation};persistPending(pending.value);
   try{
-    if(operation==='delete')await api.delete(path);else if(operation==='review')await api.post(path+'/review',body);else if(operation==='reply')await api.post(path+'/reply',body);else if(operation==='feedback-status')await api.patch(path+'/status',body);else if(operation==='create')await api.post(path,body);else await api.patch(path,body);
-    if(disposed||identity()!==account)return;
-    persistPending(null);pending.value=null;modalOpen.value=false;original.value=snapshot.value;message.value='操作已保存，请以最新记录的状态为准。';
+    let article: Article | undefined;
+    if (tab === 'articles') {
+      if (operation === 'review') article = await api.post<Article>(path + '/review', body);
+      else if (operation === 'create') article = await api.post<Article>(path, body);
+      else article = await api.patch<Article>(path, body);
+    } else if (operation === 'delete') await api.delete(path);
+    else if (operation === 'reply') await api.post(path + '/reply', body);
+    else if (operation === 'feedback-status') await api.patch(path + '/status', body);
+    else if (operation === 'create') await api.post(path, body);
+    else await api.patch(path, body);
+    if(disposed||identity()!==account||editor!==editorVersion)return;
+    message.value = tab === 'articles' ? applyArticleResult(article, operation) : '操作已保存，请以最新记录的状态为准。';
+    persistPending(null);pending.value=null;modalOpen.value=false;original.value=snapshot.value;
   }catch(failure){
-    if(disposed||identity()!==account)return;
+    if(disposed||identity()!==account||editor!==editorVersion)return;
     needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500||failure.status===409;
     checked.value=false;inspected.value=[];actionError.value=needsCheck.value?'结果未确认或记录已变化，请先查询核对，不要直接重复提交。':formatApiError(failure);
+    if (tab === 'articles') {
+      confirmed.value = false;
+      if (failure instanceof ApiError && failure.status === 409) {
+        actionError.value = `${formatApiError(failure)}。请读取最新稿件，核对版号、线上版本和排期。`;
+      }
+    }
     if(!needsCheck.value){persistPending(null);pending.value=null;}
-  }finally{saving.value=false;}
+  }finally{if (tab !== 'articles' || editor === editorVersion) saving.value = false;}
   if(!disposed&&identity()===account&&!needsCheck.value&&!actionError.value)await load(tab);
 }
 async function inspect(){
@@ -239,12 +378,30 @@ async function inspect(){
   checking.value=true;checked.value=false;actionError.value='';inspected.value=[];versions[operation.tab]=(versions[operation.tab]||0)+1;loading[operation.tab]=false;
   try{const data=await fetchRows(operation.tab);if(disposed||identity()!==account||editor!==editorVersion||!needsCheck.value||!canRead(operation.tab))return;
     rows[operation.tab]=data;loaded[operation.tab]=true;inspected.value=operation.recordId?data.filter(row=>row.id===operation.recordId):data;
+    if (operation.tab === 'articles') {
+      errors.articles = '';
+      if (active.value === 'articles') page.value = Math.min(page.value, pages.value);
+    }
     if(operation.tab==='series')seriesCurrent.value=data.find(row=>row.id===operation.recordId)||null;
     inspectionQuery.value=operation.recordId?'':form.title||form.name||form.question||'';checked.value=true;
   }catch(failure){if(!disposed&&identity()===account&&editor===editorVersion)actionError.value=formatApiError(failure);}
-  finally{checking.value=false;}
+  finally{if (operation.tab !== 'articles' || editor === editorVersion) checking.value = false;}
 }
-function accept(){if(!needsCheck.value||!checked.value||busy.value)return;persistPending(null);pending.value=null;needsCheck.value=false;modalOpen.value=false;original.value=snapshot.value;message.value='已读取服务器结果，继续修改请从最新列表重新打开记录。';restoreSeriesContent();void load(source.value);}
+function accept(resumeArticle = false) {
+  if (!needsCheck.value || !checked.value || busy.value || resumeArticle && !canResumeArticle.value) return;
+  persistPending(null);
+  pending.value = null;
+  needsCheck.value = false;
+  checked.value = false;
+  confirmed.value = false;
+  actionError.value = '';
+  if (resumeArticle) return;
+  modalOpen.value = false;
+  original.value = snapshot.value;
+  message.value = '已读取服务器结果，继续修改请从最新列表重新打开记录。';
+  restoreSeriesContent();
+  void load(source.value);
+}
 async function refreshSeriesAfter(receipt:AdminContentReceipt){
   const account=identity();const version=versions.series=(versions.series||0)+1;loading.series=true;errors.series='';
   try{const data=await fetchRows('series');if(disposed||account!==identity()||versions.series!==version||!canRead('series'))return;rows.series=data;loaded.series=true;seriesCurrent.value=data.find(row=>row.id===receipt.seriesId)||null;if(!seriesCurrent.value)throw new Error('原系列操作已提交，当前系列暂时无法读取，请继续查询原操作。');}
@@ -331,7 +488,23 @@ function assetURL(value:unknown){return typeof value==='string'&&safeURL(value,t
 function cover(row:Row){return assetURL(row.data.coverUrl||row.data.imageUrl);}
 function lastReply(row:Row){return row.data.replies?.at(-1)?.body||row.data.reply||'';}
 function openTagToggle(row:Row){open('edit',row);if(target.value?.id===row.id&&modalOpen.value&&!locked.value)form.enabled=String(!row.data.enabled);}
-function publicArticleURL(slug:string){try{const url=new URL('/blog/'+encodeURIComponent(slug),SITE_BASE_URL);return safeURL(url.href)?url.href:'';}catch{return '';}}
+function publicArticleURL(slug?: string) {
+  if (!slug || !/^[A-Za-z0-9_-]+$/.test(slug)) return '';
+  try {
+    const url = new URL('/blog/' + encodeURIComponent(slug), SITE_BASE_URL);
+    return safeURL(url.href) ? url.href : '';
+  } catch { return ''; }
+}
+function liveVersion(article: Data) {
+  return article.liveRevision ? `线上 v${article.liveRevision}` : '暂无线上版本';
+}
+function articleSchedule(article: Data) {
+  if (article.status === 'review' && article.scheduledAt) return `待审排期 ${date(article.scheduledAt)}`;
+  if (article.status !== 'scheduled') return '';
+  if (!article.scheduledAt) return '排期缺少发布时间，请核对稿件。';
+  const hint = Date.parse(article.scheduledAt) <= Date.now() ? '，已到期，请刷新核对发布结果' : '';
+  return `计划发布 ${date(article.scheduledAt)}${hint}`;
+}
 function retryAttachment(url:string){attachmentErrors.value=attachmentErrors.value.filter(value=>value!==url);attachmentVersion.value++;}
 const detailFields: Record<string, string> = {
   status: '状态', type: '类型', authorName: '作者', slug: '短链接', category: '分类', color: '标签颜色', usageCount: '引用作品',
@@ -345,7 +518,7 @@ const detailFields: Record<string, string> = {
 const details = computed(() => {
   const data = target.value?.data;
   if (!data) return [];
-  return Object.keys(detailFields).filter(key => key in data && !(source.value === 'articles' && key === 'content'));
+  return Object.keys(detailFields).filter(key => key in data && !(source.value === 'articles' && ['content', 'status', 'slug', 'scheduledAt'].includes(key)));
 });
 function detailValue(key: string, value: unknown) {
   if (key.endsWith('At')) return typeof value === 'string' && value.startsWith('0001-') ? '—' : date(value);
@@ -378,6 +551,35 @@ watch(actionError, value => { if (value) errorNotice.value?.focus(); }, { flush:
 watch(snapshot,()=>confirmed.value=false,{flush:'sync'});
 watch(tagID,()=>{suggestionVersion++;suggesting.value=false;suggestionError.value='';},{flush:'sync'});
 watch(modalOpen,open=>{if(!open){editorVersion++;invalidateCatalog();}});
+watch(() => canRead('articles') ? identity() : '', account => {
+  versions.articles = (versions.articles || 0) + 1;
+  rows.articles = [];
+  loading.articles = false;
+  loaded.articles = false;
+  errors.articles = '';
+  if (source.value === 'articles') {
+    editorVersion++;
+    modalOpen.value = false;
+    discardOpen.value = false;
+    saving.value = false;
+    checking.value = false;
+    needsCheck.value = false;
+    checked.value = false;
+    pending.value = null;
+    inspected.value = [];
+    inspectionQuery.value = '';
+    confirmed.value = false;
+    target.value = null;
+    mode.value = 'detail';
+    resetForm();
+    if (account) restorePending();
+  }
+  if (active.value === 'articles') {
+    message.value = '';
+    clearFilters();
+    if (account) void load('articles');
+  }
+});
 watch(()=>availableTabs.value.map(tab=>tab.key).join(','),()=>{
   for(const tab of tabs)if(!canRead(tab.key)){versions[tab.key]=(versions[tab.key]||0)+1;rows[tab.key]=[];loaded[tab.key]=false;loading[tab.key]=false;}
   if(!availableTabs.value.some(tab=>tab.key===active.value)&&availableTabs.value[0])active.value=availableTabs.value[0].key;
@@ -421,7 +623,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
         <label class="cms-query">
           搜索当前内容
           <AdminIcon name="search" :size="17" />
-          <input v-model="query" type="search" placeholder="标题、正文摘要或 ID" :disabled="busy" />
+          <input v-model="query" type="search" :placeholder="active === 'articles' ? '稿件或线上标题、短链接、摘要、ID' : '标题、正文摘要或 ID'" :disabled="busy" />
         </label>
         <label v-if="active === 'articles'">
           内容类型
@@ -431,7 +633,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           </select>
         </label>
         <label v-if="stateOptions.length">
-          内容状态
+          {{ active === 'articles' ? '稿件状态' : '内容状态' }}
           <select v-model="status" :disabled="busy">
             <option value="all">全部</option>
             <option v-for="option in stateOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -480,6 +682,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
                   />
                   <div>
                     <button class="cms-title-button" :disabled="locked || rosterOpen" @click="open('detail', row)">{{ row.name }}</button>
+                    <small v-if="active === 'articles' && row.data.liveTitle && row.data.liveTitle !== row.name">线上标题 · {{ row.data.liveTitle }}</small>
                     <code>{{ row.id }}</code>
                     <small v-if="row.data.updatedAt || row.data.createdAt">{{ date(row.data.updatedAt || row.data.createdAt) }}</small>
                     <small v-if="coverErrors.includes(cover(row))">
@@ -490,6 +693,10 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
               </td>
               <td class="cms-state-cell">
                 <span v-if="rowState(row)" class="admin-status cms-status" :data-state="rowState(row)">{{ stateLabel(rowState(row)) }}</span>
+                <template v-if="active === 'articles'">
+                  <small>稿件 v{{ row.data.revision }}</small>
+                  <small>{{ liveVersion(row.data) }}</small>
+                </template>
                 <small v-if="rowType(row)">{{ rowType(row) }}</small>
                 <small v-if="active === 'activities'">{{ row.data.signupCount ?? '—' }} / {{ row.data.capacity === 0 ? '不限' : row.data.capacity ?? '—' }} 人</small>
                 <small v-if="active === 'series'">{{ row.data.published ?? '—' }} 已发布 / {{ row.data.drafts ?? '—' }} 草稿</small>
@@ -504,7 +711,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
                   {{ row.data.color || '—' }}
                 </div>
                 <div v-else class="cms-excerpt">{{ excerpts[index] || '—' }}</div>
-                <small v-if="active === 'articles' && row.data.scheduledAt">计划发布 {{ date(row.data.scheduledAt) }}</small>
+                <small v-if="active === 'articles' && articleSchedule(row.data)">{{ articleSchedule(row.data) }}</small>
                 <small v-if="active === 'activities' && row.data.startAt">开始时间 {{ date(row.data.startAt) }}</small>
                 <small v-if="active === 'feedback' && row.data.replies?.length">{{ row.data.replies.length }} 条回复</small>
               </td>
@@ -512,7 +719,10 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
                 <div class="cms-actions">
                   <button class="admin-text-btn" :disabled="locked || rosterOpen" @click="open('detail', row)">查看详情</button>
                   <button v-if="active !== 'feedback' && session.can(currentTab.write)" class="admin-text-btn" :disabled="locked || rosterOpen" @click="open('edit', row)">编辑内容</button>
-                  <button v-if="active === 'articles' && row.data.status === 'review' && session.can('cms.review')" class="admin-text-btn" :disabled="locked" @click="open('review', row)">审核文章</button>
+                  <template v-if="active === 'articles'">
+                    <button v-if="canOperate('articles', 'review', row)" class="admin-text-btn" :disabled="locked" @click="open('review', row)">审核文章</button>
+                    <button v-if="canOperate('articles', 'withdraw', row)" class="admin-text-btn danger" :disabled="locked || modalOpen" @click="open('withdraw', row)">撤回线上版本</button>
+                  </template>
                   <button v-if="active === 'tags' && session.can('cms.write')" class="admin-text-btn" :disabled="locked" @click="openTagToggle(row)">{{ row.data.enabled ? '停用' : '启用' }}</button>
                   <button v-if="currentTab.remove && session.can(currentTab.write)" class="admin-text-btn danger" :disabled="locked" @click="open('delete', row)">删除</button>
                   <template v-if="active === 'activities'">
@@ -547,7 +757,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
     >
       <div v-if="modalOpen" class="cms-detail">
         <header v-if="target || pending?.recordId" class="cms-record">
-          <h3 v-if="target">{{ target.name }}</h3>
+          <h3 v-if="target">{{ mode === 'withdraw' ? target.data.liveTitle || liveVersion(target.data) : target.name }}</h3>
           <p class="cms-secondary-text">记录 ID：{{ pending?.recordId || target?.id }}</p>
         </header>
         <div v-if="actionError" ref="errorNotice" class="console-error" role="alert" tabindex="-1">{{ actionError }}</div>
@@ -560,6 +770,12 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           </div>
         </div>
         <template v-if="needsCheck">
+          <p v-if="source === 'articles' && pending?.recordId" class="cms-note">
+            <template v-if="mode === 'withdraw'">请核对线上版本是否已撤回、排期是否已取消，并检查保留的稿件。</template>
+            <template v-else-if="mode === 'review'">请核对审核结果。继续审核时，请重新打开最新稿件并预览正文。</template>
+            <template v-else>请核对稿件内容、版号和发布状态。</template>
+            <span v-if="target">操作时为稿件 v{{ target.data.revision }}，{{ liveVersion(target.data) }}。</span>
+          </p>
           <p v-if="!pending?.recordId" class="cms-note">本次创建未确认新记录 ID。请读取当前分区，对照内容、时间和审计核对。刷新后只恢复查询，不保存草稿。</p>
           <button class="admin-secondary" :disabled="checking" @click="inspect">
             <AdminIcon name="refresh" :size="16" />{{ checking ? '查询中…' : '读取服务器最新内容' }}
@@ -572,11 +788,21 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
             <article v-for="row in inspectionRows.slice(0, 20)" :key="row.id">
               <strong>{{ row.name }} · {{ row.id }}</strong>
               <p class="cms-secondary-text">{{ stateLabel(rowState(row)) || '—' }} · {{ date(row.data.updatedAt) }}</p>
+              <template v-if="source === 'articles'">
+                <p>稿件 v{{ row.data.revision }} · {{ row.data.slug }} · {{ articleSchedule(row.data) || '无排期' }}</p>
+                <p>{{ liveVersion(row.data) }}<template v-if="row.data.liveTitle"> · {{ row.data.liveTitle }}</template><template v-if="row.data.liveSlug"> · /blog/{{ row.data.liveSlug }}</template></p>
+              </template>
               <p>{{ row.data.reviewNote || lastReply(row) || row.data.summary }}</p>
             </article>
           </div>
           <p v-if="checked && !inspectionRows.length">本次未查到匹配内容，请核对审计后再决定后续操作。</p>
-          <button class="admin-primary" :disabled="!checked || checking" @click="accept">已核对，关闭本次操作</button>
+          <details v-if="source === 'articles' && editing && dirty && checked && !canResumeArticle" class="cms-note">
+            <summary>稿件版本已变化，展开复制本页输入后再关闭</summary>
+            <p v-for="field in editorFields" :key="field.key">{{ field.label }} · {{ form[field.key] || '—' }}</p>
+            <label class="admin-field"><span>本页正文源码</span><textarea :value="content" rows="6" readonly /></label>
+          </details>
+          <button class="admin-primary" :disabled="!checked || checking" @click="accept()">已核对，关闭本次操作</button>
+          <button v-if="canResumeArticle" class="admin-secondary" :disabled="busy" @click="accept(true)">已核对，保留本页输入继续编辑</button>
           <button v-if="source === 'series' && checked && seriesCurrent" class="admin-secondary" :disabled="busy" @click="continueSeriesDraft">保留本页资料继续编辑</button>
         </template>
         <template v-else-if="seriesOriginal">
@@ -589,6 +815,25 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           <p v-if="seriesCurrent">服务器当前：{{ seriesCurrent.name }} · {{ date(seriesCurrent.data.updatedAt) }}</p>
         </template>
         <template v-else>
+          <div v-if="source === 'articles' && target" class="cms-note">
+            <p>
+              <strong>稿件 v{{ target.data.revision }}</strong> · {{ label(target.data.status) }}
+              <template v-if="mode === 'withdraw'"> · {{ target.name }}</template>
+              <template v-if="target.data.slug"> · 短链接 {{ target.data.slug }}</template>
+              <template v-if="articleSchedule(target.data)"> · {{ articleSchedule(target.data) }}</template>
+            </p>
+            <div class="cms-section-head">
+              <span>
+                <strong>{{ liveVersion(target.data) }}</strong>
+                <template v-if="target.data.liveTitle"> · {{ target.data.liveTitle }}</template>
+                <template v-if="target.data.liveSlug"> · /blog/{{ target.data.liveSlug }}</template>
+              </span>
+              <a v-if="liveArticleURL" class="admin-text-btn" :href="liveArticleURL" target="_blank" rel="noopener">
+                查看公开文章<AdminIcon name="external" :size="15" />
+              </a>
+            </div>
+            <p v-if="editing && target.data.status === 'rejected' && target.data.reviewNote">驳回说明 · {{ target.data.reviewNote }}</p>
+          </div>
           <template v-if="mode === 'detail' && target">
             <dl class="cms-dl">
               <div v-for="key in details" :key="key" :class="{ wide: ['summary', 'description', 'body', 'content', 'answer', 'reply', 'reviewNote', 'judgingCriteria'].includes(key) }">
@@ -627,7 +872,7 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           <div v-else-if="mode === 'review' && target" class="cms-note">
             <p>{{ label(target.data.type) }} · {{ target.data.authorName || '未标注作者' }} · 更新于 {{ date(target.data.updatedAt) }}</p>
             <p v-if="target.data.summary">{{ target.data.summary }}</p>
-            <p>{{ target.data.scheduledAt ? '计划发布 ' + date(target.data.scheduledAt) + '，审核时已过排期则立即发布。' : '审核通过后立即发布。' }}驳回将取消排期。</p>
+            <p>{{ target.data.scheduledAt ? '通过后按排期发布，已过排期则立即发布。' : '审核通过后立即发布。' }}驳回将取消排期。{{ target.data.liveRevision ? '新稿发布前，读者仍可阅读当前线上版本。' : '' }}</p>
           </div>
           <template v-if="(mode === 'detail' || mode === 'review') && target && cover(target)">
             <div v-if="coverErrors.includes(cover(target))" class="console-error" role="alert">
@@ -637,12 +882,8 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           </template>
           <section v-if="articlePreview && target" class="cms-preview">
             <div class="cms-section-head">
-              <h4>文章正文</h4>
+              <h4>稿件 v{{ target.data.revision }} 正文</h4>
               <div class="cms-actions">
-                <a
-                  v-if="target.data.status === 'published' && publicArticleURL(target.data.slug)"
-                  class="admin-text-btn" :href="publicArticleURL(target.data.slug)" target="_blank" rel="noopener"
-                >查看公开文章<AdminIcon name="external" :size="15" /></a>
                 <button class="admin-secondary small" :disabled="busy" @click="reloadPreview">
                   <AdminIcon name="refresh" :size="15" />{{ mode === 'review' ? '重新载入审核预览' : '重新载入文章预览' }}
                 </button>
@@ -655,7 +896,14 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
             />
           </section>
 
-          <template v-if="mode === 'delete'">
+          <div v-if="mode === 'withdraw' && target" class="console-reconcile">
+            <p>撤回后，读者将无法再通过公开链接阅读这篇文章。{{ target.data.scheduledAt ? '当前排期将取消。' : '' }}</p>
+            <p v-if="target.data.status === 'published'">已发布的原稿将转为草稿。</p>
+            <p v-else-if="target.data.status === 'scheduled'">排期稿 v{{ target.data.revision }} 将保留为草稿。</p>
+            <p v-else-if="target.data.status === 'review'">稿件 v{{ target.data.revision }} 仍待审核，审核通过后将立即发布。</p>
+            <p v-else>后台将保留独立稿件 v{{ target.data.revision }} 的内容。</p>
+          </div>
+          <template v-else-if="mode === 'delete'">
             <p class="console-reconcile">确认删除此{{ sourceTab.label }}。作品本身不会被删除，有引用限制时服务端会拒绝。</p>
             <label class="admin-field"><span>输入完整内容名称确认删除</span><input v-model="deleteName" :disabled="busy" /></label>
           </template>
@@ -700,8 +948,8 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
                   </label>
                 </fieldset>
                 <CmsRichEditor v-if="source === 'articles' && group.key === 'main'" :key="target?.id || 'new'" v-model="content" :disabled="locked" />
-                <p v-if="source === 'articles' && group.key === 'settings'" class="cms-note">
-                  {{ form.status === 'review' ? '审核通过前仅后台可见。可设置未来发布时间，留空则在审核通过时发布。' : '定时发布按浏览器本地时区填写。改回草稿或驳回状态会取消排期。' }}
+                <p v-if="source === 'articles' && group.key === 'settings'" class="cms-note" role="status">
+                  {{ articleNotice }}
                 </p>
                 <section v-if="source === 'articles' && group.key === 'extras'" class="cms-search-preview" aria-label="搜索结果摘要预览">
                   <h4>搜索结果摘要预览</h4>
@@ -774,8 +1022,11 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
       </div>
       <template #footer>
         <label v-if="mode !== 'detail' && !needsCheck && !seriesOriginal" class="console-check cms-confirm">
-          <input v-model="confirmed" type="checkbox" :disabled="inputLocked" />
-          <span>已核对内容、状态及操作影响，确认提交。</span>
+          <input v-model="confirmed" type="checkbox" :disabled="inputLocked || publishingEdits" />
+          <span v-if="mode === 'withdraw'">已核对线上 v{{ target?.data.liveRevision }}，确认撤回{{ target?.data.scheduledAt ? '并取消排期' : '' }}。</span>
+          <span v-else-if="mode === 'review'">已预览稿件 v{{ target?.data.revision }}，确认本次审核决定。</span>
+          <span v-else-if="source === 'articles' && form.status === 'published'">已核对稿件，确认立即发布{{ target?.data.liveRevision ? '并替换线上版本' : '' }}。</span>
+          <span v-else>已核对内容、状态及操作影响，确认提交。</span>
         </label>
         <button class="admin-secondary" :disabled="busy" @click="close">关闭</button>
         <template v-if="seriesOriginal">
@@ -783,11 +1034,11 @@ onBeforeUnmount(()=>{disposed=true;editorVersion++;invalidateCatalog();seriesAct
           <button class="admin-primary" :disabled="busy" @click="finishSeries">已核对，结束操作</button>
         </template>
         <button
-          v-else-if="mode !== 'detail' && !needsCheck && session.can(writePermission())"
-          class="admin-primary" :class="{ danger: mode === 'delete' }"
-          :disabled="inputLocked || !confirmed || seriesEditing && !seriesAction.canRetry.value || suggesting || catalogLoading || mode === 'delete' && deleteName !== target?.name"
+          v-else-if="mode !== 'detail' && !needsCheck && canOperate(source, mode, target)"
+          class="admin-primary" :class="{ danger: mode === 'delete' || mode === 'withdraw' }"
+          :disabled="inputLocked || publishingEdits || !confirmed || seriesEditing && !seriesAction.canRetry.value || suggesting || catalogLoading || mode === 'delete' && deleteName !== target?.name"
           @click="save"
-        >{{ saving || busy ? '提交中…' : seriesEditing ? '使用重填资料重试原操作' : '确认提交' }}</button>
+        >{{ saving || busy ? '提交中…' : mode === 'withdraw' ? '确认撤回' : seriesEditing ? '使用重填资料重试原操作' : '确认提交' }}</button>
       </template>
     </AdminModal>
     <ContentRecovery

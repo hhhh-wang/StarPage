@@ -8,6 +8,7 @@ import (
 )
 
 type AdminAccountInput struct {
+	RequestKey  string `json:"requestKey,omitempty"`
 	Username    string `json:"username"`
 	DisplayName string `json:"displayName"`
 	Password    string `json:"password"`
@@ -18,6 +19,7 @@ type AdminAccountInput struct {
 }
 
 type AdminAccountPatch struct {
+	RequestKey        string     `json:"requestKey,omitempty"`
 	DisplayName       *string    `json:"displayName"`
 	Role              *string    `json:"role"`
 	DataScope         *string    `json:"dataScope"`

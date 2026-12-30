@@ -85,15 +85,22 @@ func syncGlobalCardThemeMedia(ctx context.Context, tx pgx.Tx, actor identity.Act
 			if !media.ReferencesAsset(values, asset) {
 				continue
 			}
-			if source.kind == media.ResourceAsset {
-				if err := tx.QueryRow(ctx, `SELECT owner_id,CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE status END FROM assets WHERE id=$1 FOR SHARE`, asset.ID).Scan(&asset.OwnerID, &asset.Status); err != nil {
-					return err
-				}
-			} else if err := tx.QueryRow(ctx, `SELECT owner_id,status FROM media_access_resources WHERE kind='artwork' AND id=$1 FOR SHARE`, asset.ID).Scan(&asset.OwnerID, &asset.Status); err != nil {
+			// 命令已持有状态提交锁。锁定媒体投影核对归属及审核状态，避免要求管理员能更新作者的上传行。
+			var status string
+			err := tx.QueryRow(ctx, `SELECT status FROM media_access_resources
+ WHERE kind=$1 AND id=$2 AND owner_id=$3 AND organization_id=$4 FOR SHARE`, source.kind, asset.ID, asset.OwnerID, asset.OrganizationID).Scan(&status)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && status != asset.Status {
+				return apperr.Conflict("卡牌主题封面状态或归属已变化，请重新选择素材")
+			}
+			if err != nil {
 				return err
 			}
 			if asset.Status != "ready" {
 				return apperr.Conflict("卡牌主题封面尚未审核通过或已删除，请重新选择素材")
+			}
+			// 主题及其历史的上传保护引用仅允许素材所有者写入，后台预览权限只授权读取。
+			if source.kind == media.ResourceAsset && asset.OwnerID != actor.UserID {
+				return apperr.Forbidden("当前管理员无权将该上传素材用作卡牌主题封面")
 			}
 			trusted := source.kind == media.ResourceArtwork && asset.ID == trustedArtworkID && asset.OwnerID == "" && asset.MimeType == "image/svg+xml"
 			if !trusted {

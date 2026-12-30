@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -430,47 +431,16 @@ func (s *Service) publishWorkMemory(userID, workID string) (*PublishResult, erro
 }
 
 func (s *Service) ensurePublicationAssetsApprovedLocked(work *content.Work, pages []editor.Page) error {
-	urls := map[string]bool{}
-	if strings.TrimSpace(work.CoverURL) != "" {
-		urls[work.CoverURL] = true
+	body, err := json.Marshal(pages)
+	if err != nil {
+		return apperr.BadRequest("页面内容格式无效，请核对后再发布")
 	}
-	for _, page := range pages {
-		if page.Background != "" {
-			urls[page.Background] = true
-		}
-		if page.AudioURL != "" {
-			urls[page.AudioURL] = true
-		}
-		for _, object := range page.Objects {
-			if source, ok := object.Props["src"].(string); ok && strings.TrimSpace(source) != "" {
-				urls[source] = true
-			}
-		}
+	var structured []any
+	if err := json.Unmarshal(body, &structured); err != nil {
+		return apperr.BadRequest("页面内容格式无效，请核对后再发布")
 	}
-	for _, asset := range s.assets {
-		referenced := false
-		for value := range urls {
-			if media.ReferencesAsset(value, *asset) {
-				referenced = true
-				break
-			}
-		}
-		if !referenced {
-			continue
-		}
-		if work.OwnerID != "" && asset.OwnerID != work.OwnerID && !s.mediaPubliclyReferencedLocked(media.ResourceAsset, asset.ID, work.ID) {
-			return apperr.Forbidden("作品包含无权公开的私有素材，请重新选择素材")
-		}
-		switch asset.Status {
-		case "pending":
-			return apperr.Conflict("素材《" + asset.Name + "》仍在内容审核中，审核通过后才能公开发布")
-		case "rejected":
-			return apperr.Conflict("素材《" + asset.Name + "》审核未通过，请替换后再发布")
-		case "deleted":
-			return apperr.Conflict("素材《" + asset.Name + "》已删除，请替换后再发布")
-		}
-	}
-	return nil
+	values := append(media.HistoricalMediaValues(structured), work.CoverURL)
+	return s.ensurePublicMediaLocked(work.OwnerID, values)
 }
 
 func (s *Service) UnpublishWork(userID, workID string) error {

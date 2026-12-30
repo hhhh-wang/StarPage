@@ -130,6 +130,11 @@ func (s *Service) adminPatchSeriesMemory(actor identity.Actor, seriesID string, 
 	if err != nil {
 		return nil, apperr.BadRequest(err.Error())
 	}
+	if next.Status == content.StatusPublished && input.Status != nil {
+		if err := s.ensurePublicMediaLocked(next.OwnerID, []any{next.CoverURL}); err != nil {
+			return nil, err
+		}
+	}
 	before := adminSeriesCurationValues(*series)
 	s.series[seriesID] = &next
 	s.auditChangeLocked(actor, "admin.series.patch", "series", seriesID, "更新系列「"+next.Title+"」", before, adminSeriesCurationValues(next))

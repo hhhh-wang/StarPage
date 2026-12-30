@@ -119,6 +119,14 @@ defineProps<{
     <template v-else-if="name === 'upload'">
       <path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 20h16" />
     </template>
+    <template v-else-if="name === 'erase'">
+      <path d="m3 13 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3L11 21H8l-5-5a2 2 0 0 1 0-3Z" />
+      <path d="m7 9 8 8M11 21h10" />
+    </template>
+    <template v-else-if="name === 'lasso'">
+      <path d="M5 15C3 14 2 12 2 10c0-4 4-7 10-7s10 3 10 7-5 7-11 7" />
+      <circle cx="8" cy="16" r="3" /><path d="M8 19c0 2 2 3 5 2" />
+    </template>
     <template v-else-if="name === 'edit'">
       <path d="M4 20h4L20 8l-4-4L4 16z" /><path d="m14 6 4 4" />
     </template>

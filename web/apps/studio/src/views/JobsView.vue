@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ApiError, formatApiError } from "@starpage/api-client";
+import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import { api, downloadPrivateFile } from "../lib/api";
+import { isJobStatus } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import type { Artifact, Job, JobEstimate, JobList, WorkDetail } from "../types";
+import { exportFormats, validId, validPoints } from "./works/batch-commands";
 
 const router = useRouter();
 const route = useRoute();
@@ -22,8 +24,9 @@ const detailError = ref("");
 const detailLoading = ref(false);
 const actionError = ref("");
 const actionJobID = ref("");
-const uncertainJobID = ref("");
-const uncertainRetryRequestID = ref("");
+const uncertainCancelID = ref("");
+const uncertainRetry = ref<{ job: Job; requestId: string } | null>(null);
+const uncertainJobID = computed(() => uncertainRetry.value?.job.id || uncertainCancelID.value);
 const actionLocked = computed(() => Boolean(actionJobID.value || uncertainJobID.value));
 const downloadingID = ref("");
 const openingWork = ref(false);
@@ -34,6 +37,7 @@ const total = ref(0);
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)));
 const jobIDQuery = ref("");
 const retryTarget = ref<Job | null>(null);
+const retryRequestId = ref("");
 const retryEstimate = ref<JobEstimate | null>(null);
 const retryEstimateLoading = ref(false);
 const retryEstimateError = ref("");
@@ -67,7 +71,7 @@ const capabilities = [
   { value: "image_edit", label: "图像编辑" },
   { value: "video", label: "AI 视频" },
   { value: "card", label: "卡牌生成" },
-  { value: "tts", label: "旁白配音" },
+  { value: "tts", label: "旁白配音", filterLabel: "配音与语音克隆" },
   { value: "export", label: "作品导出" },
 ];
 const hasFilters = computed(() => activeStatus.value !== "all" || activeCapability.value !== "all");
@@ -123,16 +127,25 @@ async function load(silent = false) {
 // 取消核对原任务，重新生成按请求标识查找新任务。筛选和后台轮询不解除提交锁。
 async function verifyAction(version: number) {
   const id = uncertainJobID.value;
-  const requestId = uncertainRetryRequestID.value;
+  const retry = uncertainRetry.value;
   try {
-    if (requestId) {
-      const response = await api.get<JobList>("/api/v1/jobs", { requestId, pageSize: 1 });
+    if (retry) {
+      const response = await api.get<JobList>("/api/v1/jobs", { requestId: retry.requestId, pageSize }, { cache: "no-store" });
       if (disposed || version !== loadVersion) return;
-      const result = response.items.find((job) => job.requestId === requestId && job.id !== id);
+      const result = response.items.find(job => matchesRetry(job, retry.job, retry.requestId));
       if (!result) {
-        actionError.value = "暂未查到重新生成的任务，请稍后再查询。";
+        if (response.total === 0 && response.items.length === 0) {
+          uncertainRetry.value = null;
+          retryRequestId.value = retry.requestId;
+          retryTarget.value = retry.job;
+          actionError.value = "原请求暂无记录。请再次核对报价，确认后将沿用原请求。";
+          await estimateRetry();
+          return;
+        }
+        actionError.value = "未找到与原任务匹配的记录，请稍后再查询。";
         return;
       }
+      rememberRetry(retry.job, "");
       showDetail(result);
     } else {
       const listed = loadError.value ? undefined : jobs.value.find((job) => job.id === id);
@@ -141,8 +154,8 @@ async function verifyAction(version: number) {
       updateJob(result);
       toast.info(`任务最新状态为${statusLabel(result.status)}`);
     }
-    uncertainJobID.value = "";
-    uncertainRetryRequestID.value = "";
+    uncertainCancelID.value = "";
+    uncertainRetry.value = null;
     actionError.value = "";
     await refreshAccount();
   } catch (error) {
@@ -181,8 +194,42 @@ async function changePage(next: number) {
   await loadPage();
 }
 
-function capabilityLabel(value: string) {
-  return capabilities.find((item) => item.value === value)?.label || value;
+function jobParameters(job: Job): Record<string, unknown> {
+  const parameters = job.input?.parameters;
+  return parameters && typeof parameters === "object" ? parameters as Record<string, unknown> : {};
+}
+
+function isVoiceClone(job: Job) {
+  return jobParameters(job).tool === "voice-clone";
+}
+
+function jobLabel(job: Job) {
+  if (isVoiceClone(job)) return "语音克隆";
+  const label = capabilities.find((item) => item.value === job.capability)?.label || job.capability;
+  const tool = jobParameters(job).tool;
+  if (job.output?.mode === "local-preview" && typeof tool === "string" && ["doodle", "eraser", "inpaint", "outpaint"].includes(tool)) {
+    return `${label} · 本地预览`;
+  }
+  return label;
+}
+
+function hasVoiceId(job: Job) {
+  return typeof job.output?.voiceId === "string" && job.output.voiceId.trim() !== "";
+}
+
+function createdVoice(job: Job) {
+  return job.status === "succeeded" && job.output?.mode === "voice-clone" && job.output.status === "ready" && hasVoiceId(job);
+}
+
+function voiceAction(job: Job) {
+  if (!isVoiceClone(job)) return "";
+  if (job.status === "failed" || job.status === "canceled") return "重新录制";
+  return createdVoice(job) ? "管理个人音色" : "";
+}
+
+function retryable(job: Job) {
+  if (isVoiceClone(job) || job.input?.systemKind === "publication_moderation") return false;
+  return job.status === "failed" || job.status === "canceled" || (job.status === "succeeded" && job.capability === "export");
 }
 
 function capabilityIcon(value: string) {
@@ -272,6 +319,7 @@ async function findJob() {
 }
 
 function artifactOf(job: Job): Artifact | null {
+  if (isVoiceClone(job)) return null;
   const value = job.output?.artifact;
   if (!value || typeof value !== "object" || typeof (value as Artifact).url !== "string" || typeof (value as Artifact).name !== "string") return null;
   return value as Artifact;
@@ -279,13 +327,20 @@ function artifactOf(job: Job): Artifact | null {
 
 const selectedArtifact = computed(() => selectedJob.value && artifactOf(selectedJob.value));
 const selectedOutput = computed(() => {
-  const output = selectedJob.value?.output;
+  const job = selectedJob.value;
+  const output = job?.output;
+  const audio = typeof output?.audioUrl === "string" ? output.audioUrl : "";
+  if (job && isVoiceClone(job)) {
+    // 旧版克隆工具产出的是合成旁白，只有历史输出可供播放。
+    const legacyAudio = job.status === "succeeded" && !hasVoiceId(job) ? audio : "";
+    return { text: "", images: [], audio: legacyAudio, video: "" };
+  }
   const text = output?.text ?? output?.reply;
   const video = output?.videoUrl ?? output?.clipUrl;
   return {
     text: typeof text === "string" ? text : "",
     images: Array.isArray(output?.images) ? output.images.filter((image): image is string => typeof image === "string") : [],
-    audio: typeof output?.audioUrl === "string" ? output.audioUrl : "",
+    audio,
     video: typeof video === "string" ? video : "",
   };
 });
@@ -296,7 +351,7 @@ async function downloadArtifact(job: Job) {
   downloadingID.value = job.id;
   if (!uncertainJobID.value) actionError.value = "";
   try {
-    await downloadPrivateFile(artifact.url, artifact.name);
+    await downloadPrivateFile(artifact.url, artifact.name, artifact);
   } catch (error) {
     actionError.value = formatApiError(error);
   } finally { downloadingID.value = ""; }
@@ -308,11 +363,32 @@ function artifactExpired(artifact: Artifact | null) {
 
 function isVideoExport(job: Job | null) {
   if (job?.capability !== "export") return false;
-  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
-  return parameters?.format === "mp4" || job.output?.format === "mp4";
+  const format = jobParameters(job).format || job.output?.format;
+  return typeof format === "string" && format.trim().toLowerCase() === "mp4";
 }
 
 const retryingVideo = computed(() => isVideoExport(retryTarget.value));
+const retryExportOptions = computed(() => {
+  const job = retryTarget.value;
+  if (job?.capability !== "export") return "";
+  const params = jobParameters(job);
+  const video = retryingVideo.value;
+  const format = video ? "mp4" : String(params.format || "pdf").trim().toLowerCase();
+  const name = exportFormats.find(option => option.value === format)?.label || format.toUpperCase();
+  const resolution = String(params.resolution || "1080p").trim().toUpperCase();
+  const watermark = (session.plan?.level ?? 0) < (video ? 1 : 2) || params.watermark === true;
+  const options = [name, resolution, watermark ? "带水印" : "无水印"];
+  if (video) {
+    options.push(params.narrationAssetId ? "含旁白" : "无旁白", params.musicAssetId ? "含配乐" : "无配乐");
+    if (typeof params.expectedUpdatedAt === "string" && Number.isFinite(Date.parse(params.expectedUpdatedAt))) {
+      options.push("项目版本 " + new Date(params.expectedUpdatedAt).toLocaleString("zh-CN", { hour12: false }));
+    }
+  } else {
+    if (format === "saddle" || params.bleed) options.push(params.bleed ? "含出血" : "无出血");
+    if (format === "capcut" || params.includeAudio) options.push(params.includeAudio ? "含音轨" : "无音轨");
+  }
+  return options.join(" · ");
+});
 
 function pointsLabel(job: Job) {
   if (isVideoExport(job)) return "视频合成";
@@ -322,6 +398,8 @@ function pointsLabel(job: Job) {
 }
 
 function previewPrompt(job: Job) {
+  const name = job.output?.voiceName;
+  if (isVoiceClone(job) && createdVoice(job) && typeof name === "string" && name.trim()) return name;
   return typeof job.input?.prompt === "string" ? job.input.prompt : "";
 }
 
@@ -374,45 +452,112 @@ async function cancelJob(job: Job) {
     await refreshAccount();
   } catch (error) {
     actionError.value = formatApiError(error);
-    if (error instanceof ApiError && error.commitUnconfirmed) uncertainJobID.value = job.id;
+    if (error instanceof ApiError && error.commitUnconfirmed) uncertainCancelID.value = job.id;
   } finally { actionJobID.value = ""; }
 }
 
+// 离开页面时请求也可能已经提交。只保留原请求标识，再次操作同一任务时先核对。
+function retryStorageKey(job: Job) {
+  return "starpage.jobs.retry." + job.ownerId + ":" + job.id;
+}
+
+function rememberRetry(job: Job, requestId: string) {
+  try {
+    if (requestId) sessionStorage.setItem(retryStorageKey(job), requestId);
+    else sessionStorage.removeItem(retryStorageKey(job));
+  } catch { /* 当前页面仍可通过原请求标识查询。 */ }
+}
+
+function matchesRetry(result: Job, job: Job, requestId: string) {
+  return validId(result?.id) && result.id !== job.id && result.requestId === requestId && isJobStatus(result.status) &&
+    result.ownerId === job.ownerId && result.capability === job.capability && result.workId === job.workId &&
+    (result.retryOf === undefined || result.retryOf === job.id);
+}
+
+function markRetryUnconfirmed(job: Job, requestId: string) {
+  uncertainRetry.value = { job, requestId };
+  retryTarget.value = null;
+  retryRequestId.value = "";
+  actionError.value = "重新生成的结果尚未确认，请查询原请求，避免重复预扣。";
+}
+
 async function retryJob(job: Job) {
-  if (actionLocked.value || isActive(job)) return;
+  if (actionLocked.value || retryTarget.value || !retryable(job)) return;
+  let requestId = "";
+  try { requestId = sessionStorage.getItem(retryStorageKey(job)) || ""; } catch { /* 会话存储不可用。 */ }
+  if (validId(requestId)) {
+    markRetryUnconfirmed(job, requestId);
+    await load();
+    return;
+  }
   actionError.value = "";
+  retryRequestId.value = "";
   retryTarget.value = job;
-  retryEstimate.value = null;
   await estimateRetry();
 }
 
 async function estimateRetry() {
   const job = retryTarget.value;
-  if (!job) return;
+  if (!job || !retryable(job)) return;
   const version = ++retryVersion;
   retryEstimateLoading.value = true;
   retryEstimateError.value = "";
   retryEstimate.value = null;
   try {
-    const parameters = job.input?.parameters && typeof job.input.parameters === "object" ? job.input.parameters as Record<string, unknown> : {};
-    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", { workId: job.workId, capability: job.capability, provider: job.provider, model: job.model, tool: parameters.tool, prompt: previewPrompt(job), parameters });
-    if (!disposed && version === retryVersion) retryEstimate.value = result;
+    const parameters = jobParameters(job);
+    const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", {
+      workId: job.workId, capability: job.capability, provider: job.provider, model: job.model,
+      tool: parameters.tool, prompt: previewPrompt(job), parameters,
+    });
+    if (disposed || version !== retryVersion) return;
+    if (!validPoints(result?.cost) || typeof result.canRun !== "boolean" || result.capability !== job.capability ||
+      !validPoints(result.balance) || (result.canRun && (result.sufficient === false || result.balance < result.cost))) {
+      throw new Error("积分报价不完整，请重新计算。");
+    }
+    const pageJob = (job.capability === "page_image" || job.capability === "tts") &&
+      !!job.workId && typeof parameters.pageId === "string" && parameters.pageId.trim() !== "";
+    const needsRevision = pageJob || (job.capability === "export" && !isVideoExport(job));
+    if ((result.revision !== undefined || (result.canRun && needsRevision)) &&
+      (!validPoints(result.revision) || result.revision === 0)) {
+      throw new Error("未取得有效的文档版本，请重新计算。");
+    }
+    retryEstimate.value = result;
   } catch (error) {
     if (!disposed && version === retryVersion) retryEstimateError.value = formatApiError(error);
   } finally { if (!disposed && version === retryVersion) retryEstimateLoading.value = false; }
 }
 
-function closeRetry() { if (!actionJobID.value) { retryVersion++; retryTarget.value = null; } }
+function closeRetry() {
+  if (actionJobID.value) return;
+  retryVersion++;
+  retryTarget.value = null;
+  retryRequestId.value = "";
+  actionError.value = "";
+}
 
 async function confirmRetry() {
   const job = retryTarget.value;
-  if (!job || actionLocked.value || retryEstimateLoading.value || !retryEstimate.value?.canRun) return;
+  const estimate = retryEstimate.value;
+  if (!job || !retryable(job) || actionLocked.value || retryEstimateLoading.value || !estimate?.canRun) return;
+  const body: { expectedCost: number; expectedRevision?: number } = { expectedCost: estimate.cost };
+  if (estimate.revision !== undefined) body.expectedRevision = estimate.revision;
+  let requestId = "";
   actionJobID.value = job.id;
   actionError.value = "";
   try {
-    const result = await api.post<Job>(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`);
+    requestId = retryRequestId.value || createRequestKey();
+    rememberRetry(job, requestId);
+    const result = await api.post<Job>(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`, body, {
+      headers: { "X-Request-ID": requestId },
+    });
     if (disposed) return;
+    if (!matchesRetry(result, job, requestId)) {
+      markRetryUnconfirmed(job, requestId);
+      return;
+    }
+    rememberRetry(job, "");
     retryTarget.value = null;
+    retryRequestId.value = "";
     showDetail(result);
     toast.success("已重新提交任务");
     page.value = 1;
@@ -420,11 +565,23 @@ async function confirmRetry() {
     else await load(true);
     await refreshAccount();
   } catch (error) {
-    actionError.value = formatApiError(error);
-    if (error instanceof ApiError && error.commitUnconfirmed) {
-      uncertainJobID.value = job.id;
-      uncertainRetryRequestID.value = error.requestId || "";
-      retryTarget.value = null;
+    if (requestId && (!(error instanceof ApiError) || error.commitUnconfirmed)) {
+      if (!disposed) markRetryUnconfirmed(job, requestId);
+      return;
+    }
+    if (disposed) return;
+    if (retryRequestId.value && error instanceof ApiError && error.status === 409) {
+      markRetryUnconfirmed(job, requestId);
+      await load();
+      return;
+    }
+    rememberRetry(job, "");
+    retryEstimate.value = null;
+    if (error instanceof ApiError && [400, 402, 403, 409].includes(error.status)) {
+      actionError.value = formatApiError(error);
+      void estimateRetry();
+    } else {
+      retryEstimateError.value = formatApiError(error);
     }
   } finally { actionJobID.value = ""; }
 }
@@ -513,7 +670,7 @@ onBeforeUnmount(() => {
         <label class="select-field">
           <AppIcon name="filter" :size="16" />
           <select v-model="activeCapability" aria-label="任务能力筛选">
-            <option v-for="item in capabilities" :key="item.value" :value="item.value">{{ item.label }}</option>
+            <option v-for="item in capabilities" :key="item.value" :value="item.value">{{ item.filterLabel || item.label }}</option>
           </select>
         </label>
         <form class="job-id-search" role="search" aria-label="查找任务" @submit.prevent="findJob">
@@ -544,7 +701,7 @@ onBeforeUnmount(() => {
         <div class="job-columns" aria-hidden="true">
           <span>任务与状态</span><span>执行进度</span><span>积分</span><span>创建时间</span><span>操作</span>
         </div>
-        <article v-for="job in jobs" :key="job.id" class="job-row" :aria-label="`${capabilityLabel(job.capability)} ${job.id}`">
+        <article v-for="job in jobs" :key="job.id" class="job-row" :aria-label="`${jobLabel(job)} ${job.id}`">
           <div class="job-primary">
             <span class="job-capability-icon" :class="`cap-${job.capability}`">
               <AppIcon :name="capabilityIcon(job.capability)" :size="19" />
@@ -552,7 +709,7 @@ onBeforeUnmount(() => {
             <div>
               <div class="job-title-line">
                 <button class="job-title-button" aria-haspopup="dialog" @click="openDetail(job)">
-                  {{ capabilityLabel(job.capability) }}{{ isVideoExport(job) ? " · MP4" : "" }}
+                  {{ jobLabel(job) }}{{ isVideoExport(job) ? " · MP4" : "" }}
                 </button>
                 <span class="badge" :class="job.status">
                   <AppIcon :name="statusIcon(job.status)" :size="13" />{{ statusLabel(job.status) }}
@@ -579,7 +736,8 @@ onBeforeUnmount(() => {
             <button v-if="isActive(job)" class="job-action" :disabled="actionLocked" @click="cancelJob(job)">
               {{ actionJobID === job.id ? "取消中…" : "取消" }}
             </button>
-            <button v-else-if="job.status === 'failed' || job.status === 'canceled'" class="job-action job-retry" :disabled="actionLocked" @click="retryJob(job)">重试</button>
+            <RouterLink v-else-if="voiceAction(job)" class="job-action job-retry" to="/tools/voice-clone">{{ voiceAction(job) }}</RouterLink>
+            <button v-else-if="job.status !== 'succeeded' && retryable(job)" class="job-action job-retry" :disabled="actionLocked" @click="retryJob(job)">重试</button>
             <button
               v-if="artifactOf(job)"
               class="job-action"
@@ -611,7 +769,7 @@ onBeforeUnmount(() => {
       </nav>
     </section>
 
-    <AppModal :open="detailOpen" :title="selectedJob ? capabilityLabel(selectedJob.capability) : '任务详情'" width="740px" @close="closeDetail">
+    <AppModal :open="detailOpen" :title="selectedJob ? jobLabel(selectedJob) : '任务详情'" width="740px" @close="closeDetail">
       <div class="job-detail">
         <div v-if="detailLoading" class="small-empty" role="status">正在读取任务…</div>
         <div v-if="detailError" class="jobs-error-banner" role="alert">
@@ -631,7 +789,7 @@ onBeforeUnmount(() => {
               <AppIcon :name="capabilityIcon(selectedJob.capability)" :size="20" />
             </span>
             <div>
-              <h3>{{ selectedJob.stage || capabilityLabel(selectedJob.capability) }}</h3>
+              <h3>{{ selectedJob.stage || jobLabel(selectedJob) }}</h3>
               <p class="job-id">{{ selectedJob.id }}</p>
             </div>
             <span class="badge" :class="selectedJob.status">
@@ -694,11 +852,17 @@ onBeforeUnmount(() => {
           <video v-if="selectedOutput.video" v-media-src="selectedOutput.video" controls playsinline preload="metadata" aria-label="生成视频" @error="mediaError = true" />
           <audio v-if="selectedOutput.audio" v-media-src="selectedOutput.audio" controls preload="metadata" aria-label="合成旁白" @error="mediaError = true" />
           <div v-if="selectedOutput.text" class="job-output-text"><strong>生成结果</strong><p tabindex="0">{{ selectedOutput.text }}</p></div>
-          <div v-if="previewPrompt(selectedJob)" class="job-prompt"><strong>创作输入</strong><p tabindex="0">{{ previewPrompt(selectedJob) }}</p></div>
+          <div v-if="previewPrompt(selectedJob)" class="job-prompt">
+            <strong>{{ isVoiceClone(selectedJob) ? "音色名称" : "创作输入" }}</strong>
+            <p tabindex="0">{{ previewPrompt(selectedJob) }}</p>
+          </div>
+          <p v-if="isVoiceClone(selectedJob) && ['failed', 'canceled'].includes(selectedJob.status)" class="job-prompt">
+            再次创建个人音色需要本人重新授权并录制。
+          </p>
           <details class="job-input-summary">
             <summary tabindex="0">查看任务技术详情</summary>
-            <p>能力 {{ capabilityLabel(selectedJob.capability) }} · 供应商 {{ selectedJob.provider || "—" }}</p>
-            <pre tabindex="0">{{ JSON.stringify(selectedJob.input, null, 2) }}</pre>
+            <p>能力 {{ jobLabel(selectedJob) }} · 供应商 {{ selectedJob.provider || "—" }}</p>
+            <pre v-if="!isVoiceClone(selectedJob)" tabindex="0">{{ JSON.stringify(selectedJob.input, null, 2) }}</pre>
           </details>
         </template>
       </div>
@@ -710,11 +874,15 @@ onBeforeUnmount(() => {
           <button v-if="selectedJob && isActive(selectedJob)" class="secondary-button" :disabled="actionLocked || detailLoading" @click="cancelJob(selectedJob)">
             {{ actionJobID === selectedJob.id ? "取消中…" : "取消任务" }}
           </button>
-          <button v-if="selectedJob?.status === 'failed' || selectedJob?.status === 'canceled'" class="primary-button" :disabled="actionLocked || detailLoading" @click="retryJob(selectedJob)">
-            <AppIcon name="refresh" :size="15" />重试任务
-          </button>
-          <button v-if="selectedJob?.capability === 'export' && selectedJob.status === 'succeeded'" class="secondary-button" :disabled="actionLocked || detailLoading" @click="retryJob(selectedJob)">
-            <AppIcon name="refresh" :size="15" />重新生成导出
+          <RouterLink v-if="selectedJob && voiceAction(selectedJob)" class="primary-button" to="/tools/voice-clone">
+            {{ voiceAction(selectedJob) }}
+          </RouterLink>
+          <button
+            v-else-if="selectedJob && retryable(selectedJob)"
+            :class="selectedJob.status === 'succeeded' ? 'secondary-button' : 'primary-button'"
+            :disabled="actionLocked || detailLoading" @click="retryJob(selectedJob)"
+          >
+            <AppIcon name="refresh" :size="15" />{{ selectedJob.status === "succeeded" ? "重新生成导出" : "重试任务" }}
           </button>
           <button class="secondary-button" @click="closeDetail">关闭</button>
         </div>
@@ -724,24 +892,31 @@ onBeforeUnmount(() => {
     <AppModal :open="Boolean(retryTarget)" title="确认重新生成" :closable="!actionJobID" width="520px" @close="closeRetry">
       <div class="retry-review">
         <div v-if="retryTarget">
-          <strong>{{ capabilityLabel(retryTarget.capability) }}</strong>
+          <strong>{{ jobLabel(retryTarget) }}</strong>
           <small class="job-id">{{ retryTarget.id }}</small>
         </div>
+        <p v-if="retryExportOptions">{{ retryExportOptions }}</p>
         <p v-if="retryingVideo">将按原项目版本和音轨重新合成。免费账号合成成功后计 1 次，会员不限次数。</p>
+        <p v-else-if="retryTarget?.capability === 'export'">
+          <template v-if="retryTarget.output?.sourceRevision">原文件使用版本 {{ retryTarget.output.sourceRevision }}。</template>
+          将按本次确认的文档版本和原导出设置生成新文件，并重新预扣积分。
+        </p>
         <p v-else>将按原任务的输入创建一个新任务，并重新预扣积分。原任务记录会保留。</p>
+        <p v-if="actionError" class="job-error-copy" role="alert">{{ actionError }}</p>
         <div v-if="retryEstimateLoading" class="small-empty" role="status">{{ retryingVideo ? "正在核对导出权益…" : "正在计算本次积分…" }}</div>
         <div v-else-if="retryEstimateError" class="jobs-error-banner" role="alert">
           <span>{{ retryEstimateError }}</span>
           <button class="secondary-button" @click="estimateRetry">重新计算</button>
         </div>
-        <dl v-else-if="retryEstimate">
+        <dl v-else-if="retryEstimate" aria-live="polite">
           <div><dt>{{ retryingVideo ? "合成费用" : "本次预扣" }}</dt><dd>{{ retryEstimate.cost }} 积分</dd></div>
           <div v-if="!retryingVideo"><dt>可用余额</dt><dd>{{ retryEstimate.balance }} 积分</dd></div>
+          <div v-if="retryEstimate.revision"><dt>本次文档版本</dt><dd>版本 {{ retryEstimate.revision }}</dd></div>
         </dl>
-        <p v-if="retryEstimate && !retryEstimate.canRun" class="job-error-copy" role="alert">
-          {{ retryEstimate.blockedReason || (retryingVideo ? "请回到视频项目核对导出权益和当前版本。" : "余额不足，暂时不能重新生成") }}
-        </p>
-        <p v-if="actionError" class="job-error-copy" role="alert">{{ actionError }}</p>
+        <div v-if="retryEstimate && !retryEstimate.canRun" class="jobs-error-banner" role="alert">
+          <span>{{ retryEstimate.blockedReason || (retryingVideo ? "请回到视频项目核对导出权益和当前版本。" : "余额不足，暂时不能重新生成") }}</span>
+          <button class="secondary-button" @click="estimateRetry">重新计算</button>
+        </div>
       </div>
       <template #footer>
         <div class="job-modal-actions">

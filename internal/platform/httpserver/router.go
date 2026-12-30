@@ -206,6 +206,8 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/presets/{presetID}/use", s.markPresetUsed)
 
 			r.Get("/catalog/voices", s.voices)
+			r.Get("/voice-clones", s.voiceClones)
+			r.Delete("/voice-clones/{voiceID}", s.revokeVoiceClone)
 			r.Get("/catalog/music", s.music)
 			r.Get("/catalog/styles", s.styles)
 			r.Get("/catalog/character-motion", s.characterMotionCatalog)
@@ -388,6 +390,7 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Use(s.requireAdmin("admins.write"))
 			r.Post("/admins", s.adminCreateAccount)
 			r.Patch("/admins/{adminID}", s.adminUpdateAccount)
+			r.Get("/admins/commands/{requestKey}", s.adminAccountCommand)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("users.write"))
@@ -526,6 +529,9 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAdmin("cms.read"))
 			r.Get("/cms/articles", s.adminArticles)
+			r.Get("/cms/articles/{articleID}", s.adminArticle)
+			// 编辑与撤下使用同一路径，由文章用例按动作分别核对写入和发布权限。
+			r.Patch("/cms/articles/{articleID}", s.adminUpsertArticle)
 			r.Get("/tags", s.adminTags)
 			r.Get("/tags/{tagID}/suggested-works", s.adminTagSuggestedWorks)
 			r.Get("/activities", s.adminActivities)
@@ -555,7 +561,6 @@ func NewRouterWithService(cfg config.Config, logger *slog.Logger, service *app.S
 			r.Post("/tags", s.adminUpsertTag)
 			r.Patch("/tags/{tagID}", s.adminUpsertTag)
 			r.Delete("/tags/{tagID}", s.adminDeleteTag)
-			r.Patch("/cms/articles/{articleID}", s.adminUpsertArticle)
 			r.Post("/activities", s.adminUpsertActivity)
 			r.Patch("/activities/{activityID}", s.adminUpsertActivity)
 			r.Post("/banners", s.adminUpsertBanner)

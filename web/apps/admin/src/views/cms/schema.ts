@@ -15,4 +15,28 @@ tags:[{key:'name',label:'标签名称',required:true,max:20},{key:'category',lab
 banners:[{key:'title',label:'运营位标题',required:true,max:60},{key:'subtitle',label:'副标题',max:120},{key:'imageUrl',label:'图片地址',max:2048},{key:'link',label:'站内跳转路径',max:2048},{key:'placement',label:'展示位置',type:'select',options:[{value:'home-hero',label:'首页主视觉'},{value:'home-secondary',label:'首页次级运营位'}]},{key:'sort',label:'排序',type:'number'},{key:'enabled',label:'启用运营位',type:'select',boolean:true,options:bool}],
 notices:[{key:'title',label:'公告标题',required:true,max:60},{key:'body',label:'公告正文',required:true,type:'textarea',max:600},{key:'level',label:'公告级别',type:'select',options:[{value:'info',label:'信息'},{value:'warning',label:'提醒'},{value:'success',label:'成功'}]},{key:'link',label:'站内跳转路径',max:2048}],
 faqs:[{key:'category',label:'FAQ 分类',required:true,max:20},{key:'question',label:'问题',required:true,max:120},{key:'answer',label:'答案',required:true,type:'textarea',max:1200},{key:'sort',label:'排序',type:'number'}],feedback:[]};
-export function normalize(tab:Tab,values:Data[]):Row[]{return values.map(item=>{const data=tab==='series'?{...item.series,published:item.published,drafts:item.drafts}:item;return {id:String(data.id),name:String(data.title||data.name||data.question||data.userName||data.id),data};});}
+function normalizeArticle(item: Data): Data {
+  const revision = Number.isSafeInteger(item.revision) && item.revision > 0 ? item.revision : 1;
+  // 旧版已发布文章自身就是线上版本，其他状态的稿件短链接不能用作公开入口。
+  const published = item.status === 'published';
+  const liveRevision = Number.isSafeInteger(item.liveRevision) && item.liveRevision > 0
+    ? item.liveRevision
+    : published ? revision : undefined;
+  return {
+    ...item,
+    status: item.status === 'pending' ? 'review' : item.status,
+    revision,
+    liveRevision,
+    liveSlug: liveRevision ? item.liveSlug || (published ? item.slug : undefined) : undefined,
+    liveTitle: liveRevision ? item.liveTitle || (published ? item.title : undefined) : undefined,
+  };
+}
+
+export function normalize(tab: Tab, values: Data[]): Row[] {
+  return values.map(item => {
+    let data = item;
+    if (tab === 'articles') data = normalizeArticle(item);
+    if (tab === 'series') data = { ...item.series, published: item.published, drafts: item.drafts };
+    return { id: String(data.id), name: String(data.title || data.name || data.question || data.userName || data.id), data };
+  });
+}

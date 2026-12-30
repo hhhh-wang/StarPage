@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -19,38 +20,67 @@ var (
 )
 
 type GuardianConsentInput struct {
-	GuardianName  string   `json:"guardianName"`
-	GuardianPhone string   `json:"guardianPhone"`
-	Relationship  string   `json:"relationship"`
-	Code          string   `json:"code"`
-	Scopes        []string `json:"scopes"`
-	PolicyVersion string   `json:"policyVersion"`
+	SMS           identity.SMSRequest `json:"-"`
+	GuardianName  string              `json:"guardianName"`
+	GuardianPhone string              `json:"guardianPhone"`
+	Relationship  string              `json:"relationship"`
+	Code          string              `json:"code"`
+	Scopes        []string            `json:"scopes"`
+	PolicyVersion string              `json:"policyVersion"`
 }
 
 func (s *Service) RequestGuardianConsentCode(userID, guardianPhone string) (map[string]any, error) {
+	return s.RequestGuardianConsentCodeContext(context.Background(), userID, guardianPhone, identity.SMSRequest{})
+}
+
+func (s *Service) RequestGuardianConsentCodeContext(ctx context.Context, userID, guardianPhone string, request identity.SMSRequest) (map[string]any, error) {
 	guardianPhone = strings.TrimSpace(guardianPhone)
 	if !validPhone(guardianPhone) {
 		return nil, apperr.BadRequest("请输入有效的监护人手机号")
 	}
-	s.mu.RLock()
-	user, appErr := s.currentUserLocked(userID)
-	if appErr != nil {
-		s.mu.RUnlock()
-		return nil, appErr
+	if accounts := s.identityRepository(); accounts != nil {
+		user, err := accounts.LoadUser(ctx, userID)
+		if err != nil {
+			return nil, identityRepositoryError(err)
+		}
+		if err := validateGuardianSMSUser(user, guardianPhone); err != nil {
+			return nil, err
+		}
+		repo, _ := accounts.(identity.SMSRepository)
+		return s.smsVerifier.Send(ctx, repo, guardianPhone, identity.SMSGuardian, userID, request)
+	}
+	s.mu.Lock()
+	if err := validateGuardianSMSUser(s.users[userID], guardianPhone); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if !s.smsVerifier.Available() {
+		s.mu.Unlock()
+		return nil, identity.SMSUnavailable()
+	}
+	repo := s.smsRepositoryLocked(guardianPhone, identity.SMSGuardian, true)
+	s.mu.Unlock()
+	return s.smsVerifier.Send(ctx, repo, guardianPhone, identity.SMSGuardian, userID, request)
+}
+
+func validateGuardianSMSUser(user *identity.User, guardianPhone string) error {
+	if user == nil || user.Status != identity.StatusActive || user.DeletedAt != nil {
+		return apperr.NotFound("用户不存在")
 	}
 	if !protectedMinor(user) {
-		s.mu.RUnlock()
-		return nil, apperr.BadRequest("当前账号不是儿童或未成年人账号")
+		return apperr.BadRequest("当前账号不是儿童或未成年人账号")
 	}
 	if guardianPhone == user.Phone {
-		s.mu.RUnlock()
-		return nil, apperr.BadRequest("监护人手机号不能与儿童账号手机号相同")
+		return apperr.BadRequest("监护人手机号不能与儿童账号手机号相同")
 	}
-	s.mu.RUnlock()
-	return s.SendSMSCode(guardianPhone, "guardian_consent")
+	return nil
 }
 
 func (s *Service) SubmitGuardianConsent(userID string, input GuardianConsentInput) (*identity.GuardianConsent, error) {
+	return s.SubmitGuardianConsentContext(context.Background(), userID, input)
+}
+
+func (s *Service) SubmitGuardianConsentContext(ctx context.Context, userID string, input GuardianConsentInput) (*identity.GuardianConsent, error) {
 	guardianName := strings.TrimSpace(input.GuardianName)
 	guardianPhone := strings.TrimSpace(input.GuardianPhone)
 	relationship := strings.ToLower(strings.TrimSpace(input.Relationship))
@@ -64,7 +94,7 @@ func (s *Service) SubmitGuardianConsent(userID string, input GuardianConsentInpu
 	if !guardianRelations[relationship] {
 		return nil, apperr.BadRequest("请选择监护人、家长、教师或学校授权关系")
 	}
-	if len(code) != 6 {
+	if !identity.ValidSMSCode(code) {
 		return nil, apperr.BadRequest("请输入 6 位验证码")
 	}
 	scopes, err := normalizeGuardianScopes(input.Scopes)
@@ -74,31 +104,14 @@ func (s *Service) SubmitGuardianConsent(userID string, input GuardianConsentInpu
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	user, appErr := s.currentUserLocked(userID)
-	if appErr != nil {
-		return nil, appErr
+	user := s.users[userID]
+	if err := validateGuardianSMSUser(user, guardianPhone); err != nil {
+		return nil, err
 	}
-	if !protectedMinor(user) {
-		return nil, apperr.BadRequest("当前账号不是儿童或未成年人账号")
+	repo := s.smsRepositoryLocked(guardianPhone, identity.SMSGuardian, false)
+	if err := s.smsVerifier.Verify(ctx, repo, guardianPhone, identity.SMSGuardian, userID, code, input.SMS); err != nil {
+		return nil, err
 	}
-	if guardianPhone == user.Phone {
-		return nil, apperr.BadRequest("监护人手机号不能与儿童账号手机号相同")
-	}
-	key := guardianPhone + ":guardian_consent"
-	verification, ok := s.smsCodes[key]
-	if !ok || verification.ExpiresAt.Before(time.Now().UTC()) {
-		return nil, apperr.BadRequest("验证码无效或已过期")
-	}
-	if verification.Code != code {
-		verification.Attempts++
-		if verification.Attempts >= 5 {
-			delete(s.smsCodes, key)
-			return nil, apperr.TooManyRequests("验证码错误次数过多，请重新获取")
-		}
-		s.smsCodes[key] = verification
-		return nil, apperr.BadRequest("验证码不正确")
-	}
-	delete(s.smsCodes, key)
 
 	now := time.Now().UTC()
 	revokedPublish := false
@@ -109,6 +122,7 @@ func (s *Service) SubmitGuardianConsent(userID string, input GuardianConsentInpu
 			}
 			existing.Status = "revoked"
 			existing.RevokedAt = &now
+			s.revokeOwnerVoicesLocked(userID, existing.ID)
 		}
 	}
 	if revokedPublish && !containsFold(scopes, "publish") {
@@ -160,6 +174,7 @@ func (s *Service) RevokeGuardianConsent(userID string) (*identity.GuardianConsen
 	now := time.Now().UTC()
 	consent.Status = "revoked"
 	consent.RevokedAt = &now
+	s.revokeOwnerVoicesLocked(userID, consent.ID)
 	user := s.users[userID]
 	if user != nil {
 		removed := 0
@@ -188,6 +203,7 @@ func (s *Service) processExpiredGuardianConsents() {
 				continue
 			}
 			consent.Status = "expired"
+			s.revokeOwnerVoicesLocked(userID, consent.ID)
 			if containsFold(consent.Scopes, "publish") {
 				s.unpublishMinorWorksLocked(userID)
 			}

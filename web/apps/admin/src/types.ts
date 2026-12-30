@@ -577,6 +577,10 @@ export type AdminCardTheme = {
 
 export type Article = {
   id: string;
+  revision: number;
+  liveRevision?: number;
+  liveSlug?: string;
+  liveTitle?: string;
   type: string;
   title: string;
   slug: string;
@@ -598,8 +602,20 @@ export type Article = {
   updatedAt: string;
 };
 
-export type ArticleInput = Pick<Article, 'title'> & Partial<Pick<Article, 'type' | 'slug' | 'summary' | 'content' | 'coverUrl' | 'tags' | 'status' | 'seoKeywords'>> & { scheduledAt?: string | null; expectedUpdatedAt?: string };
-export type ArticleReviewInput = { action: 'approve' | 'reject'; note: string; expectedUpdatedAt?: string };
+export type ArticleInput =
+  | (Pick<Article, 'title'> & Partial<Pick<Article, 'type' | 'slug' | 'summary' | 'content' | 'coverUrl' | 'tags' | 'status' | 'seoKeywords'>> & {
+      scheduledAt?: string | null;
+      expectedUpdatedAt?: string;
+      withdrawPublished?: false;
+    })
+  | { withdrawPublished: true; expectedUpdatedAt: string };
+
+export type ArticleReviewInput = {
+  action: 'approve' | 'reject';
+  note: string;
+  expectedUpdatedAt: string;
+  expectedRevision?: number;
+};
 
 export type Activity = {
   id: string;

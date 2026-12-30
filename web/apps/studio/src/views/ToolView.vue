@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import AppModal from "../components/AppModal.vue";
 import ToolArtwork from "./tools/ToolArtwork.vue";
+import ImageWorkbench from "./tools/ImageWorkbench.vue";
+import ImageComparison from "./tools/ImageComparison.vue";
+import PersonalVoices from "./tools/PersonalVoices.vue";
+import VoiceRecorder from "./tools/VoiceRecorder.vue";
 import { api } from "../lib/api";
 import { watchJob, type JobWatcher, type JobConnection } from "../lib/jobs";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
-import type { Job, JobEstimate, JobList, PromptPreset, Style, Tool, Voice } from "../types";
+import type { Job, JobEstimate, JobList, PromptPreset, Style, Tool, Voice, VoiceLibrary } from "../types";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; pending?: boolean; error?: boolean };
 
@@ -21,6 +25,13 @@ const toast = useToastStore();
 const tool = ref<Tool | null>(null);
 const styles = ref<Style[]>([]);
 const voices = ref<Voice[]>([]);
+const library = ref<VoiceLibrary>();
+const recorder = ref<InstanceType<typeof VoiceRecorder>>();
+const voiceSaving = ref(false);
+const voiceLoading = ref(false);
+const libraryError = ref("");
+const recentVoice = ref("");
+let voiceVersion = 0;
 const loading = ref(true);
 const loadError = ref("");
 const catalogError = ref("");
@@ -33,16 +44,22 @@ const deletionID = ref("");
 const submissionUnconfirmed = ref(false);
 const pendingRequestKey = ref("");
 const historyChecked = ref(false);
+const restoring = ref(false);
+const pendingInput = shallowRef<{ prompt: string; parameters: Record<string, unknown>; cost: number }>();
 const observationInterrupted = ref(false);
 const reconnectID = ref("");
 const connection = ref<JobConnection>("connecting");
 const referenceInput = ref<HTMLInputElement | null>(null);
+const workbench = ref<InstanceType<typeof ImageWorkbench>>();
 const promptInput = ref<HTMLTextAreaElement | null>(null);
 const resultHeading = ref<HTMLElement | null>(null);
 const chatScroll = ref<HTMLElement | null>(null);
 const videoUrl = ref("");
 const resultJobID = ref("");
 const imagePreview = ref("");
+const comparisonSource = ref("");
+const comparisonIndex = ref(-1);
+const localResult = ref(false);
 const mediaError = ref(false);
 const mediaVersion = ref(0);
 const downloading = ref("");
@@ -91,11 +108,17 @@ const isTextOnly = computed(() => tool.value?.capability === "text" && !isChat.v
 const isVideo = computed(() => tool.value?.capability === "video");
 const isImageTool = computed(() => tool.value?.capability === "image" || tool.value?.capability === "image_edit");
 const cost = computed(() => estimate.value?.cost);
-const requiresReference = computed(() => tool.value?.inputs.includes("image") || false);
+const isCanvasTool = computed(() => ["doodle", "eraser", "inpaint", "outpaint"].includes(tool.value?.key ?? ""));
+const requiresReference = computed(() => !isCanvasTool.value && tool.value?.inputs.includes("image"));
 const isVoiceClone = computed(() => tool.value?.key === "voice-clone");
-const defaultPrompt = computed(() => ({ cutout: "去除图片背景，保留主体。", outpaint: "按指定比例扩展画布，保持原图主体和风格。" } as Record<string, string>)[tool.value?.key || ""] || "");
-const locked = computed(() => generating.value || uploading.value || savingPreset.value ||
-  Boolean(deletionID.value) || observationInterrupted.value || submissionUnconfirmed.value);
+const defaultPrompt = computed(() => ({
+  cutout: "去除图片背景，保留主体。",
+  eraser: "消除选中区域内的内容，用周围背景自然补齐。",
+  outpaint: "按指定比例扩展画布，保持原图主体和风格。",
+} as Record<string, string>)[tool.value?.key || ""] || "");
+const selectedVoice = computed(() => !catalogLoading.value && voices.value.some(item => item.id === voice.value));
+const locked = computed(() => restoring.value || generating.value || uploading.value || savingPreset.value ||
+  voiceSaving.value || Boolean(deletionID.value) || observationInterrupted.value || submissionUnconfirmed.value);
 const statusLabels: Record<Job["status"], string> = {
   queued: "排队中", running: "进行中", succeeded: "已完成", failed: "失败", canceled: "已取消",
 };
@@ -103,29 +126,31 @@ const retryableJob = computed(() => {
   const job = activeJob.value;
   return job && canRetry(job) ? job : null;
 });
-const jobParameters = computed(() => ({
-  ratio: ratio.value,
-  count: count.value,
-  style: style.value,
-  voice: voice.value,
-  speed: speed.value,
-  duration: duration.value,
-  resolution: resolution.value,
-  referenceUrl: referenceURL.value,
-}));
+const jobParameters = computed<Record<string, unknown>>(() => {
+  if (isAudio.value) return { voice: voice.value, speed: speed.value };
+  if (isCanvasTool.value) return { style: style.value, count: count.value };
+  if (!isImageTool.value && !isVideo.value) return {};
+  const visual = { ratio: ratio.value, style: style.value, referenceUrl: referenceURL.value };
+  if (isVideo.value) return { ...visual, duration: duration.value, resolution: resolution.value };
+  return { ...visual, count: count.value };
+});
 const inputHint = computed(() => {
   if (locked.value || isVoiceClone.value) return "";
+  if (isCanvasTool.value && workbench.value?.hint) return workbench.value.hint;
+  if (isAudio.value && !selectedVoice.value) return "所选音色不可用，请重新选择";
   if (requiresReference.value && !referenceURL.value) return "请先上传参考图";
   if (!prompt.value.trim() && !defaultPrompt.value) return isAudio.value ? "请先填写旁白" : "请先填写创作内容";
   return "";
 });
 const canGenerate = computed(() => {
   if (locked.value || estimating.value || !estimate.value?.canRun || isVoiceClone.value) return false;
+  if (isAudio.value && !selectedVoice.value) return false;
+  if (isCanvasTool.value && (!workbench.value || workbench.value.hint)) return false;
   if (requiresReference.value && !referenceURL.value) return false;
   return isChat.value ? Boolean(chatInput.value.trim()) : Boolean(prompt.value.trim() || defaultPrompt.value);
 });
 const connectionLabel = computed(() => ({ connecting: "连接进度中", streaming: "实时更新", polling: "定时查询中", reconnecting: "连接恢复中" })[connection.value]);
-const hasResult = computed(() => results.value.length > 0 || Boolean(textResult.value || audioUrl.value || videoUrl.value));
+const hasResult = computed(() => Boolean(recentVoice.value) || results.value.length > 0 || Boolean(textResult.value || audioUrl.value || videoUrl.value));
 const previousOutput = computed(() => Boolean(
   resultJobID.value && resultJobID.value !== activeJob.value?.id && (generating.value || actionError.value),
 ));
@@ -137,7 +162,7 @@ const resultLabel = computed(() => {
   if (activeJob.value?.status === "succeeded" && !hasResult.value) return "已完成";
   if (actionError.value) return "未生成";
   if (hasResult.value) return "已有结果";
-  return isVoiceClone.value ? "暂未开放" : "等待创作";
+  return isVoiceClone.value && !library.value?.enabled ? "暂未开放" : "等待创作";
 });
 const imageHeadings: Record<string, string> = {
   "image-to-image": "想怎样改画这张图？",
@@ -155,7 +180,7 @@ const formCopy = computed(() => {
   };
   if (isAudio.value) return {
     heading: "写下要朗读的文字", placeholder: "输入要朗读的旁白……",
-    submit: "生成旁白", result: "旁白结果",
+    submit: "生成旁白", result: isVoiceClone.value ? "音色创建进度" : "旁白结果",
     hint: "填写旁白、选择音色和语速，生成后可在这里试听和下载。",
   };
   if (tool.value?.key === "prompt-translate") return {
@@ -169,8 +194,9 @@ const formCopy = computed(() => {
   return {
     heading: imageHeadings[tool.value?.key || ""] || "描述你想要的画面",
     placeholder: defaultPrompt.value || `例如，${examples.value[0]}`,
-    submit: "开始绘图", result: "生成结果",
-    hint: `${requiresReference.value ? "上传参考图" : "写下画面描述"}，确认积分后生成。点击图片可放大查看。`,
+    submit: isCanvasTool.value ? ({ doodle: "为线稿上色", eraser: "开始消除", inpaint: "重绘选区", outpaint: "扩展画面" } as Record<string, string>)[tool.value!.key] : "开始绘图",
+    result: "生成结果",
+    hint: isCanvasTool.value ? "生成后可在这里对照画面、放大和下载。" : `${requiresReference.value ? "上传参考图" : "写下画面描述"}，确认积分后生成。点击图片可放大查看。`,
   };
 });
 const examples = computed(() => {
@@ -228,9 +254,12 @@ async function load() {
   loading.value = true;
   tool.value = null;
   generating.value = false; chatSending.value = false; uploading.value = false;
+  voiceVersion++;
+  library.value = undefined; libraryError.value = ""; voiceSaving.value = false; voiceLoading.value = false;
   activeJob.value = null; observationInterrupted.value = false; submissionUnconfirmed.value = false;
   reconnectID.value = ""; pendingRequestKey.value = ""; pendingReplyIndex = undefined;
   historyChecked.value = false; historyLoading.value = false; deletionID.value = "";
+  restoring.value = false; pendingInput.value = undefined;
   presetOpen.value = false; savingPreset.value = false; presetError.value = "";
   loadError.value = ""; catalogError.value = ""; actionError.value = ""; historyError.value = "";
   prompt.value = ""; chatInput.value = ""; referenceURL.value = ""; referenceName.value = ""; uploadError.value = "";
@@ -250,7 +279,8 @@ async function load() {
       actionError.value = "上次生成的结果待核对，请先查询原任务。";
     }
     ratio.value = toolData.ratio || "4:3";
-    if (!isVoiceClone.value) await loadCatalog(version);
+    if (isVoiceClone.value) await loadVoiceLibrary(version);
+    else await loadCatalog(version);
     if (disposed || version !== loadVersion) return;
     void loadHistory();
     void refreshEstimate();
@@ -263,11 +293,61 @@ async function load() {
   }
 }
 
+async function loadVoiceLibrary(version = loadVersion) {
+  const request = ++voiceVersion;
+  voiceLoading.value = true;
+  libraryError.value = "";
+  try {
+    const data = await api.get<VoiceLibrary>("/api/v1/voice-clones");
+    if (!Array.isArray(data?.items)) throw new Error("个人音色暂时无法读取，请重试。");
+    if (disposed || version !== loadVersion || request !== voiceVersion) return;
+    library.value = data;
+    if (!loading.value) void refreshEstimate();
+  } catch (error) {
+    if (disposed || version !== loadVersion || request !== voiceVersion) return;
+    if (!library.value) throw error;
+    libraryError.value = formatApiError(error);
+    library.value = {
+      ...library.value, enabled: false, reason: "请先刷新音色，确认当前录音权限。",
+      items: library.value.items.map(item => ({ ...item, available: false })),
+    };
+    estimateVersion++;
+    estimate.value = null;
+    estimating.value = false;
+  } finally {
+    if (!disposed && version === loadVersion && request === voiceVersion) voiceLoading.value = false;
+  }
+}
+
+function voiceRevoked(id: string) {
+  if (!library.value) return;
+  library.value.items = library.value.items.filter(item => item.id !== id);
+  if (recentVoice.value === id) recentVoice.value = "";
+  void loadVoiceLibrary();
+}
+
+function useRequestedVoice() {
+  const requested = route.query.voice;
+  if (tool.value?.key !== "tts" || typeof requested !== "string" || !requested) return;
+  voice.value = voices.value.some(item => item.id === requested) ? requested : "";
+}
+
+async function createVoice({ file, voiceName }: { file: File; voiceName: string }) {
+  if (voiceLoading.value || !library.value?.enabled || cost.value === undefined || locked.value) return;
+  const body = new FormData();
+  body.append("file", file);
+  body.append("voiceName", voiceName);
+  body.append("agreementVersion", library.value.agreementVersion);
+  body.append("consent", "true");
+  body.append("expectedCost", String(cost.value));
+  await runJob(voiceName, undefined, body);
+}
+
 async function loadCatalog(version = loadVersion) {
   catalogLoading.value = true;
   const [styleData, voiceData, presetData] = await Promise.allSettled([
-    api.get<Style[]>("/api/v1/catalog/styles"),
-    api.get<Voice[]>("/api/v1/catalog/voices"),
+    isImageTool.value || isVideo.value ? api.get<Style[]>("/api/v1/catalog/styles") : [],
+    isAudio.value ? api.get<Voice[]>("/api/v1/catalog/voices") : [],
     api.get<PromptPreset[]>("/api/v1/presets"),
   ]);
   if (disposed || version !== loadVersion) return;
@@ -276,42 +356,55 @@ async function loadCatalog(version = loadVersion) {
     styles.value = styleData.value;
     if (!styles.value.some((item) => item.name === style.value) && styles.value[0]) style.value = styles.value[0].name;
   } else if (isImageTool.value || isVideo.value) missing.push("风格");
-  if (voiceData.status === "fulfilled") {
+  if (voiceData.status === "fulfilled" && Array.isArray(voiceData.value)) {
     voices.value = voiceData.value;
-    if (!voices.value.some((item) => item.id === voice.value) && voices.value[0]) voice.value = voices.value[0].id;
-  } else if (isAudio.value) missing.push("音色");
+    if (!voices.value.some(item => item.id === voice.value)) {
+      voice.value = loading.value ? voices.value.find(item => !item.personal)?.id ?? "" : "";
+    }
+    useRequestedVoice();
+  } else if (isAudio.value) {
+    voices.value = [];
+    voice.value = "";
+    missing.push("音色");
+  }
   if (presetData.status === "fulfilled") presets.value = presetData.value;
   else missing.push("提示词预设");
   catalogError.value = missing.length ? `${missing.join("、")}暂未加载，可重试获取。` : "";
   catalogLoading.value = false;
+  if (!loading.value) scheduleEstimate();
 }
 
 async function loadHistory() {
   if (!tool.value || disposed) return;
   const version = ++historyVersion;
   const key = tool.value.key;
-  const requestKey = submissionUnconfirmed.value ? pendingRequestKey.value : "";
+  const requestKey = pendingRequestKey.value;
   historyLoading.value = true;
+  if (requestKey) historyChecked.value = false;
   historyError.value = "";
   try {
     const response = await api.get<JobList>("/api/v1/jobs", { tool: key, requestKey: requestKey || undefined, pageSize: 6 });
     if (disposed || version !== historyVersion) return;
     // 普通历史列表的迟到响应不能解除原请求的核对锁。
     if (!requestKey) {
-      history.value = response.items;
+      history.value = response.items ?? [];
       historyChecked.value = !submissionUnconfirmed.value;
       return;
     }
     if (requestKey !== pendingRequestKey.value) return;
-    const original = response.items.find(job => job.requestKey === requestKey && job.id);
+    const original = response.items?.find(job => job.requestKey === requestKey && job.id);
     if (!original) {
+      if (!submissionUnconfirmed.value) { toast.info("暂未找到原任务，仍将沿用原请求标识。"); return; }
+      historyChecked.value = true;
       actionError.value = "暂未找到原任务，当前结果仍待核对。请稍后再次查询。";
-      return;
+      return true;
     }
+    pendingInput.value = undefined;
     rememberJob(key, original.id);
     rememberRequest(key, "");
     pendingRequestKey.value = "";
     submissionUnconfirmed.value = false;
+    historyChecked.value = false;
     void resumeJob(original.id);
   } catch (error) {
     if (!disposed && version === historyVersion) historyError.value = formatApiError(error);
@@ -335,21 +428,38 @@ function historyPrompt(job: Job): string {
   return typeof value === "string" ? value : "";
 }
 
-function reuseHistory(job: Job) {
+async function reuseHistory(job: Job) {
   if (locked.value || isVoiceClone.value) return;
+  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
+  if (isCanvasTool.value) {
+    const version = loadVersion;
+    restoring.value = true;
+    try {
+      const restored = await workbench.value?.restore(parameters ?? {});
+      if (!restored || disposed || version !== loadVersion) return;
+    } catch (error) {
+      if (!disposed && version === loadVersion) uploadError.value = formatApiError(error);
+      return;
+    } finally {
+      if (!disposed && version === loadVersion) restoring.value = false;
+    }
+  }
   const savedPrompt = historyPrompt(job);
   if (isChat.value) chatInput.value = savedPrompt;
   else prompt.value = savedPrompt;
-  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
   if (typeof parameters?.ratio === "string" && ratios.includes(parameters.ratio)) ratio.value = parameters.ratio;
   if (typeof parameters?.style === "string" && styles.value.some(item => item.name === parameters.style)) style.value = parameters.style;
   if (typeof parameters?.count === "number" && [1, 2, 4].includes(parameters.count)) count.value = parameters.count;
   if (typeof parameters?.duration === "number" && [3, 5, 10].includes(parameters.duration)) duration.value = parameters.duration;
   if (typeof parameters?.resolution === "string" && ["720p", "1080p", "4k"].includes(parameters.resolution)) resolution.value = parameters.resolution;
-  if (typeof parameters?.voice === "string" && voices.value.some(item => item.id === parameters.voice)) voice.value = parameters.voice;
+  if (isAudio.value && typeof parameters?.voice === "string") {
+    voice.value = voices.value.some(item => item.id === parameters.voice) ? parameters.voice : "";
+  }
   if (typeof parameters?.speed === "number" && parameters.speed >= .6 && parameters.speed <= 1.5) speed.value = parameters.speed;
-  referenceURL.value = typeof parameters?.referenceUrl === "string" ? parameters.referenceUrl : "";
-  referenceName.value = referenceURL.value ? "历史参考图" : "";
+  if (!isCanvasTool.value) {
+    referenceURL.value = typeof parameters?.referenceUrl === "string" ? parameters.referenceUrl : "";
+    referenceName.value = referenceURL.value ? "历史参考图" : "";
+  }
   uploadError.value = "";
   activeJob.value = null;
   actionError.value = "";
@@ -457,7 +567,14 @@ function scheduleEstimate() {
 }
 
 async function refreshEstimate() {
-  if (!tool.value || disposed || isVoiceClone.value) return;
+  if (!tool.value || disposed) return;
+  if (isVoiceClone.value && !library.value?.enabled || isAudio.value && !isVoiceClone.value && !selectedVoice.value) {
+    estimateVersion++;
+    estimate.value = null;
+    estimating.value = false;
+    estimateError.value = "";
+    return;
+  }
   const version = ++estimateVersion;
   if (estimateTimer) window.clearTimeout(estimateTimer);
   estimating.value = true;
@@ -466,7 +583,7 @@ async function refreshEstimate() {
     const result = await api.post<JobEstimate>("/api/v1/jobs/estimate", {
       tool: tool.value.key,
       prompt: isChat.value ? chatInput.value.trim() : prompt.value.trim() || defaultPrompt.value,
-      parameters: jobParameters.value,
+      parameters: isVoiceClone.value ? {} : jobParameters.value,
     });
     if (!disposed && version === estimateVersion) estimate.value = result;
   } catch (error) {
@@ -530,16 +647,21 @@ function reloadMedia() {
 
 function clearOutput() {
   results.value = [];
+  recentVoice.value = "";
   textResult.value = "";
   audioUrl.value = "";
   videoUrl.value = "";
   resultJobID.value = "";
   imagePreview.value = "";
+  comparisonSource.value = "";
+  comparisonIndex.value = -1;
+  localResult.value = false;
   reloadMedia();
 }
 
 function applyOutput(job: Job) {
   results.value = historyImages(job);
+  recentVoice.value = typeof job.output?.voiceId === "string" ? job.output.voiceId : "";
   textResult.value = historyText(job);
   audioUrl.value = typeof job.output?.audioUrl === "string" ? job.output.audioUrl : "";
   const mimeType = job.output?.mimeType;
@@ -547,6 +669,10 @@ function applyOutput(job: Job) {
   const video = job.output?.videoUrl ?? job.output?.clipUrl;
   videoUrl.value = typeof video === "string" ? video : "";
   resultJobID.value = job.id;
+  const parameters = job.input?.parameters as Record<string, unknown> | undefined;
+  comparisonSource.value = isCanvasTool.value && typeof parameters?.referenceUrl === "string" ? parameters.referenceUrl : "";
+  comparisonIndex.value = -1;
+  localResult.value = job.output?.mode === "local-preview";
   reloadMedia();
 }
 
@@ -563,6 +689,10 @@ async function observeJob(job: Job, version: number, key: string, chatIndex?: nu
     activeJob.value = finished;
     applyOutput(finished);
     rememberJob(key, "");
+    if (key === "voice-clone") {
+      recorder.value?.reset();
+      void loadVoiceLibrary();
+    }
     if (chatIndex !== undefined) {
       chatMessages.value[chatIndex] = { role: "assistant", content: historyText(finished) || "任务已完成，可在任务详情中查看结果。" };
     }
@@ -576,6 +706,10 @@ async function observeJob(job: Job, version: number, key: string, chatIndex?: nu
     observationInterrupted.value = !terminal;
     if (terminal) {
       rememberJob(key, "");
+      if (key === "voice-clone") {
+        recorder.value?.reset();
+        void loadVoiceLibrary();
+      }
       void loadHistory();
     } else {
       reconnectID.value = job.id;
@@ -631,6 +765,15 @@ async function resumeJob(id = reconnectID.value || activeJob.value?.id || "") {
     await observeJob(job, version, key, chatIndex);
   } catch (error) {
     if (disposed || version !== runVersion) return;
+    if (error instanceof ApiError && error.status === 404) {
+      rememberJob(key, "");
+      reconnectID.value = "";
+      activeJob.value = null;
+      pendingReplyIndex = undefined;
+      if (key === "voice-clone") recorder.value?.reset();
+      actionError.value = "原任务已删除或不可用，可在任务中心核对其他记录。";
+      return;
+    }
     actionError.value = formatApiError(error);
     observationInterrupted.value = true;
   } finally {
@@ -641,11 +784,12 @@ async function resumeJob(id = reconnectID.value || activeJob.value?.id || "") {
   }
 }
 
-async function runJob(inputPrompt: string, chatIndex?: number) {
+async function runJob(inputPrompt: string, chatIndex?: number, prepared?: Record<string, unknown> | FormData) {
   if (!tool.value || locked.value || !estimate.value?.canRun || estimating.value) return;
   const key = tool.value.key;
   const ownerID = session.user?.id || 'current';
   const version = ++runVersion;
+  const usingOriginalKey = Boolean(pendingRequestKey.value);
   generating.value = true; chatSending.value = isChat.value;
   actionError.value = ""; activeJob.value = null;
   pendingReplyIndex = undefined;
@@ -660,23 +804,35 @@ async function runJob(inputPrompt: string, chatIndex?: number) {
     return;
   }
   const requestKey = pendingRequestKey.value;
+  const expectedCost = estimate.value.cost;
+  const submittedParameters = prepared instanceof FormData ? undefined : { ...(prepared ?? jobParameters.value) };
   try {
     rememberRequest(key, requestKey, ownerID);
-    const job = await api.post<Job>(`/api/v1/tools/${encodeURIComponent(key)}/runs`, {
+    const body = prepared instanceof FormData ? prepared : {
       requestKey,
       prompt: inputPrompt,
-      parameters: jobParameters.value,
-    });
+      expectedCost,
+      parameters: submittedParameters,
+    };
+    if (body instanceof FormData) body.set("requestKey", requestKey);
+    const job = await api.post<Job>(`/api/v1/tools/${encodeURIComponent(key)}/runs`, body);
     if (!job || typeof job.id !== "string" || !job.id.trim()) throw new ApiError("生成响应缺少任务标识，请查询原任务", 200, 1504);
-    if (!disposed && version === runVersion && pendingRequestKey.value === requestKey) pendingRequestKey.value = "";
+    if (!disposed && version === runVersion && pendingRequestKey.value === requestKey) {
+      pendingRequestKey.value = "";
+      pendingInput.value = undefined;
+    }
     rememberRequest(key, "", ownerID);
     if (disposed || version !== runVersion) { rememberJob(key, job.id, ownerID); return; }
     await observeJob(job, version, key, chatIndex);
   } catch (error) {
     if (!disposed && version === runVersion) {
       actionError.value = formatApiError(error);
-      submissionUnconfirmed.value = !(error instanceof ApiError) || error.commitUnconfirmed;
+      submissionUnconfirmed.value = usingOriginalKey || !(error instanceof ApiError) || error.commitUnconfirmed;
       if (!submissionUnconfirmed.value) { pendingRequestKey.value = ""; rememberRequest(key, "", ownerID); }
+      // 只在当前页面保留可复用的普通表单，录音和原图字节不进入恢复存储。
+      pendingInput.value = submissionUnconfirmed.value && submittedParameters
+        ? { prompt: inputPrompt, parameters: submittedParameters, cost: expectedCost }
+        : undefined;
       historyChecked.value = false;
       if (chatIndex !== undefined) {
         if (submissionUnconfirmed.value) pendingReplyIndex = chatIndex;
@@ -691,8 +847,25 @@ async function runJob(inputPrompt: string, chatIndex?: number) {
 
 async function generate() {
   if (!tool.value || !canGenerate.value) return;
+  let parameters: Record<string, unknown> | undefined;
+  if (isCanvasTool.value) {
+    const board = workbench.value;
+    if (!board) return;
+    const version = loadVersion;
+    uploadError.value = "";
+    uploading.value = true;
+    try {
+      parameters = { style: style.value, count: count.value, ...await board.prepare() };
+    } catch (error) {
+      if (!disposed && version === loadVersion) uploadError.value = formatApiError(error);
+      return;
+    } finally {
+      if (!disposed && version === loadVersion) uploading.value = false;
+    }
+    if (disposed || version !== loadVersion) return;
+  }
   void nextTick(() => resultHeading.value?.focus());
-  await runJob(prompt.value.trim() || defaultPrompt.value);
+  await runJob(prompt.value.trim() || defaultPrompt.value, undefined, parameters);
 }
 
 async function sendChat(message?: string) {
@@ -721,10 +894,27 @@ function clearChat() {
   clearOutput();
   void nextTick(() => promptInput.value?.focus());
 }
-function allowAfterReview() {
-  if (!historyChecked.value || pendingRequestKey.value) return;
+async function replaySubmission() {
+  const original = pendingInput.value;
+  if (!original || !historyChecked.value || historyLoading.value || !pendingRequestKey.value ||
+      !estimate.value?.canRun || estimating.value || estimate.value.cost !== original.cost) return;
+  const chatIndex = pendingReplyIndex;
   submissionUnconfirmed.value = false;
+  historyChecked.value = false;
+  await runJob(original.prompt, chatIndex, original.parameters);
+}
+
+async function allowAfterReview() {
+  if (!tool.value || !historyChecked.value || historyLoading.value || !pendingRequestKey.value) return;
+  const key = pendingRequestKey.value;
+  // 结束核对前再查一次。即便此前请求仍在提交，下次操作也只能占用同一幂等键。
+  if (!await loadHistory() || disposed || key !== pendingRequestKey.value) return;
+  pendingReplyIndex = undefined;
+  pendingInput.value = undefined;
+  submissionUnconfirmed.value = false;
+  historyChecked.value = false;
   actionError.value = "";
+  if (isVoiceClone.value) recorder.value?.reset();
 }
 
 function speakText(text: string) {
@@ -772,6 +962,7 @@ async function copyText(value: string) {
 }
 
 watch([() => route.params.key, () => session.user?.id], load);
+watch(() => route.query.voice, useRequestedVoice);
 watch([prompt, chatInput, ratio, count, style, voice, speed, duration, resolution, referenceURL], scheduleEstimate, { flush: "sync" });
 onMounted(load);
 onBeforeUnmount(() => {
@@ -804,12 +995,16 @@ onBeforeUnmount(() => {
       </div>
       <div class="tool-head-actions">
         <RouterLink class="balance-note" to="/billing"><AppIcon name="credit" :size="17" /> {{ session.formattedBalance }} 可用积分</RouterLink>
-        <span v-if="!isVoiceClone" class="tool-cost" :class="{ 'estimate-blocked': estimateError || (estimate && !estimate.canRun) }" role="status">
+        <span v-if="!isVoiceClone || library?.enabled" class="tool-cost" :class="{ 'estimate-blocked': estimateError || (estimate && !estimate.canRun) }" role="status">
           {{ estimating ? "正在预估…" : cost !== undefined ? `本次预计 ${cost} 积分` : "积分暂不可用" }}
         </span>
       </div>
     </header>
 
+    <div v-if="pendingRequestKey && !submissionUnconfirmed && !generating" class="tool-feedback" role="status">
+      <span>本次编辑沿用原请求标识。若原任务已受理，可直接查看原记录。</span>
+      <button class="text-button" :disabled="historyLoading" @click="loadHistory">查询原任务</button>
+    </div>
     <div v-if="catalogError" class="tool-feedback" role="alert">
       <span>{{ catalogError }}</span>
       <button class="text-button" :disabled="catalogLoading" @click="loadCatalog()">{{ catalogLoading ? "加载中…" : "重新加载" }}</button>
@@ -824,7 +1019,8 @@ onBeforeUnmount(() => {
       <button class="text-button" :disabled="estimating" @click="refreshEstimate">重新预估</button>
     </div>
 
-    <section :class="isChat ? 'chat-workspace' : 'generator-workspace'">
+    <section :class="[{ 'with-board': isCanvasTool }, isChat ? 'chat-workspace' : 'generator-workspace']">
+      <ImageWorkbench v-if="isCanvasTool" :key="tool.key" ref="workbench" :tool="tool.key" :disabled="locked" />
       <div v-if="isChat" class="chat-main">
         <div class="chat-toolbar">
           <h3>创作对话</h3>
@@ -870,14 +1066,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <section v-else-if="isVoiceClone" class="generator-panel voice-availability" aria-labelledby="voice-status">
-        <ToolArtwork class="voice-art" tool-key="voice-clone">
-          <AppIcon name="mic" :size="32" />
-        </ToolArtwork>
-        <h3 id="voice-status">语音克隆暂未开放</h3>
-        <p>克隆音色需要本人录音和授权。为故事配旁白时，可以先选用已有音色，调整语速并试听。</p>
-        <RouterLink to="/tools/tts" class="primary-button">使用语音合成 <AppIcon name="chevron-right" :size="16" /></RouterLink>
-      </section>
+      <VoiceRecorder
+        v-else-if="isVoiceClone && library" ref="recorder"
+        :policy="library" :disabled="locked || voiceLoading" :estimating="estimating"
+        :cost="cost" :can-submit="!!estimate?.canRun" @submit="createVoice"
+      />
 
       <div v-else class="generator-panel">
         <fieldset class="tool-input-fields" :disabled="locked" aria-labelledby="input-title">
@@ -916,8 +1109,8 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="isImageTool || isVideo" class="generator-section">
-            <div class="generator-section-head"><h3>画面设置</h3></div>
-            <div class="reference-controls">
+            <div class="generator-section-head"><h3>{{ isCanvasTool ? "生成设置" : "画面设置" }}</h3></div>
+            <div v-if="!isCanvasTool" class="reference-controls">
               <button class="reference-upload" type="button" :aria-busy="uploading" @click="referenceInput?.click()">
                 <img v-if="referenceURL" v-media-src="referenceURL" alt="参考图" />
                 <AppIcon v-else name="upload" :size="21" />
@@ -933,9 +1126,9 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="uploadError" class="tool-feedback error" role="alert">
               <span>{{ uploadError }}</span>
-              <button class="text-button" @click="referenceInput?.click()">重新选择图片</button>
+              <button v-if="!isCanvasTool" class="text-button" @click="referenceInput?.click()">重新选择图片</button>
             </div>
-            <div class="field compact">
+            <div v-if="!isCanvasTool" class="field compact">
               <span>画面比例</span>
               <div class="ratio-grid compact-ratios" role="group" aria-label="画面比例">
                 <button v-for="item in ratios" :key="item" :aria-pressed="ratio === item" :class="{ active: ratio === item }" @click="ratio = item">
@@ -981,7 +1174,7 @@ onBeforeUnmount(() => {
             <label class="field compact">
               <span>音色</span>
               <select v-model="voice" :disabled="!voices.length">
-                <option v-if="!voices.length" :value="voice">暂无可选音色</option>
+                <option v-if="!voice || !voices.length" value="" disabled>{{ voices.length ? "请重新选择音色" : "暂无可选音色" }}</option>
                 <option v-for="item in voices" :key="item.id" :value="item.id">{{ item.name }} · {{ item.style }}</option>
               </select>
             </label>
@@ -992,11 +1185,15 @@ onBeforeUnmount(() => {
             <button class="voice-preview-button soft" :disabled="!prompt.trim()" @click="speakText(prompt)">
               <AppIcon name="play" :size="16" /> 使用浏览器音色试听
             </button>
+            <RouterLink class="text-button" to="/tools/voice-clone">管理个人音色 <AppIcon name="chevron-right" :size="15" /></RouterLink>
           </div>
         </fieldset>
+        <p v-if="isCanvasTool && estimate?.localPreview" class="preview-note">
+          本地预览免费，按线条、颜色与周围像素处理画面。
+        </p>
         <button class="generator-submit" :disabled="!canGenerate" aria-describedby="generation-hint" @click="generate">
           <AppIcon :name="generating ? 'refresh' : 'sparkles'" :size="18" :class="{ spin: generating }" />
-          {{ generating ? "正在生成…" : formCopy.submit }}
+          {{ uploading && isCanvasTool ? "正在上传画布…" : generating ? "正在生成…" : formCopy.submit }}
           <span>{{ estimating ? "计算中…" : cost !== undefined ? `${cost} 积分` : '暂不可用' }}</span>
         </button>
         <p id="generation-hint" class="generation-hint">{{ inputHint }}</p>
@@ -1021,6 +1218,7 @@ onBeforeUnmount(() => {
         <div v-if="retryableJob" class="tool-feedback error task-recovery" role="alert">
           <strong>{{ retryableJob.status === "canceled" ? "任务已取消" : "生成失败" }}</strong>
           <span v-if="retryableJob.error">{{ retryableJob.error }}</span>
+          <span v-if="isVoiceClone">本次录音授权已结束。请重新确认授权并录制声音。</span>
           <div class="recovery-links">
             <RouterLink class="secondary-button" :to="{ path: '/jobs', query: { job: retryableJob.id } }">
               {{ isVoiceClone ? "查看任务详情" : "去任务中心重试" }} <AppIcon name="chevron-right" :size="15" />
@@ -1038,13 +1236,24 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="submissionUnconfirmed" class="recovery-links">
             <button class="secondary-button" :disabled="historyLoading" @click="loadHistory">查询最新记录</button>
-            <button v-if="historyChecked && !pendingRequestKey" class="secondary-button" @click="allowAfterReview">已核对，返回编辑</button>
+            <button
+              v-if="historyChecked && pendingInput && estimate?.canRun && estimate.cost === pendingInput.cost"
+              class="secondary-button" :disabled="historyLoading || estimating" @click="replaySubmission"
+            >用原请求重试</button>
+            <RouterLink class="text-button" to="/jobs">查看任务中心</RouterLink>
+            <button v-if="historyChecked && (!pendingInput || estimate?.cost !== pendingInput.cost || !estimate?.canRun)" class="text-button" :disabled="historyLoading || estimating" @click="allowAfterReview">核对后沿用原请求编辑</button>
           </div>
         </div>
 
         <template v-if="!isChat">
           <p v-if="hasResult && previousOutput" class="previous-output">上次生成结果</p>
-          <div v-if="hasResult" :key="mediaVersion" class="result-media" @error.capture="mediaError = true">
+          <p v-if="hasResult && localResult" class="preview-note">本地预览</p>
+          <PersonalVoices
+            v-if="isVoiceClone && library" v-model:saving="voiceSaving"
+            :library="library" :recent-id="recentVoice" :disabled="locked && !voiceSaving"
+            :refreshing="voiceLoading" :error="libraryError" @refresh="loadVoiceLibrary()" @revoked="voiceRevoked"
+          />
+          <div v-if="hasResult && !recentVoice" :key="mediaVersion" class="result-media" @error.capture="mediaError = true">
             <div v-if="mediaError" class="tool-feedback error" role="alert">
               <span>部分文件预览失败。</span>
               <button class="text-button" @click="reloadMedia">重新加载预览</button>
@@ -1054,11 +1263,15 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="results.length" class="result-image-grid" :class="{ single: results.length === 1 }">
               <figure v-for="(image, index) in results" :key="index">
-                <button class="result-image-open" :aria-label="`放大查看方案 ${index + 1}`" @click="imagePreview = image">
+                <ImageComparison v-if="comparisonIndex === index" :before="comparisonSource" :after="image" :index="index" />
+                <button v-else class="result-image-open" :aria-label="`放大查看方案 ${index + 1}`" @click="imagePreview = image">
                   <img v-media-src="image" :alt="`生成结果 ${index + 1}`" />
                 </button>
                 <figcaption>
                   <span>方案 {{ index + 1 }}</span>
+                  <button v-if="comparisonSource" :aria-pressed="comparisonIndex === index" @click="comparisonIndex = comparisonIndex === index ? -1 : index">
+                    {{ comparisonIndex === index ? "结束对比" : "对比原图" }}
+                  </button>
                   <button :disabled="Boolean(downloading)" @click="download(image, index)">
                     <AppIcon name="download" :size="15" /> {{ downloading === image ? "下载中…" : "下载" }}
                   </button>
@@ -1086,7 +1299,7 @@ onBeforeUnmount(() => {
               </RouterLink>
             </template>
             <template v-else-if="!prompt.trim() && examples.length">
-              <ToolArtwork class="example-art" :tool-key="tool.key">
+              <ToolArtwork v-if="!isCanvasTool" class="example-art" :tool-key="tool.key">
                 <AppIcon :name="toolIcon()" :size="26" />
               </ToolArtwork>
               <div class="example-copy">

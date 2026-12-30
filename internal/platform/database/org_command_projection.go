@@ -32,9 +32,10 @@ func requireOrgCommandProjection(ctx context.Context, tx pgx.Tx) error {
 
 func backfillOrgCommandProjection(ctx context.Context, tx pgx.Tx, payload []byte, initial bool) error {
 	var current struct {
-		Classes    map[string]*education.ClassGroup     `json:"classes"`
-		Members    map[string]*identity.OrgMember       `json:"orgMembers"`
-		Operations map[string]*orgadmin.StoredOperation `json:"orgOperations"`
+		Organizations map[string]*identity.Organization    `json:"organizations"`
+		Classes       map[string]*education.ClassGroup     `json:"classes"`
+		Members       map[string]*identity.OrgMember       `json:"orgMembers"`
+		Operations    map[string]*orgadmin.StoredOperation `json:"orgOperations"`
 	}
 	if err := json.Unmarshal(payload, &current); err != nil {
 		return err
@@ -71,7 +72,7 @@ func backfillOrgCommandProjection(ctx context.Context, tx pgx.Tx, payload []byte
 			}
 		}
 	}
-	if err := syncOrgCommandReceiptProjection(ctx, tx, current.Operations, initial); err != nil {
+	if err := syncOrgCommandReceiptProjection(ctx, tx, current.Organizations, current.Operations, initial); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE application_state SET org_command_projection_version=1 WHERE id=$1`, applicationStateID)
@@ -125,69 +126,85 @@ func setClassCourseOrder(ctx context.Context, tx pgx.Tx, classID string, ids []s
 	return nil
 }
 
-func syncOrgCommandReceiptProjection(ctx context.Context, tx pgx.Tx, operations map[string]*orgadmin.StoredOperation, initial bool) error {
-	keys := []string{}
+func syncOrgCommandReceiptProjection(ctx context.Context, tx pgx.Tx, organizations map[string]*identity.Organization, operations map[string]*orgadmin.StoredOperation, initial bool) error {
+	byOrganization := make(map[string][]*orgadmin.StoredOperation)
 	for _, key := range sortedIDs(operations) {
 		value := operations[key]
-		if value == nil || key != value.OrganizationID+":"+value.ActorID+":"+value.RequestKey {
+		if value == nil || value.OrganizationID == "" || organizations[value.OrganizationID] == nil || key != value.OrganizationID+":"+value.ActorID+":"+value.RequestKey {
 			return errors.New("institution original operation key is invalid")
 		}
-		keys = append(keys, key)
-		var body []byte
-		if err := tx.QueryRow(ctx, `SELECT to_jsonb(source) FROM org_operation_requests source WHERE organization_id=$1 AND actor_id=$2 AND request_key=$3`, value.OrganizationID, value.ActorID, value.RequestKey).Scan(&body); err != nil {
+		byOrganization[value.OrganizationID] = append(byOrganization[value.OrganizationID], value)
+	}
+	// 回执表始终启用机构隔离。按机构核对原始记录和总数，不能沿用上一个投影留下的机构。
+	for _, organizationID := range sortedIDs(organizations) {
+		if err := setOwnerContext(ctx, tx, "", organizationID); err != nil {
 			return err
 		}
-		current, err := decodeDomainRow[orgadmin.StoredOperation](body, nil)
+		receipts := byOrganization[organizationID]
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM org_operation_requests WHERE organization_id=$1`, organizationID).Scan(&count); err != nil {
+			return err
+		}
+		if count != len(receipts) {
+			return errors.New("institution command projection would discard original SQL evidence")
+		}
+		for _, value := range receipts {
+			if err := checkOrgCommandReceipt(ctx, tx, value, initial); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkOrgCommandReceipt(ctx context.Context, tx pgx.Tx, value *orgadmin.StoredOperation, initial bool) error {
+	var body []byte
+	if err := tx.QueryRow(ctx, `SELECT to_jsonb(source) FROM org_operation_requests source WHERE organization_id=$1 AND actor_id=$2 AND request_key=$3`, value.OrganizationID, value.ActorID, value.RequestKey).Scan(&body); err != nil {
+		return err
+	}
+	current, err := decodeDomainRow[orgadmin.StoredOperation](body, nil)
+	if err != nil {
+		return err
+	}
+	if string(current.Result) == "null" {
+		current.Result = nil
+	}
+	candidate := *value
+	if string(candidate.Result) == "null" {
+		candidate.Result = nil
+	}
+	if !current.CreatedAt.Equal(candidate.CreatedAt.Truncate(time.Microsecond)) {
+		if !current.CreatedAt.Equal(candidate.CreatedAt) {
+			return errors.New("institution receipt original timestamp conflicts")
+		}
+	}
+	current.CreatedAt = candidate.CreatedAt
+	var currentResult, candidateResult any
+	if len(current.Result) > 0 {
+		if err := json.Unmarshal(current.Result, &currentResult); err != nil {
+			return err
+		}
+	}
+	if len(candidate.Result) > 0 {
+		if err := json.Unmarshal(candidate.Result, &candidateResult); err != nil {
+			return err
+		}
+	}
+	if !reflect.DeepEqual(currentResult, candidateResult) {
+		return errors.New("institution receipt frozen result conflicts")
+	}
+	current.Result, candidate.Result = nil, nil
+	if !reflect.DeepEqual(current, candidate) {
+		return errors.New("institution receipt source or frozen result conflicts")
+	}
+	if initial {
+		metadata, err := json.Marshal(timestampsFromFields(map[string]any{"created_at": value.CreatedAt}))
 		if err != nil {
 			return err
 		}
-		if string(current.Result) == "null" {
-			current.Result = nil
+		if _, err := tx.Exec(ctx, `UPDATE org_operation_requests SET source_timestamps=$4::jsonb WHERE organization_id=$1 AND actor_id=$2 AND request_key=$3 AND source_timestamps='{}'::jsonb`, value.OrganizationID, value.ActorID, value.RequestKey, string(metadata)); err != nil {
+			return err
 		}
-		candidate := *value
-		if string(candidate.Result) == "null" {
-			candidate.Result = nil
-		}
-		if !current.CreatedAt.Equal(candidate.CreatedAt.Truncate(time.Microsecond)) {
-			if !current.CreatedAt.Equal(candidate.CreatedAt) {
-				return errors.New("institution receipt original timestamp conflicts")
-			}
-		}
-		current.CreatedAt = candidate.CreatedAt
-		var currentResult, candidateResult any
-		if len(current.Result) > 0 {
-			if err := json.Unmarshal(current.Result, &currentResult); err != nil {
-				return err
-			}
-		}
-		if len(candidate.Result) > 0 {
-			if err := json.Unmarshal(candidate.Result, &candidateResult); err != nil {
-				return err
-			}
-		}
-		if !reflect.DeepEqual(currentResult, candidateResult) {
-			return errors.New("institution receipt frozen result conflicts")
-		}
-		current.Result, candidate.Result = nil, nil
-		if !reflect.DeepEqual(current, candidate) {
-			return errors.New("institution receipt source or frozen result conflicts")
-		}
-		if initial {
-			metadata, err := json.Marshal(timestampsFromFields(map[string]any{"created_at": value.CreatedAt}))
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE org_operation_requests SET source_timestamps=$4::jsonb WHERE organization_id=$1 AND actor_id=$2 AND request_key=$3 AND source_timestamps='{}'::jsonb`, value.OrganizationID, value.ActorID, value.RequestKey, string(metadata)); err != nil {
-				return err
-			}
-		}
-	}
-	var extra bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM org_operation_requests WHERE NOT(organization_id||':'||actor_id||':'||request_key=ANY($1::text[])))`, keys).Scan(&extra); err != nil {
-		return err
-	}
-	if extra {
-		return errors.New("institution command projection would discard original SQL evidence")
 	}
 	return nil
 }

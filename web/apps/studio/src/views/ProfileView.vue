@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { ApiError, formatApiError } from "@starpage/api-client";
+import { ApiError, createRequestKey, formatApiError } from "@starpage/api-client";
 
 import AppIcon from "../components/AppIcon.vue";
 import { api, downloadPrivateFile, SITE_BASE_URL } from "../lib/api";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import type { Artifact, Notification, PointAccount, ProfileResponse, User } from "../types";
+import { smsUnconfirmed, useSmsCode } from "./account/useSmsCode";
 
 type Tab = "profile" | "notifications" | "agreements" | "guardian" | "privacy" | "feedback" | "sessions";
 type DeletionRequest = {
@@ -71,20 +72,16 @@ const exportingData = ref(false);
 const exportError = ref("");
 const deletionSubmitting = ref(false);
 const showDeletionPassword = ref(false);
-const guardianCodeSending = ref(false);
-const guardianCodeCountdown = ref(0);
 const guardianSubmitting = ref(false);
-const guardianDevCode = ref("");
+const guardianSendError = ref("");
 const form = reactive({ nickname: "", bio: "", email: "", kidMode: false, preferredContentLanguage: "zh-CN", exportWatermark: "" });
 const dirty = computed(() => savedForm.value !== "" && JSON.stringify(form) !== savedForm.value);
 const feedback = reactive({ content: "", contact: "" });
 const deletionForm = reactive({ password: "", reason: "", confirmed: false });
 const guardianForm = reactive({
   guardianName: "",
-  guardianPhone: "",
   relationship: "parent",
   scopes: ["data_processing", "publish", "voice_clone"] as string[],
-  code: "",
   policyVersion: "",
 });
 const guardianScopeLabels: Record<string, string> = {
@@ -98,7 +95,6 @@ const guardianRelationshipLabels: Record<string, string> = {
   teacher: "教师",
   school: "学校/机构",
 };
-let guardianCodeTimer: number | undefined;
 let disposed = false;
 const tabs: Array<{ key: Tab; label: string; icon: string }> = [
   { key: "profile", label: "个人资料", icon: "user" },
@@ -114,7 +110,18 @@ const user = computed(() => profile.value?.user ?? session.user);
 const avatarUrl = computed(() => user.value?.avatarUrl || "");
 const loadedAvatar = ref("");
 const initial = computed(() => Array.from(user.value?.nickname?.trim() || "星")[0]);
-const isProtectedMinor = computed(() => Boolean(user.value?.minor || user.value?.kidMode));
+const guardianUserId = computed(() => session.signedIn && session.user && session.user.id === user.value?.id &&
+  (session.user.minor || session.user.kidMode) ? session.user.id : "");
+const isProtectedMinor = computed(() => !!guardianUserId.value);
+const guardianBlocked = computed(() => !isProtectedMinor.value || activeTab.value !== "guardian" ||
+  !resourceLoaded.guardian || resourceBusy.guardian || !!resourceErrors.guardian ||
+  guardianSubmitting.value || guardianUnconfirmed.value);
+const {
+  phone: guardianPhone, validPhone: validGuardianPhone, code: guardianCode, devCode: guardianDevCode,
+  sending: guardianCodeSending, restoring: guardianRestoring, countdown: guardianCodeCountdown, retryPending: guardianRetryPending,
+  message: guardianCodeMessage, retryNotice: guardianRetryNotice, send: sendGuardianCode, clearCode: clearGuardianCode,
+} = useSmsCode("guardian", () => guardianBlocked.value || guardianConsent.value?.status === "active", guardianSendError);
+const sameGuardianPhone = computed(() => validGuardianPhone.value && guardianPhone.value.trim() === user.value?.phone);
 const visibleTabs = computed(() => tabs.filter((tab) => tab.key !== "guardian" || isProtectedMinor.value));
 const tabLabel = computed(() => tabs.find((tab) => tab.key === activeTab.value)?.label);
 const account = computed(() => profile.value?.account ?? session.account);
@@ -151,6 +158,8 @@ function applyUser(value: User) {
 
 async function loadResource(key: Resource): Promise<boolean> {
   if (disposed) return false;
+  if (key === "guardian" && (!isProtectedMinor.value || resourceBusy.guardian ||
+    (resourceLoaded.guardian && (guardianSubmitting.value || guardianCodeSending.value)))) return false;
   const version = ++resourceVersion[key];
   const generation = session.generation;
   resourceBusy[key] = true;
@@ -178,7 +187,11 @@ async function loadResource(key: Resource): Promise<boolean> {
       deletion.value = data as DeletionRequest | null;
       deletionUnconfirmed.value = false;
     } else if (key === "guardian") {
-      guardianConsent.value = data as GuardianConsent | null;
+      const consent = data as GuardianConsent | null;
+      if (consent !== null && (consent?.minorUserId !== guardianUserId.value || consent.status !== "active")) {
+        throw new Error("无法确认当前账号的监护授权，请重新查询。");
+      }
+      guardianConsent.value = consent;
       guardianUnconfirmed.value = false;
     }
     if (key !== "profile") actionErrors[key] = "";
@@ -341,7 +354,7 @@ async function exportData() {
     const artifact = await api.post<Artifact>("/api/v1/me/data-export");
     if (disposed) return;
     if (!artifact?.url) throw new Error("数据包尚未返回可下载文件，请稍后重试。");
-    await downloadPrivateFile(artifact.url, artifact.name || "starpage-personal-data.json");
+    await downloadPrivateFile(artifact.url, artifact.name || "starpage-personal-data.json", artifact);
     toast.success("个人数据导出已生成，下载链接 7 天内有效");
   } catch (error) {
     if (disposed) return;
@@ -402,72 +415,71 @@ async function cancelDeletion() {
   }
 }
 
-async function requestGuardianCode() {
-  if (guardianCodeSending.value || guardianSubmitting.value || guardianUnconfirmed.value || guardianCodeCountdown.value > 0) return;
-  if (!/^1[3-9][0-9]{9}$/.test(guardianForm.guardianPhone.trim())) {
-    toast.info("请先填写有效的监护人手机号");
-    return;
-  }
-  guardianCodeSending.value = true;
+function requestGuardianCode() {
+  if (guardianBlocked.value || guardianCodeSending.value || guardianCodeCountdown.value || guardianConsent.value?.status === "active") return;
+  if (!validGuardianPhone.value || sameGuardianPhone.value) return;
   actionErrors.guardian = "";
-  const sentPhone = guardianForm.guardianPhone.trim();
-  try {
-    const result = await api.post<{ devCode?: string }>("/api/v1/me/guardian-consent/request-code", {
-      guardianPhone: sentPhone,
-    });
-    if (disposed) return;
-    guardianDevCode.value = guardianForm.guardianPhone.trim() === sentPhone ? result.devCode || "" : "";
-    guardianCodeCountdown.value = 60;
-    if (guardianCodeTimer) window.clearInterval(guardianCodeTimer);
-    guardianCodeTimer = window.setInterval(() => {
-      guardianCodeCountdown.value = Math.max(0, guardianCodeCountdown.value - 1);
-      if (guardianCodeCountdown.value === 0 && guardianCodeTimer) {
-        window.clearInterval(guardianCodeTimer);
-        guardianCodeTimer = undefined;
-      }
-    }, 1000);
-    toast.success(result.devCode ? "当前为开发环境，请使用测试验证码" : "验证码已发送给监护人");
-  } catch (error) {
-    actionFailed("guardian", error);
-  } finally {
-    guardianCodeSending.value = false;
-  }
+  return sendGuardianCode();
 }
 
 async function submitGuardianConsent() {
-  if (guardianSubmitting.value || guardianCodeSending.value || guardianUnconfirmed.value || !resourceLoaded.guardian) return;
-  if (!guardianForm.guardianName.trim() || !/^[0-9]{6}$/.test(guardianForm.code.trim()) || !/^1[0-9]{10}$/.test(guardianForm.guardianPhone.trim()) || !guardianForm.policyVersion || guardianForm.scopes.length === 0) {
-    toast.info("请完整填写监护人信息和验证码，并至少选择一项授权");
+  if (guardianBlocked.value || guardianCodeSending.value || guardianConsent.value?.status === "active") return;
+  const guardianName = guardianForm.guardianName.trim();
+  const code = guardianCode.value.trim();
+  if (!guardianName || [...guardianName].length > 30 || !validGuardianPhone.value || sameGuardianPhone.value ||
+    !/^[0-9]{6}$/.test(code) || !guardianForm.policyVersion || guardianForm.scopes.length === 0) {
+    toast.info("请填写有效的监护人信息和 6 位数字验证码，并至少选择一项授权");
     return;
   }
+  const generation = session.generation;
   guardianSubmitting.value = true;
   invalidate("guardian");
+  guardianSendError.value = "";
+  guardianCodeMessage.value = "";
   actionErrors.guardian = "";
   try {
-    const result = await api.post<GuardianConsent>("/api/v1/me/guardian-consent", { ...guardianForm, scopes: [...guardianForm.scopes] });
-    if (disposed) return;
+    const result = await api.post<GuardianConsent>("/api/v1/me/guardian-consent", {
+      ...guardianForm, guardianName, guardianPhone: guardianPhone.value.trim(), code, scopes: [...guardianForm.scopes],
+    }, { headers: { "Idempotency-Key": createRequestKey() } });
+    if (disposed || generation !== session.generation || !isProtectedMinor.value) return;
+    if (result?.minorUserId !== guardianUserId.value || result.status !== "active") {
+      throw new ApiError("监护授权结果暂未确认", 201, 1504);
+    }
     guardianConsent.value = result;
     toast.success("监护授权已生效");
   } catch (error) {
-    guardianUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
-    actionFailed("guardian", error);
+    if (disposed || generation !== session.generation || !isProtectedMinor.value) return;
+    guardianUnconfirmed.value = smsUnconfirmed(error) || (error instanceof ApiError && error.status === 409);
+    if (guardianUnconfirmed.value) {
+      clearGuardianCode();
+      actionErrors.guardian = "监护授权结果暂未确认，请先查询授权状态，避免重复提交。";
+    } else {
+      if (error instanceof ApiError && error.status === 429) clearGuardianCode();
+      if (error instanceof ApiError && error.status === 400) guardianCode.value = "";
+      actionErrors.guardian = formatApiError(error);
+    }
   } finally {
     guardianSubmitting.value = false;
   }
 }
 
 async function revokeGuardianConsent() {
-  if (guardianSubmitting.value || guardianUnconfirmed.value) return;
+  if (guardianBlocked.value || guardianCodeSending.value || guardianConsent.value?.status !== "active") return;
   if (!window.confirm("撤销后，儿童账号将暂停公开发布、语音克隆和新增素材上传。确定继续吗？")) return;
+  const generation = session.generation;
   guardianSubmitting.value = true;
   invalidate("guardian");
   actionErrors.guardian = "";
   try {
     const result = await api.delete<GuardianConsent>("/api/v1/me/guardian-consent");
-    if (disposed) return;
+    if (disposed || generation !== session.generation || !isProtectedMinor.value) return;
+    if (result?.minorUserId !== guardianUserId.value || result.status !== "revoked") {
+      throw new ApiError("撤销结果暂未确认", 200, 1504);
+    }
     guardianConsent.value = result;
     toast.success("监护授权已撤销");
   } catch (error) {
+    if (disposed || generation !== session.generation || !isProtectedMinor.value) return;
     guardianUnconfirmed.value = error instanceof ApiError && error.commitUnconfirmed;
     actionFailed("guardian", error);
   } finally {
@@ -527,11 +539,6 @@ function setTab(tab: Tab) {
   void router.replace({ query: { ...route.query, tab } });
 }
 
-function clearGuardianCode() {
-  guardianForm.code = "";
-  guardianDevCode.value = "";
-}
-
 function agreementLink(title: string) { return `${SITE_BASE_URL}/${title.includes("隐私") ? "privacy" : "terms"}`; }
 
 watch(() => [route.query.tab, isProtectedMinor.value], () => {
@@ -548,9 +555,30 @@ watch(() => deletion.value?.status, (status) => {
     deletionForm.confirmed = false;
   }
 });
-watch(() => guardianForm.guardianPhone, clearGuardianCode, { flush: "sync" });
+watch(guardianUserId, (id) => {
+  invalidate("guardian");
+  resourceLoaded.guardian = false;
+  resourceErrors.guardian = "";
+  actionErrors.guardian = "";
+  guardianConsent.value = null;
+  guardianUnconfirmed.value = false;
+  guardianPhone.value = "";
+  guardianForm.guardianName = "";
+  guardianForm.relationship = "parent";
+  guardianForm.scopes = Object.keys(guardianScopeLabels);
+  guardianForm.policyVersion = "";
+  clearGuardianCode();
+  if (id) void loadResource("guardian");
+});
+watch(guardianPhone, () => {
+  guardianForm.policyVersion = "";
+  if (!guardianUnconfirmed.value) actionErrors.guardian = "";
+});
 watch(() => guardianConsent.value?.status, (status, previous) => {
-  if (status === "active") clearGuardianCode();
+  if (status === "active") {
+    clearGuardianCode();
+    guardianSendError.value = "";
+  }
   if (previous === "active" && status !== "active") guardianForm.policyVersion = "";
 });
 watch(() => actionErrors[activeTab.value], (message) => {
@@ -558,7 +586,7 @@ watch(() => actionErrors[activeTab.value], (message) => {
 }, { flush: "post" });
 
 onBeforeRouteLeave(() => {
-  if (saving.value || deletionSubmitting.value || guardianSubmitting.value) return false;
+  if (saving.value || deletionSubmitting.value || (guardianSubmitting.value && session.signedIn)) return false;
   return !dirty.value && !profileUnconfirmed.value || window.confirm("个人资料仍有未保存或未确认的修改，确定离开吗？");
 });
 
@@ -573,7 +601,6 @@ onBeforeUnmount(() => {
   disposed = true;
   resourceKeys.forEach(invalidate);
   window.removeEventListener("beforeunload", beforeUnload);
-  if (guardianCodeTimer) window.clearInterval(guardianCodeTimer);
 });
 </script>
 
@@ -858,8 +885,8 @@ onBeforeUnmount(() => {
         <section v-else-if="activeTab === 'guardian'" class="profile-card">
           <header class="profile-card-head">
             <h3>监护授权</h3>
-            <span class="profile-status" :class="{ pending: guardianConsent?.status !== 'active' }">
-              {{ guardianConsent?.status === "active" ? "授权生效中" : "尚未授权" }}
+            <span class="profile-status" :class="{ pending: guardianUnconfirmed || !!resourceErrors.guardian || guardianConsent?.status !== 'active' }">
+              {{ guardianUnconfirmed || resourceErrors.guardian ? "授权状态待确认" : guardianConsent?.status === "active" ? "授权生效中" : "尚未授权" }}
             </span>
           </header>
           <div v-if="!isProtectedMinor" class="small-empty">当前账号无需监护授权</div>
@@ -888,13 +915,13 @@ onBeforeUnmount(() => {
                 <h4>撤销后的影响</h4>
                 <p>暂停新的公开发布、语音克隆和素材上传。已公开作品会下架，草稿保留在作品管理中。</p>
               </div>
-              <button class="secondary-button" :disabled="guardianSubmitting || guardianUnconfirmed" @click="revokeGuardianConsent">
+              <button class="secondary-button" :disabled="guardianBlocked || guardianCodeSending" @click="revokeGuardianConsent">
                 {{ guardianSubmitting ? "撤销中…" : "撤销授权" }}
               </button>
             </div>
           </template>
           <form v-else aria-label="申请监护授权" @submit.prevent="submitGuardianConsent">
-            <fieldset class="guardian-form profile-fields" :disabled="guardianSubmitting || guardianCodeSending || guardianUnconfirmed">
+            <fieldset class="guardian-form profile-fields" :disabled="guardianBlocked || guardianCodeSending">
               <div class="guardian-gate-note">
                 <span class="profile-icon"><AppIcon name="users" :size="20" /></span>
                 <div>
@@ -915,9 +942,12 @@ onBeforeUnmount(() => {
                 </label>
                 <div class="field full">
                   <label for="guardian-phone">监护人手机号</label>
-                  <input id="guardian-phone" v-model="guardianForm.guardianPhone" type="tel" maxlength="11" required
+                  <input id="guardian-phone" v-model="guardianPhone" type="tel" inputmode="numeric" maxlength="11" required
+                    :aria-invalid="sameGuardianPhone || (!!guardianPhone && !validGuardianPhone)"
                     aria-describedby="guardian-phone-note" placeholder="11 位手机号" />
-                  <small id="guardian-phone-note" class="field-hint">验证码将发至此号码，请使用与儿童账号不同的手机号。</small>
+                  <small id="guardian-phone-note" class="field-hint">
+                    {{ sameGuardianPhone ? "监护人手机号不能与儿童账号手机号相同。" : guardianPhone && !validGuardianPhone ? "请输入有效的 11 位手机号。" : "验证码将发至此号码，请使用与儿童账号不同的手机号。" }}
+                  </small>
                 </div>
               </div>
               <div class="guardian-scope-picker" role="group" aria-labelledby="guardian-scope-heading">
@@ -936,18 +966,24 @@ onBeforeUnmount(() => {
               <div class="guardian-code-row">
                 <label class="field">
                   <span>验证码</span>
-                  <input v-model="guardianForm.code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required placeholder="6 位验证码" />
+                  <input v-model="guardianCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required
+                    placeholder="6 位验证码" @input="guardianSendError = ''; actionErrors.guardian = ''" />
                 </label>
-                <button class="secondary-button" type="button" :disabled="guardianCodeSending || guardianCodeCountdown > 0" @click="requestGuardianCode">
-                  {{ guardianCodeSending ? "发送中…" : guardianCodeCountdown > 0 ? guardianCodeCountdown + " 秒后重发" : "发送验证码" }}
+                <button class="secondary-button" type="button"
+                  :disabled="!validGuardianPhone || sameGuardianPhone || guardianRestoring || guardianCodeSending || guardianCodeCountdown > 0" @click="requestGuardianCode">
+                  {{ guardianCodeSending ? "发送中…" : guardianCodeCountdown > 0 ? guardianCodeCountdown + " 秒后重发" : guardianRetryPending ? "重试发送" : "发送验证码" }}
                 </button>
               </div>
+              <div v-if="guardianSendError || (guardianRetryNotice && !actionErrors.guardian)" class="profile-error" role="alert">
+                {{ guardianSendError || guardianRetryNotice }}
+              </div>
+              <small v-else-if="guardianCodeMessage" class="field-hint" role="status">{{ guardianCodeMessage }}</small>
               <div v-if="guardianDevCode" class="guardian-dev-code" role="status">开发环境验证码 <strong>{{ guardianDevCode }}</strong></div>
               <label class="guardian-confirm">
                 <input v-model="guardianForm.policyVersion" type="checkbox" true-value="2026-01" false-value="" required />
                 <span>监护人已阅读并同意《儿童与未成年人保护规则》《隐私政策》和 AIGC 内容规范，并确认上述授权范围。</span>
               </label>
-              <button class="primary-button" type="submit" :disabled="guardianSubmitting || !guardianForm.policyVersion || !guardianForm.scopes.length">
+              <button class="primary-button" type="submit" :disabled="guardianSubmitting || sameGuardianPhone || !guardianForm.policyVersion || !guardianForm.scopes.length">
                 {{ guardianSubmitting ? "验证中…" : "提交并验证授权" }}
               </button>
             </fieldset>

@@ -75,8 +75,7 @@ go run ./cmd/migrate
 `cmd/migrate` 按文件名顺序执行 `db/migrations` 中的 `-- +goose Up` 段，并在
 `schema_migrations` 表记录已执行文件。可使用 `-schema` 在独立 schema 中验证迁移。
 API 默认使用 `DATABASE_SCHEMA=public`。数据库按领域保存业务数据，`application_state` 仍参与兼容状态同步。支付、对象存储和模型供应商需要独立配置。
-`TTS_PROVIDER_URL`、供应商内容审核、短信/微信 Webhook、SMTP、快递与告警 Webhook 为可选外部通道，未配置时会
-拒绝对应投递或使用本地降级。
+图像编辑使用 `AI_GATEWAY_URL`。个人音色需要 `VOICE_CLONE_PROVIDER_URL` 和配套的 `TTS_PROVIDER_URL`。验证码短信单独配置 `SMS_PROVIDER_URL`。各通道的凭据、请求格式、缺省行为与回执约定见[外部集成说明](docs/architecture/EXTERNAL_INTEGRATIONS.md)。
 生产环境还必须配置独立的 `NOTARY_SIGNING_KEY`，用于作品数字存证证书签名。
 机构数据表已启用强制 RLS，应用数据库角色必须使用 `NOSUPERUSER NOBYPASSRLS`，并通过
 `internal/platform/database.WithTenant` 注入租户事务上下文；迁移角色与运行角色应分离。

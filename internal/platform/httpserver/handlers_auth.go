@@ -40,6 +40,13 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if input.Type == "sms" {
+		input.SMS, err = smsRequest(r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
 	if device := requestDevice(r); device != "" {
 		input.Device = device
 	}
@@ -57,6 +64,18 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, r, http.StatusOK, session)
 }
 
+func smsRequest(r *http.Request) (identity.SMSRequest, error) {
+	for _, name := range []string{"X-Request-ID", "Idempotency-Key"} {
+		values := r.Header.Values(name)
+		if len(values) > 1 || len(values) == 1 && strings.TrimSpace(values[0]) == "" {
+			return identity.SMSRequest{}, apperr.BadRequest("短信请求标识无效")
+		}
+	}
+	return identity.SMSRequest{
+		RequestID: middleware.GetReqID(r.Context()), IdempotencyKey: r.Header.Get("Idempotency-Key"),
+	}, nil
+}
+
 func (s *server) sendSMS(w http.ResponseWriter, r *http.Request) {
 	input, err := decodeJSON[struct {
 		Phone   string `json:"phone"`
@@ -66,12 +85,12 @@ func (s *server) sendSMS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	input.Purpose = strings.TrimSpace(input.Purpose)
-	if input.Purpose != "" && input.Purpose != "login" && input.Purpose != "reset" {
-		writeError(w, r, apperr.BadRequest("公开验证码入口仅支持登录和密码恢复"))
+	request, err := smsRequest(r)
+	if err != nil {
+		writeError(w, r, err)
 		return
 	}
-	result, err := s.service.SendSMSCode(input.Phone, input.Purpose)
+	result, err := s.service.SendSMSCodeContext(r.Context(), input.Phone, input.Purpose, request)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -101,7 +120,12 @@ func (s *server) resetPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	if err := s.service.ResetPassword(input); err != nil {
+	input.SMS, err = smsRequest(r)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if err := s.service.ResetPasswordContext(r.Context(), input); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -354,5 +378,3 @@ func isOrgAdmin(r *http.Request) bool {
 func userID(r *http.Request) string {
 	return actorFrom(r).UserID
 }
-
-var _ = identity.RoleUser

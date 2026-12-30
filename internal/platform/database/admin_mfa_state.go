@@ -16,6 +16,8 @@ type adminMFAProjection struct {
 	Enrollments map[string]identity.AdminMFAEnrollment        `json:"adminMfaEnrollments"`
 	Receipts    map[string]identity.StoredAdminAuthentication `json:"adminAuthReceipts"`
 	Commands    map[string]identity.AdminMFACommandReceipt    `json:"adminMfaCommands"`
+
+	AccountCommands map[string]identity.StoredAdminAccountCommand `json:"adminAccountCommands"`
 }
 
 func readAdminMFAFactor(ctx context.Context, tx pgx.Tx, id string, lock bool) (*identity.AdminMFAFactor, error) {
@@ -87,6 +89,10 @@ func syncAdminMFAProjection(ctx context.Context, tx pgx.Tx, payload, previousPay
 		if err := json.Unmarshal(previousPayload, &previous); err != nil {
 			return err
 		}
+	}
+	// 账号命令只在直接事务中追加回执。整站快照只能原样保留这份密文副本。
+	if !projectionEqual(current.AccountCommands, previous.AccountCommands) {
+		return errors.New("administrator account receipts cannot change through a compatibility snapshot")
 	}
 	if initial {
 		var legacySecret bool
