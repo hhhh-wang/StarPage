@@ -4,6 +4,8 @@
 > 目标：把功能 ID 映射到前端入口、API、Go 包、数据库、异步任务和后台页面。  
 > 原则：单仓库、前后端同仓、按运行时分层，不建立顶层 `frontend/`、`backend/` 目录。
 
+> 第五十组将 Go、Web 与渲染器的测试文件移至仓库外。此前各组列出的测试路径、命令与结果是当时的验收记录。当前复核入口见[开发文档](../README.md)。
+
 ## 身份与第六阶段仓储补充
 
 订单读取由 `billing.CommerceRepository → database/commerce.go` 提供，`billing_projection.go` 同事务同步订单、发票、订阅、价格、优惠、渠道和支付回执，迁移为 `000047`。CMS 读取由 `cms.Repository → database/cms.go` 提供，投影为 `cms_projection.go`、迁移 `000048`；教育读取由 `education.Repository → database/education.go` 提供，投影为 `education_projection.go`、迁移 `000049`。应用入口分别位于 `app/commerce_repository.go`、`cms_repository.go`、`education_repository.go`，HTTP 使用请求上下文和现有权限边界。

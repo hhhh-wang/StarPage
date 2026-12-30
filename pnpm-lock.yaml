@@ -38,9 +38,6 @@ importers:
       '@vitejs/plugin-vue':
         specifier: ^6.0.0
         version: 6.0.10(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2))(vue@3.5.45(typescript@5.9.3))
-      playwright-core:
-        specifier: 1.58.2
-        version: 1.58.2
       rimraf:
         specifier: ^6.0.0
         version: 6.1.4
@@ -78,9 +75,6 @@ importers:
       '@vitejs/plugin-vue':
         specifier: ^6.0.0
         version: 6.0.10(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2))(vue@3.5.45(typescript@5.9.3))
-      playwright-core:
-        specifier: 1.58.2
-        version: 1.58.2
       rimraf:
         specifier: ^6.0.0
         version: 6.1.4
@@ -115,9 +109,6 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
-      playwright-core:
-        specifier: 1.58.2
-        version: 1.58.2
       rimraf:
         specifier: ^6.0.0
         version: 6.1.4
@@ -152,9 +143,6 @@ importers:
       '@vitejs/plugin-vue':
         specifier: ^6.0.0
         version: 6.0.10(vite@7.3.7(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.2))(vue@3.5.45(typescript@5.9.3))
-      playwright-core:
-        specifier: 1.58.2
-        version: 1.58.2
       rimraf:
         specifier: ^6.0.0
         version: 6.1.4

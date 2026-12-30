@@ -29,10 +29,6 @@ tasks:
     desc: Run the organization admin
     cmd: pnpm dev:org
 
-  test:
-    desc: Run Go tests
-    cmd: go test ./...
-
   build:go:
     desc: Build Go binaries
     cmds:

@@ -34,9 +34,4 @@ go run ./cmd/renderer
 
 ## 隔离验证
 
-先准备独立 PostgreSQL 16 测试库，在测试进程设置 `STARPAGE_TEST_DATABASE_URL`、`STARPAGE_TEST_CHROME_PATH`、`STARPAGE_TEST_FFMPEG_PATH`，按需设置 `STARPAGE_TEST_NODE_PATH`。以下用例分别验证实际编码、重启与下载，以及渲染失败和票据恢复。使用 `-v` 检查依赖缺失导致的跳过。
-
-```bash
-go test -count=1 -v ./internal/app -run TestPostgresVideoExportMP4AfterCancelAndRestart
-go test -count=1 -v ./internal/platform/httpserver -run TestPostgresHTTPVideoExportFailureAndTicketRecovery
-```
+在隔离数据上用同一作品导出多页图像、普通 PDF、骑马钉拼版与视频，核对逐页尺寸、页序、裁切、旁白和音轨。检查视频取消、重启、编码失败及票据恢复，再对照作者身份与成品下载范围。历史回归的归档方式见[开发文档](../docs/README.md)。

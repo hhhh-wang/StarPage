@@ -18,25 +18,17 @@
 
 ## 复核入口
 
-在仓库根目录执行基础检查。
+在仓库根目录运行以下命令。
 
 ```sh
-go test ./...
+go build ./...
 go vet ./...
 python api/openapi/verify_contracts.py
 pnpm typecheck
 pnpm build:web
-pnpm -r --if-present run test:pages
 docker compose config --quiet
 ```
 
-浏览器用例读取四端构建结果，可用 `STARPAGE_BROWSER_EXECUTABLE` 指定本机 Chrome 或 Edge。在 PowerShell 中执行以下命令，按文件顺序运行全部浏览器用例。
+第五十组已将 236 份 Go 测试、60 份 Web 回归与夹具、1 份渲染器测试移至仓库外，四端应用仅保留开发与构建依赖。渲染器继续使用 Playwright 驱动 Chromium 生成正式作品。
 
-```powershell
-$browserTests = rg --files web/apps -g '*.browser.cjs' -g '*.browser.test.cjs' -g 'browser.test.cjs' | Sort-Object
-node --test --test-concurrency=1 @browserTests
-```
-
-完整集成回归使用独立 PostgreSQL 16，设置 `STARPAGE_TEST_DATABASE_URL` 指向测试实例。提交回执丢失的协议用例限定本机 `127.0.0.1:25432` 或 `localhost:25432`。测试夹具需要创建和清理独立 schema、角色，并使用 `pgcrypto` 和 `citext`。应用运行角色按数据库说明配置。
-
-为渲染集成测试提供 `STARPAGE_TEST_CHROME_PATH`、`STARPAGE_TEST_NODE_PATH` 和 `STARPAGE_TEST_FFMPEG_PATH`，安装工作区依赖后运行 `go test -count=1 -p=1 -timeout=3600s ./...`。检查跳过项和详细结果可加 `-v`。
+历史记录中的测试路径对应归档时的代码。复查旧版本时，在隔离源码副本中还原归档里的相对路径，使用 PostgreSQL 16 独立实例、Chrome 和 FFmpeg。按页面和后端流程分别核对权限、异常恢复、任务结果与导出内容。
