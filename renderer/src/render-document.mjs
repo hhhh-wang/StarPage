@@ -142,8 +142,8 @@ export async function renderLayout(request, options = {}) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     let input = '';
-    for await (const chunk of process.stdin) {
-      input += chunk.toString();
+    for await (const chunk of process.stdin.setEncoding('utf8')) {
+      input += chunk;
       if (input.length > 72 * 1024 * 1024) throw new Error('render-size-limit');
     }
     const request = JSON.parse(input);

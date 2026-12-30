@@ -15,6 +15,7 @@ type Layers = { key: symbol; paper?: HTMLCanvasElement; ink?: HTMLCanvasElement 
 type Replacement = { target: Layers; image: HTMLCanvasElement; crop?: Frame; mask?: ImageData };
 
 const props = defineProps<{ tool: string; disabled: boolean }>();
+const emit = defineEmits<{ sourceChanged: [] }>();
 const doodle = props.tool === "doodle";
 const expand = props.tool === "outpaint";
 const samples: Record<string, string> = { doodle: sketch, eraser: meadow, inpaint: umbrella, outpaint: ocean };
@@ -113,6 +114,7 @@ function blank(ratio: string) {
   ready.value = doodle;
   filename.value = error.value = "";
   drawSource();
+  emit("sourceChanged");
 }
 
 function scaledSize(image: HTMLCanvasElement, percent: number) {
@@ -206,6 +208,7 @@ async function load(value: File | string, label: string, previous?: Record<strin
       sourceURL = value;
       if (region) maskURL = maskUrl;
     }
+    emit("sourceChanged");
     return true;
   } catch (failure) {
     if (!signal.aborted) error.value = formatApiError(failure);

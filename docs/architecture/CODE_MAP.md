@@ -161,8 +161,8 @@ HTTP 写入口要求有效`requestKey`，课程/模板、展映、积分恢复�
 | Studio | `src/App.vue` 为全屏编辑器独立挂载主区域。`src/styles/views.css` 提供共用布局，`views/home/dashboard.css`、`works/library.css`、`book/wizard.css`、`jobs/history.css` 及各页面私有样式随路由加载 | `views/tools/ToolArtwork.vue` 映射工具与插图。示例填入创作参数，生成和计费由原业务流程确认。`views/editor/editor.css` 在横屏低窗口下将页列改为纵向。`EditorView.vue` 处理方向键及页首页尾切换。卡牌空图、损坏重读和重新生成分开处理 |
 | 两套后台 | 平台 `admin/src/views/dashboard/overview.css`、`lib/selection-table.ts` 和机构 `org-admin/src/layouts/OrgLayout.vue`、`views/works/WorkPreview.vue` | 平台作品与审核列表按批量操作栏高度定位，窄屏保留字段名、勾选与翻页。机构预览沿用当前租户的媒体权限，登录、恢复、会话与退出独立处理 |
 | 示例原画 | `internal/app/seed_artwork.go` 嵌入 `seedart/*.webp`，`seed.go`、`catalog.go` 调用 `seedIllustration` | 解析 WebP 原始尺寸后嵌入 SVG 画稿，`artwork.go` 分配独立媒体记录。公开快照、草稿和课程复用现有媒体引用及鉴权，四个范围共用 `artworks/{filename}` 契约，文件名为画稿 ID 加 `.svg` |
-| 旧存档兼容 | `internal/app/persistence.go`、`media.go`、`media_access.go`、`creative_commands_memory.go` | 启动时先恢复历史画稿，再初始化缺失的创作目录。历史作品与发布快照继续按原媒体 ID 读取。覆盖初始化、重启、归属、导出及失败路径的入口见 `seed_artwork_test.go` 和[第四十九组验收记录](../verification/UI_OPTIMIZATION.md) |
-| 多页导出 | `internal/editor/render.go`、`renderer/src/render-document.mjs` 和 `internal/platform/renderer/document_test.go` | 每页截图完成后隐藏已完成页，让下一页直接排到视口顶部，减少长文档滚动时的未绘制白带。普通 PDF 导出前恢复各页，骑马钉按印刷页序拼接已生成的 PNG |
+| 旧存档兼容 | `internal/app/persistence.go`、`media.go`、`media_access.go`、`creative_commands_memory.go` | 启动时先恢复历史画稿，再初始化缺失的创作目录。历史作品与发布快照继续按原媒体 ID 读取。初始化、重启、归属、导出及失败路径见[第四十九组验收记录](../verification/UI_OPTIMIZATION.md) |
+| 多页导出 | `internal/editor/render.go`、`renderer/src/render-document.mjs` | 每页截图完成后隐藏已完成页，让下一页直接排到视口顶部，减少长文档滚动时的未绘制白带。输入按 UTF-8 流解码。普通 PDF 导出前恢复各页，并按固定纸张尺寸隔离画布，避免缩放前分页裁切页脚。骑马钉按印刷页序拼接已生成的 PNG |
 
 ### 第五十组　创作工具、任务与发布
 
@@ -174,7 +174,7 @@ HTTP 写入口要求有效`requestKey`，课程/模板、展映、积分恢复�
 | 任务调度 | `app/jobs.go`、`worker_route.go`、`worker_capacity.go`、`ai_gateway.go`，`platform/database/tasks.go`、`worker_capacity.go`，`platform/worker/worker.go` | 按模型能力和供应商配置选择通道，租约核对并发，`database/generation_attempts.go` 按执行尝试记录渠道用量，成本和任务积分分别核对 |
 | 验证码短信 | `handlers_auth.go`、`handlers_guardian.go` → `app/auth.go`、`guardian.go` → `identity/sms*.go` 与 `platform/database/sms.go` | 迁移 000084。按用途预留短期窗口，锁外发送，确认后单次消费。通道约定见[外部集成说明](EXTERNAL_INTEGRATIONS.md) |
 | 文章与排期 | Admin `views/CmsView.vue`、`cms/schema.ts` → `app/cms_article.go`、`scheduler.go`、`cms/article.go`、`platform/database/cms*.go` | 迁移 000083。编辑和审核读取稿件，公开列表、详情和素材使用独立的 `article_publications`。按版号处理审核与到期发布 |
-| 作品发布与素材 | `media/access.go`、`snapshot_references.go`、`platform/database/editor_document_media.go`、`publication_media.go`、`publication_moderation*.go` | 迁移 000085、000087。复用素材时核对公开来源，发布时维护实际引用，审核时核对来源摘要与认领尝试。`publication_status_commands.go` 与 `content_commands_series.go` 处理重新上架和系列封面引用 |
+| 作品发布与素材 | `media/access.go`、`snapshot_references.go`、`platform/database/editor_document_media.go`、`publication_media.go`、`publication_moderation*.go` | 迁移 000085、000087。复用素材时核对公开来源，发布时维护实际引用，审核时核对来源摘要与认领尝试。`publication_status_commands.go`、`content_curation_commands.go` 与 `content_commands_series.go` 处理重新上架、精选和系列封面引用 |
 | 编辑器导出与任务恢复 | Studio `views/editor/useDocumentExport.ts`、`views/JobsView.vue`、`lib/api.ts` → `handlers_jobs.go` → `app/jobs.go`、`document_export.go`、`ai/request.go` | 通过 `/api/v1/jobs/estimate` 预估。文档导出按原请求键查询，任务重试按本次请求标识和 `retryOf` 查询。确认后核对价格、文档版号和任务来源，下载核对字节数与类型 |
 
 ### 第五十一组　账号与权限

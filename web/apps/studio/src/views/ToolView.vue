@@ -326,6 +326,12 @@ function voiceRevoked(id: string) {
   void loadVoiceLibrary();
 }
 
+function onVoiceRecordingStarted() {
+  if (locked.value || !retryableJob.value) return;
+  activeJob.value = null;
+  actionError.value = "";
+}
+
 function useRequestedVoice() {
   const requested = route.query.voice;
   if (tool.value?.key !== "tts" || typeof requested !== "string" || !requested) return;
@@ -1020,7 +1026,10 @@ onBeforeUnmount(() => {
     </div>
 
     <section :class="[{ 'with-board': isCanvasTool }, isChat ? 'chat-workspace' : 'generator-workspace']">
-      <ImageWorkbench v-if="isCanvasTool" :key="tool.key" ref="workbench" :tool="tool.key" :disabled="locked" />
+      <ImageWorkbench
+        v-if="isCanvasTool" :key="tool.key" ref="workbench" :tool="tool.key" :disabled="locked"
+        @source-changed="uploadError = ''"
+      />
       <div v-if="isChat" class="chat-main">
         <div class="chat-toolbar">
           <h3>创作对话</h3>
@@ -1069,7 +1078,7 @@ onBeforeUnmount(() => {
       <VoiceRecorder
         v-else-if="isVoiceClone && library" ref="recorder"
         :policy="library" :disabled="locked || voiceLoading" :estimating="estimating"
-        :cost="cost" :can-submit="!!estimate?.canRun" @submit="createVoice"
+        :cost="cost" :can-submit="!!estimate?.canRun" @recording-started="onVoiceRecordingStarted" @submit="createVoice"
       />
 
       <div v-else class="generator-panel">

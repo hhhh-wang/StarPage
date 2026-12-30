@@ -16,7 +16,10 @@ const props = defineProps<{
   estimating: boolean;
   canSubmit: boolean;
 }>();
-const emit = defineEmits<{ submit: [value: { file: File; voiceName: string }] }>();
+const emit = defineEmits<{
+  recordingStarted: [];
+  submit: [value: { file: File; voiceName: string }];
+}>();
 
 const id = useId();
 const route = useRoute();
@@ -92,7 +95,8 @@ watch([
   () => props.policy.enabled, () => props.policy.agreementVersion, () => props.policy.agreementText,
 ], reset, { flush: "sync" });
 watch(agreed, (checked) => { if (!checked) clear(); }, { flush: "sync" });
-watch(phase, (current) => {
+watch(phase, (current, previous) => {
+  if (current === "recording" && previous === "requesting") emit("recordingStarted");
   if (active.value || !actions.value?.contains(document.activeElement)) return;
   if (current === "ready") void nextTick(() => player.value?.focus());
   else recordButton.value?.focus({ preventScroll: true });

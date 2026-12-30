@@ -176,9 +176,10 @@ func RenderHTML(request RenderRequest) (*RenderLayout, error) {
 		}
 		content.WriteString(`</div></section>`)
 	}
+	// 用固定输出尺寸隔离每页，避免 Chromium 按缩放前的画布高度分页，截掉缩小后的页脚。
 	result.HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline';"><title>` + html.EscapeString(request.Document.Meta.Title) + `</title><style>` +
 		`*{box-sizing:border-box;}html,body{margin:0;padding:0;background:#fff;}body{font-family:"Microsoft YaHei",sans-serif;font-variant-numeric:lining-nums tabular-nums;}` +
-		`.render-page{position:relative;overflow:hidden;break-after:page;}.render-page:last-child{break-after:auto;}.book-page{position:absolute;transform-origin:top left;overflow:hidden;}` +
+		`.render-page{position:relative;contain:size;overflow:hidden;break-after:page;}.render-page:last-child{break-after:auto;}.book-page{position:absolute;transform-origin:top left;overflow:hidden;}` +
 		`.page-background{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}.canvas-object{position:absolute;transform-origin:center center;overflow:hidden;}.canvas-object>img{width:100%;height:100%;display:block;}.canvas-text{width:100%;height:100%;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;}` +
 		`.canvas-shape{width:100%;height:100%;}.canvas-glyph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;}.export-watermark{position:absolute;inset:0;z-index:2147483646;pointer-events:none;display:flex;flex-direction:column;justify-content:space-evenly;align-items:center;opacity:.14;font-size:38px;}.export-watermark span{transform:rotate(-20deg);}.export-brand{position:absolute;right:20px;bottom:16px;padding:5px 10px;background:#ffffffdd;border-radius:6px;font-size:15px;z-index:2147483647;}` +
 		stylesheet.String() + `</style></head><body>` + content.String() + `</body></html>`
