@@ -933,7 +933,7 @@ func (s *Service) inviteDailyRewardCountLocked(inviterID string, now time.Time) 
 
 func (s *Service) activeSubscriptionLocked(userID string) (*billing.Subscription, *billing.Plan) {
 	subscription := s.subscriptions[userID]
-	if subscription == nil || subscription.Status != "active" || subscription.ExpiresAt.Before(time.Now().UTC()) {
+	if subscription == nil || subscription.Status != "active" || !subscription.ExpiresAt.After(time.Now().UTC()) {
 		plan := s.plans[billing.PlanFree]
 		if plan == nil {
 			return nil, nil

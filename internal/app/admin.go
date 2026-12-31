@@ -1198,6 +1198,13 @@ func (s *Service) UpdatePlan(actor identity.Actor, input billing.Plan) (*billing
 	if plan == nil {
 		return nil, apperr.NotFound("套餐不存在")
 	}
+	points := plan.GrantPoints()
+	if next.MonthlyPoints != nil {
+		points = *next.MonthlyPoints
+	}
+	if err := next.SetMonthlyPoints(points); err != nil {
+		return nil, apperr.BadRequest(err.Error())
+	}
 	before := copyValue(*plan)
 	*plan = next
 	s.plans[plan.ID] = plan

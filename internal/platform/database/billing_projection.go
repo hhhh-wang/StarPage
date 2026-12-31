@@ -150,10 +150,15 @@ func syncCommerceProjection(ctx context.Context, tx pgx.Tx, payload, previousPay
 			return err
 		}
 		fields := map[string]any{"id": id, "user_id": value.UserID, "user_name": value.UserName, "kind": value.Kind, "product_id": value.ProductID, "product_name": value.ProductName, "amount_cents": value.AmountCents, "original_amount_cents": value.OriginalAmountCents, "discount_cents": value.DiscountCents, "coupon_id": nullableValue(value.CouponID), "coupon_code": nullableValue(value.CouponCode), "channel_id": nullableValue(value.ChannelID), "channel_code": nullableValue(value.ChannelCode), "channel_commission_cents": value.ChannelCommissionCents, "points": value.Points, "status": value.Status, "payment_method": value.PaymentMethod, "channel_trade_no": nullableValue(value.ChannelTradeNo), "idempotency_key": nullableValue(value.IdempotencyKey), "paid_at": value.PaidAt, "refunded_at": value.RefundedAt, "refund_reason": value.RefundReason, "refund_requested_at": value.RefundRequestedAt, "refund_request_reason": value.RefundRequestReason, "refund_first_approved_by_id": nullableValue(value.RefundFirstApprovedByID), "refund_first_approved_by": nullableValue(value.RefundFirstApprovedBy), "refund_first_approved_at": value.RefundFirstApprovedAt, "refund_first_approval_note": value.RefundFirstApprovalNote, "refund_reviewed_at": value.RefundReviewedAt, "refund_reviewed_by": nullableValue(value.RefundReviewedBy), "refund_review_note": value.RefundReviewNote, "created_at": value.CreatedAt}
+		fields["membership"] = value.Membership
 		if initial {
-			if err := validateIdentityInitial(ctx, tx, "orders", id, fields, map[string]any{"user_name": ""}, false); err != nil {
+			if err := validateIdentityInitial(ctx, tx, "orders", id, fields, map[string]any{"user_name": "", "membership": nil}, false); err != nil {
 				return err
 			}
+		}
+		// 旧订单省略该列，保留 SQL NULL，也允许尚未迁至 88 的库继续投影旧数据。
+		if value.Membership == nil {
+			delete(fields, "membership")
 		}
 		if err := upsertDomainFields(ctx, tx, "orders", "id", fields); err != nil {
 			return err
@@ -281,6 +286,19 @@ func sameOriginalOrder(a, b billing.Order) bool {
 		a.ChannelID, b.ChannelID = "", ""
 		a.ChannelCode, b.ChannelCode = "", ""
 		a.ChannelCommissionCents, b.ChannelCommissionCents = 0, 0
+		// 旧套餐订单在首次支付或补单时才绑定权益。
+		if a.Kind == "plan" && a.Membership == nil {
+			b.Membership = nil
+		}
+	}
+	// 下单时的四项承诺不可变。结算和按月发放只推进调度状态。
+	if a.Membership != nil && b.Membership != nil {
+		left, right := a.Membership, b.Membership
+		if left.SchemaVersion != right.SchemaVersion || left.MonthlyPoints != right.MonthlyPoints ||
+			left.Period != right.Period || left.Level != right.Level {
+			return false
+		}
+		a.Membership, b.Membership = nil, nil
 	}
 	a.Status, b.Status = "", ""
 	a.ChannelTradeNo, b.ChannelTradeNo = "", ""
@@ -310,6 +328,14 @@ func validateCommercePriceMap(saved []byte, desired map[string]billing.PriceVari
 	return nil
 }
 
+func sameBillingPlan(a, b billing.Plan) bool {
+	if a.GrantPoints() != b.GrantPoints() {
+		return false
+	}
+	a.MonthlyPoints, b.MonthlyPoints = nil, nil
+	return projectionEqual(a, b)
+}
+
 func syncBillingPlans(ctx context.Context, tx pgx.Tx, payload, previousPayload []byte, initial bool) error {
 	var current, previous struct {
 		Plans map[string]*billing.Plan `json:"plans"`
@@ -322,16 +348,39 @@ func syncBillingPlans(ctx context.Context, tx pgx.Tx, payload, previousPayload [
 			return err
 		}
 	}
+	var schemaChecked, hasMonthlyPoints bool
 	for _, id := range sortedIDs(current.Plans) {
 		plan := current.Plans[id]
 		if plan == nil || plan.ID != id {
 			return errors.New("billing plan projection is invalid")
 		}
-		if !initial && projectionEqual(plan, previous.Plans[id]) {
+		if old := previous.Plans[id]; !initial && old != nil && sameBillingPlan(*plan, *old) {
 			continue
 		}
+		if !schemaChecked {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_attribute
+				WHERE attrelid='plans'::regclass AND attname='monthly_points' AND NOT attisdropped)`).Scan(&hasMonthlyPoints); err != nil {
+				return err
+			}
+			schemaChecked = true
+		}
+		fields := map[string]any{
+			"id": id, "name": plan.Name, "tagline": plan.Tagline,
+			"price_cents": plan.PriceCents, "original_price_cents": plan.OriginalPriceCents,
+			"period": plan.Period, "level": plan.Level, "benefits": plan.Benefits,
+			"highlight": plan.Highlight, "enabled": plan.Enabled, "badge": plan.Badge,
+		}
+		if hasMonthlyPoints {
+			fields["monthly_points"] = plan.GrantPoints()
+		} else {
+			legacy := *plan
+			legacy.MonthlyPoints = nil
+			if plan.GrantPoints() != legacy.GrantPoints() {
+				return errors.New("custom monthly points require the membership terms migration")
+			}
+		}
 		if initial {
-			matches, err := existingProjectionRow(ctx, tx, "plans", id, map[string]any{"name": plan.Name, "tagline": plan.Tagline, "price_cents": plan.PriceCents, "original_price_cents": plan.OriginalPriceCents, "period": plan.Period, "level": plan.Level, "benefits": plan.Benefits, "highlight": plan.Highlight, "enabled": plan.Enabled, "badge": plan.Badge})
+			matches, err := existingProjectionRow(ctx, tx, "plans", id, fields)
 			if err != nil {
 				return err
 			}
@@ -339,12 +388,7 @@ func syncBillingPlans(ctx context.Context, tx pgx.Tx, payload, previousPayload [
 				continue
 			}
 		}
-		benefits, err := json.Marshal(plan.Benefits)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO plans(id,name,tagline,price_cents,original_price_cents,period,level,benefits,highlight,enabled,badge) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)
- ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,tagline=EXCLUDED.tagline,price_cents=EXCLUDED.price_cents,original_price_cents=EXCLUDED.original_price_cents,period=EXCLUDED.period,level=EXCLUDED.level,benefits=EXCLUDED.benefits,highlight=EXCLUDED.highlight,enabled=EXCLUDED.enabled,badge=EXCLUDED.badge`, id, plan.Name, plan.Tagline, plan.PriceCents, plan.OriginalPriceCents, plan.Period, plan.Level, string(benefits), plan.Highlight, plan.Enabled, plan.Badge); err != nil {
+		if err := upsertDomainFields(ctx, tx, "plans", "id", fields); err != nil {
 			return err
 		}
 	}

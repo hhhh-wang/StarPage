@@ -512,6 +512,7 @@ func (s *Service) seedAdmin(username, password, displayName, role, dataScope str
 }
 
 func (s *Service) seedPlans() {
+	enjoyPoints, omniPoints := int64(1200), int64(3600)
 	plans := []billing.Plan{
 		{
 			ID: "free", Name: "免费版", Tagline: "先从一个故事开始", Period: "永久", Level: 0,
@@ -526,14 +527,14 @@ func (s *Service) seedPlans() {
 		},
 		{
 			ID: "enjoy", Name: "畅享版", Tagline: "把灵感变成完整作品", PriceCents: 3900, OriginalPriceCents: 5900,
-			Period: "月", Level: 2, Highlight: true, Badge: "最受欢迎",
-			Benefits: []string{"每月 1200 积分", "单本最多 80 页", "高级模型与全部画风", "完整音色和背景音乐", "PDF / PNG / PPT 导出", "商业使用授权"},
+			Period: "月", Level: 2, MonthlyPoints: &enjoyPoints, Highlight: true, Badge: "最受欢迎",
+			Benefits: []string{fmt.Sprintf("每月 %d 积分", enjoyPoints), "单本最多 80 页", "高级模型与全部画风", "完整音色和背景音乐", "PDF / PNG / PPT 导出", "商业使用授权"},
 			Enabled:  true,
 		},
 		{
 			ID: "omni", Name: "全能版", Tagline: "为专业创作者准备", PriceCents: 7900, OriginalPriceCents: 9900,
-			Period: "月", Level: 3,
-			Benefits: []string{"每月 3600 积分", "单本最多 200 页", "角色一致性与批量生成", "4K 动画与高级导出", "剪映草稿和骑马钉", "优先队列与专属支持"},
+			Period: "月", Level: 3, MonthlyPoints: &omniPoints,
+			Benefits: []string{fmt.Sprintf("每月 %d 积分", omniPoints), "单本最多 200 页", "角色一致性与批量生成", "4K 动画与高级导出", "剪映草稿和骑马钉", "优先队列与专属支持"},
 			Enabled:  true,
 		},
 		{

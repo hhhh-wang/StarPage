@@ -235,6 +235,7 @@ export type Plan = {
   originalPriceCents: number;
   period: string;
   level: number;
+  monthlyPoints?: number;
   benefits: string[];
   highlight: boolean;
   enabled: boolean;

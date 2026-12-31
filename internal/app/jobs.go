@@ -1156,7 +1156,9 @@ func (s *Service) wait(jobID string, duration time.Duration) bool {
 
 func (s *Service) reservePointsLocked(userID string, cost int64, scene, refID string) error {
 	account := s.accountLocked(userID)
-	candidate, entry, err := billing.PrepareReservation(*account, cost, refID, scene, s.reservationLedgerLocked(userID, refID), time.Now())
+	now := time.Now().UTC()
+	s.expireAccountLocked(account, now)
+	candidate, entry, err := billing.PrepareReservation(*account, cost, refID, scene, s.reservationLedgerLocked(userID, refID), now)
 	if err != nil {
 		return err
 	}
@@ -1189,6 +1191,7 @@ func (s *Service) releasePointsLocked(userID string, cost int64, scene, refID st
 	if entry != nil {
 		*account = candidate
 		s.appendLedgerLocked(*entry)
+		s.expireAccountLocked(account, entry.CreatedAt)
 	}
 	return nil
 }

@@ -21,6 +21,8 @@ const (
 	LedgerExpire             = "expire"
 	LedgerAdjust             = "adjust"
 	LedgerRefund             = "refund"
+	MemberGrant              = "会员积分"
+	RechargeGrant            = "积分充值"
 	CouponFixed              = "fixed"
 	CouponPercent            = "percent"
 )
@@ -37,12 +39,14 @@ type Account struct {
 }
 
 type PointLot struct {
-	ID        string     `json:"id"`
-	Amount    int64      `json:"amount"`
-	Remaining int64      `json:"remaining"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Source    string     `json:"source"`
-	CreatedAt time.Time  `json:"createdAt"`
+	ID           string           `json:"id"`
+	Amount       int64            `json:"amount"`
+	Remaining    int64            `json:"remaining"`
+	ExpiresAt    *time.Time       `json:"expiresAt,omitempty"`
+	Source       string           `json:"source"`
+	RefID        string           `json:"refId,omitempty"`
+	Reservations map[string]int64 `json:"reservations,omitempty"`
+	CreatedAt    time.Time        `json:"createdAt"`
 }
 
 type LedgerEntry struct {
@@ -67,6 +71,7 @@ type Plan struct {
 	OriginalPriceCents int64    `json:"originalPriceCents"`
 	Period             string   `json:"period"`
 	Level              int      `json:"level"`
+	MonthlyPoints      *int64   `json:"monthlyPoints,omitempty"`
 	Benefits           []string `json:"benefits"`
 	Highlight          bool     `json:"highlight"`
 	Enabled            bool     `json:"enabled"`
@@ -88,38 +93,39 @@ type Subscription struct {
 }
 
 type Order struct {
-	ID                      string     `json:"id"`
-	IdempotencyKey          string     `json:"idempotencyKey,omitempty"`
-	UserID                  string     `json:"userId"`
-	UserName                string     `json:"userName,omitempty"`
-	Kind                    string     `json:"kind"`
-	ProductID               string     `json:"productId"`
-	ProductName             string     `json:"productName"`
-	AmountCents             int64      `json:"amountCents"`
-	OriginalAmountCents     int64      `json:"originalAmountCents,omitempty"`
-	DiscountCents           int64      `json:"discountCents,omitempty"`
-	CouponID                string     `json:"couponId,omitempty"`
-	CouponCode              string     `json:"couponCode,omitempty"`
-	ChannelID               string     `json:"channelId,omitempty"`
-	ChannelCode             string     `json:"channelCode,omitempty"`
-	ChannelCommissionCents  int64      `json:"channelCommissionCents,omitempty"`
-	Points                  int64      `json:"points,omitempty"`
-	Status                  string     `json:"status"`
-	PaymentMethod           string     `json:"paymentMethod"`
-	ChannelTradeNo          string     `json:"channelTradeNo,omitempty"`
-	CreatedAt               time.Time  `json:"createdAt"`
-	PaidAt                  *time.Time `json:"paidAt,omitempty"`
-	RefundedAt              *time.Time `json:"refundedAt,omitempty"`
-	RefundReason            string     `json:"refundReason,omitempty"`
-	RefundRequestedAt       *time.Time `json:"refundRequestedAt,omitempty"`
-	RefundRequestReason     string     `json:"refundRequestReason,omitempty"`
-	RefundFirstApprovedByID string     `json:"refundFirstApprovedById,omitempty"`
-	RefundFirstApprovedBy   string     `json:"refundFirstApprovedBy,omitempty"`
-	RefundFirstApprovedAt   *time.Time `json:"refundFirstApprovedAt,omitempty"`
-	RefundFirstApprovalNote string     `json:"refundFirstApprovalNote,omitempty"`
-	RefundReviewedAt        *time.Time `json:"refundReviewedAt,omitempty"`
-	RefundReviewedBy        string     `json:"refundReviewedBy,omitempty"`
-	RefundReviewNote        string     `json:"refundReviewNote,omitempty"`
+	ID                      string          `json:"id"`
+	IdempotencyKey          string          `json:"idempotencyKey,omitempty"`
+	UserID                  string          `json:"userId"`
+	UserName                string          `json:"userName,omitempty"`
+	Kind                    string          `json:"kind"`
+	ProductID               string          `json:"productId"`
+	ProductName             string          `json:"productName"`
+	AmountCents             int64           `json:"amountCents"`
+	OriginalAmountCents     int64           `json:"originalAmountCents,omitempty"`
+	DiscountCents           int64           `json:"discountCents,omitempty"`
+	CouponID                string          `json:"couponId,omitempty"`
+	CouponCode              string          `json:"couponCode,omitempty"`
+	ChannelID               string          `json:"channelId,omitempty"`
+	ChannelCode             string          `json:"channelCode,omitempty"`
+	ChannelCommissionCents  int64           `json:"channelCommissionCents,omitempty"`
+	Points                  int64           `json:"points,omitempty"`
+	Membership              *MembershipTerm `json:"membership,omitempty"`
+	Status                  string          `json:"status"`
+	PaymentMethod           string          `json:"paymentMethod"`
+	ChannelTradeNo          string          `json:"channelTradeNo,omitempty"`
+	CreatedAt               time.Time       `json:"createdAt"`
+	PaidAt                  *time.Time      `json:"paidAt,omitempty"`
+	RefundedAt              *time.Time      `json:"refundedAt,omitempty"`
+	RefundReason            string          `json:"refundReason,omitempty"`
+	RefundRequestedAt       *time.Time      `json:"refundRequestedAt,omitempty"`
+	RefundRequestReason     string          `json:"refundRequestReason,omitempty"`
+	RefundFirstApprovedByID string          `json:"refundFirstApprovedById,omitempty"`
+	RefundFirstApprovedBy   string          `json:"refundFirstApprovedBy,omitempty"`
+	RefundFirstApprovedAt   *time.Time      `json:"refundFirstApprovedAt,omitempty"`
+	RefundFirstApprovalNote string          `json:"refundFirstApprovalNote,omitempty"`
+	RefundReviewedAt        *time.Time      `json:"refundReviewedAt,omitempty"`
+	RefundReviewedBy        string          `json:"refundReviewedBy,omitempty"`
+	RefundReviewNote        string          `json:"refundReviewNote,omitempty"`
 }
 
 type Channel struct {

@@ -4080,7 +4080,18 @@ components:
       properties: { workId: { type: string }, capability: { type: string }, tool: { type: string }, prompt: { type: string }, provider: { type: string }, model: { type: string }, parameters: { type: object, additionalProperties: true } }
     PointAccount:
       type: object
-      properties: { userId: { type: string }, balance: { type: integer }, held: { type: integer }, lifetimeEarned: { type: integer }, lifetimeSpent: { type: integer }, expiringSoon: { type: integer }, lots: { type: array, items: { type: object, properties: { id: { type: string }, amount: { type: integer }, remaining: { type: integer }, expiresAt: { type: string, format: date-time }, source: { type: string }, createdAt: { type: string, format: date-time } } } }, updatedAt: { type: string, format: date-time } }
+      properties: { userId: { type: string }, balance: { type: integer }, held: { type: integer }, lifetimeEarned: { type: integer }, lifetimeSpent: { type: integer }, expiringSoon: { type: integer }, lots: { type: array, items: { $ref: "#/components/schemas/PointLot" } }, updatedAt: { type: string, format: date-time } }
+    PointLot:
+      type: object
+      properties:
+        id: { type: string }
+        amount: { type: integer, format: int64, minimum: 0 }
+        remaining: { type: integer, format: int64, minimum: 0 }
+        expiresAt: { type: string, format: date-time }
+        source: { type: string }
+        refId: { type: string, description: 会员发放或充值订单的来源标识 }
+        reservations: { type: object, additionalProperties: { type: integer, format: int64, minimum: 1 }, description: 仅用于恢复中的生成任务预扣，不应由客户端提交 }
+        createdAt: { type: string, format: date-time }
     ActivitySignupInput:
       type: object
       required: [name, phone]
@@ -4947,6 +4958,7 @@ components:
         originalPriceCents: { type: integer, format: int64 }
         period: { type: string }
         level: { type: integer }
+        monthlyPoints: { type: integer, format: int64, minimum: 0, maximum: 1000000000, description: 个人会员每个权益周期发放的积分 }
         benefits: { type: [array, "null"], items: { type: string } }
         highlight: { type: boolean }
         enabled: { type: boolean }
@@ -5289,11 +5301,38 @@ components:
         discountCents: { type: integer, minimum: 0 }
         couponCode: { type: string }
         points: { type: integer }
+        membership: { $ref: "#/components/schemas/MembershipTerm" }
         status: { type: string, enum: [pending, paid, refund_requested, refund_finance_approved, refunded, closed] }
         paymentMethod: { type: string }
         createdAt: { type: string, format: date-time }
         paidAt: { type: string, format: date-time }
         refundRequestReason: { type: string }
+    MembershipTerm:
+      type: object
+      required: [schemaVersion, monthlyPoints, period, level]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        monthlyPoints: { type: integer, format: int64, minimum: 0, maximum: 1000000000 }
+        period: { type: string, minLength: 1, maxLength: 20 }
+        level: { type: integer, minimum: 0, maximum: 100 }
+        startsAt: { type: string, format: date-time, description: 结算后确定的实际生效时间 }
+        expiresAt: { type: string, format: date-time, description: 结算后确定的实际到期时间 }
+        grantedMonths: { type: integer, minimum: 0, description: 已发放的会员积分期数，仅用于恢复调度 }
+        renewal: { type: boolean, description: 是否为同档续期订单 }
+        priorPeriods:
+          type: array
+          items:
+            $ref: "#/components/schemas/MembershipPeriod"
+    MembershipPeriod:
+      type: object
+      required: [planId, planName, level, startsAt, expiresAt]
+      properties:
+        planId: { type: string }
+        planName: { type: string }
+        level: { type: integer, minimum: 0, maximum: 100 }
+        startsAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        period: { type: string }
     AdminPlanInput:
       type: object
       required: [name, priceCents, originalPriceCents, period, level, benefits, enabled, highlight]
@@ -5305,6 +5344,7 @@ components:
         tagline: { type: string, maxLength: 200 }
         badge: { type: string, maxLength: 30 }
         level: { type: integer, minimum: 0, maximum: 100 }
+        monthlyPoints: { type: integer, minimum: 0, maximum: 1000000000, description: 个人会员每个权益周期发放的积分。免费版和教育版应为 0 }
         benefits: { type: array, maxItems: 30, items: { type: string, minLength: 1, maxLength: 200 } }
         enabled: { type: boolean }
         highlight: { type: boolean }

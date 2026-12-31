@@ -63,8 +63,6 @@ const payment = computed(() => {
 const purchase = reactive(useMembershipPurchase({
   payment: () => payment.value,
   update(value) {
-    orderVersion++;
-    ordersLoading.value = false;
     orders.value = [value, ...orders.value.filter(item => item.id !== value.id)];
   },
   async paid() {
@@ -88,6 +86,19 @@ const showProgress = computed(() => !auth.loadError.value && (
   purchaseFeedback.value || purchase.request || purchase.needsCheck || purchase.order?.status === 'pending'
 ));
 const needsPayment = computed(() => !purchase.order || (purchase.order.status === 'pending' && purchase.order.amountCents > 0));
+const orderMembership = computed(() => {
+  const order = purchase.order;
+  if (order?.kind === 'plan' && order.membership?.schemaVersion === 1) return order.membership;
+});
+const selectedMonthlyPoints = computed(() => {
+  const plan = purchase.chosen;
+  if (!plan || purchase.request || purchase.order) return;
+  return plan.monthlyPoints ?? (plan.id === 'enjoy' ? 1200 : plan.id === 'omni' ? 3600 : 0);
+});
+
+function periodLabel(period: string) {
+  return period === '月' ? '1 个月' : period === '年' ? '1 年' : period === '季' ? '1 个季度' : period;
+}
 
 async function loadAccount() {
   if (!auth.user.value) return false;
@@ -114,12 +125,16 @@ async function loadOrders() {
   if (!auth.user.value) return;
   const version = ++orderVersion;
   const user = auth.user.value.id;
+  const previous = new Set(orders.value);
   ordersLoading.value = true;
   ordersError.value = '';
   try {
     const value = await api.get<MembershipOrder[]>('/api/v1/billing/orders');
     if (disposed || version !== orderVersion || user !== auth.user.value?.id) return;
-    orders.value = value.filter(item => item.kind === 'plan');
+    // 恢复购买进度和读取列表可能并行完成，保留期间已核对的订单和其余历史记录。
+    const updated = orders.value.filter(item => !previous.has(item));
+    const updatedIDs = new Set(updated.map(item => item.id));
+    orders.value = [...updated, ...value.filter(item => item.kind === 'plan' && !updatedIDs.has(item.id))];
     ordersLoaded.value = true;
   } catch (failure) {
     if (!disposed && version === orderVersion) ordersError.value = formatApiError(failure);
@@ -402,13 +417,22 @@ useSeoMeta({
             <dt>状态</dt>
             <dd class="order-state" :data-status="purchase.order.status">{{ orderStatuses[purchase.order.status] || purchase.order.status }}</dd>
           </div>
+          <div v-if="orderMembership">
+            <dt>套餐权益</dt>
+            <dd>{{ periodLabel(orderMembership.period) }} · 每月 {{ orderMembership.monthlyPoints }} 积分</dd>
+          </div>
+          <div v-if="orderMembership?.startsAt && orderMembership.expiresAt">
+            <dt>有效期</dt>
+            <dd>{{ editorialDate(orderMembership.startsAt) }} 至 {{ editorialDate(orderMembership.expiresAt) }}</dd>
+          </div>
           <div><dt>原价</dt><dd>{{ money(purchase.order.originalAmountCents ?? purchase.order.amountCents) }}</dd></div>
           <div><dt>优惠</dt><dd>−{{ money(purchase.order.discountCents ?? 0) }}</dd></div>
           <div class="receipt-total"><dt>实付</dt><dd><strong>{{ money(purchase.order.amountCents) }}</strong></dd></div>
         </dl>
         <template v-else-if="purchase.chosen">
           <p class="purchase-price">
-            套餐价格
+            <span v-if="selectedMonthlyPoints !== undefined">每月 {{ selectedMonthlyPoints }} 积分</span>
+            <span v-else>套餐价格</span>
             <strong v-if="purchase.request">待查询确认</strong>
             <strong v-else>{{ money(purchase.chosen.priceCents) }} / {{ purchase.chosen.period }}</strong>
           </p>
@@ -417,6 +441,9 @@ useSeoMeta({
           </label>
         </template>
 
+        <p v-if="selectedMonthlyPoints !== undefined || purchase.order?.status === 'pending'" class="site-help">
+          积分按生效周期发放。同档续费顺延，降档在当前套餐到期后生效。
+        </p>
         <div v-if="needsPayment" class="payment-info">
           <p v-if="configLoading" role="status">正在读取支付方式…</p>
           <div v-else-if="!payment.available" class="site-error" role="alert">

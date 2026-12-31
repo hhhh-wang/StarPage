@@ -78,15 +78,25 @@ func (s *Service) HandlePaymentWebhook(input PaymentWebhookInput) (*PaymentWebho
 		if order.Status != billing.OrderPending {
 			return nil, apperr.Conflict("订单状态不允许支付回调")
 		}
+		settledAt := time.Now().UTC()
 		paidAt := input.PaidAt.UTC()
 		if paidAt.IsZero() {
-			paidAt = time.Now().UTC()
+			paidAt = settledAt
 		}
-		if err := s.markOrderPaidLocked(order, paidAt, firstNonEmpty(input.ChannelTradeNo, "CHANNEL-"+input.EventID)); err != nil {
+		// 渠道付款时间用于对账。迟到或时钟偏移的回调从实际开通时计算订阅及赠分期限。
+		if order.Kind != "plan" {
+			settledAt = paidAt
+		}
+		if err := s.markOrderPaidLocked(order, settledAt, firstNonEmpty(input.ChannelTradeNo, "CHANNEL-"+input.EventID)); err != nil {
 			return nil, err
 		}
+		order.PaidAt = &paidAt
 	} else {
-		if order.Status != billing.OrderPaid {
+		if order.Status == billing.OrderRefunded {
+			s.paymentEvents[input.EventID] = true
+			return &PaymentWebhookResult{OrderID: order.ID, Status: order.Status, Duplicate: true}, nil
+		}
+		if !order.HasPayment() {
 			return nil, apperr.Conflict("仅已支付订单可以退款回调")
 		}
 		if err := s.markOrderRefundedLocked(order, "渠道退款回调"); err != nil {

@@ -470,7 +470,7 @@ func (s *Service) startRuntime() {
 	}
 }
 
-// schedulerLoop commits due CMS, notification and point expiry changes every 30 seconds.
+// schedulerLoop commits scheduled content, notifications and billing periods every 30 seconds.
 func (s *Service) schedulerLoop() {
 	defer s.background.Done()
 	ticker := time.NewTicker(30 * time.Second)
@@ -486,6 +486,7 @@ func (s *Service) schedulerLoop() {
 				published = s.publishScheduledArticles(now.UTC())
 				delivered = s.runScheduledBroadcasts(now.UTC())
 				expired = s.expirePointLots(now.UTC())
+				s.processMemberships(now.UTC())
 				return nil
 			}); err != nil {
 				continue
@@ -870,6 +871,12 @@ func (s *Service) applyPersistedStateMode(state persistedState, bootstrap bool) 
 	s.accounts = ensureMap(state.Accounts)
 	s.ledger = append([]*billing.LedgerEntry(nil), state.Ledger...)
 	s.plans = ensureMap(state.Plans)
+	for _, plan := range s.plans {
+		if plan != nil && plan.MonthlyPoints == nil {
+			points := plan.GrantPoints()
+			plan.MonthlyPoints = &points
+		}
+	}
 	s.pricing = ensureMap(state.Pricing)
 	s.pricingVersions = append([]*billing.PricingVersion(nil), state.PricingVersions...)
 	s.subscriptions = ensureMap(state.Subscriptions)

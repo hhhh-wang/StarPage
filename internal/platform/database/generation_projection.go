@@ -117,8 +117,16 @@ func syncGenerationProjection(ctx context.Context, tx pgx.Tx, payload, previousP
 		if err != nil {
 			return err
 		}
+		lotsValue := account.Lots
+		if lotsValue == nil {
+			lotsValue = []billing.PointLot{}
+			lots, err = json.Marshal(lotsValue)
+			if err != nil {
+				return err
+			}
+		}
 		if initial {
-			matches, err := existingProjectionRowByKey(ctx, tx, "point_accounts", "user_id", id, map[string]any{"balance": account.Balance, "held": account.Held, "lifetime_earned": account.LifetimeEarned, "lifetime_spent": account.LifetimeSpent, "expiring_soon": account.ExpiringSoon, "lots": account.Lots, "updated_at": account.UpdatedAt})
+			matches, err := existingProjectionRowByKey(ctx, tx, "point_accounts", "user_id", id, map[string]any{"balance": account.Balance, "held": account.Held, "lifetime_earned": account.LifetimeEarned, "lifetime_spent": account.LifetimeSpent, "expiring_soon": account.ExpiringSoon, "lots": lotsValue, "updated_at": account.UpdatedAt})
 			if err != nil {
 				return err
 			}

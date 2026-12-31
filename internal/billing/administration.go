@@ -23,6 +23,9 @@ func PreparePlan(input Plan) (Plan, error) {
 	if next.Level < 0 || next.Level > 100 || next.Period == "" || utf8.RuneCountInString(next.Period) > 20 || utf8.RuneCountInString(next.Tagline) > 200 || utf8.RuneCountInString(next.Badge) > 30 {
 		return input, errors.New("套餐等级或说明字段无效")
 	}
+	if !ValidPlanPeriod(next.Period) && !(next.ID == PlanFree && next.Period == "永久") {
+		return input, errors.New("请填写有效套餐周期，例如 7 天、月、3 个月、半年或年")
+	}
 	if len(input.Benefits) > 30 {
 		return input, errors.New("套餐最多 30 条权益说明")
 	}

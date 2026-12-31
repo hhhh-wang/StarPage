@@ -109,6 +109,10 @@ const confirmPaymentLabel = computed(() => {
   if (checkout.order?.amountCents === 0) return "确认领取权益";
   return payment.value.mockPayments ? "确认模拟支付" : "确认金额，生成付款码";
 });
+const orderMembership = computed(() => {
+  const order = checkout.order;
+  if (order?.kind === "plan" && order.membership?.schemaVersion === 1) return order.membership;
+});
 
 async function loadResource(key: Resource): Promise<boolean> {
   if (disposed) return false;
@@ -193,7 +197,17 @@ async function checkin() {
   } catch (failure) { if (!disposed) actionError.value = formatApiError(failure); }
   finally { checkingIn.value = false; }
 }
-function openPlan(item: Plan) { checkout.begin({ kind: "plan", productId: item.id, name: item.name, amountCents: item.priceCents, description: `${item.period} · ${item.tagline}` }); }
+function membershipDescription(period: string, monthlyPoints: number) {
+  const duration = period === "月" ? "1 个月" : period === "年" ? "1 年" : period === "季" ? "1 个季度" : period;
+  return `${duration} · 每月 ${formatPoints(monthlyPoints)} 积分`;
+}
+function openPlan(item: Plan) {
+  const points = item.monthlyPoints ?? (item.id === "enjoy" ? 1200 : item.id === "omni" ? 3600 : 0);
+  checkout.begin({
+    kind: "plan", productId: item.id, name: item.name, amountCents: item.priceCents,
+    description: membershipDescription(item.period, points),
+  });
+}
 function openPoints(item: PointPackage) { checkout.begin({ kind: "points", productId: item.id, name: item.name, amountCents: item.priceCents, description: `${formatPoints(item.points)} 创作积分` }); }
 function setTab(tab: Tab) { activeTab.value = tab; void router.replace({ query: { ...route.query, tab } }); }
 async function showPointPackages() {
@@ -479,7 +493,7 @@ onBeforeUnmount(() => { disposed = true; linkedOrderVersion++; resources.forEach
       <div class="section-heading">
         <div>
           <h3>会员套餐</h3>
-          <p class="billing-help">续费同一套餐会顺延有效期。升级立即生效，降级在当前套餐到期后生效。</p>
+          <p class="billing-help">同档续费顺延，升级立即生效，降档在当前套餐到期后生效。</p>
         </div>
         <a class="secondary-button" :href="SITE_BASE_URL + '/edu'">教育合作<AppIcon name="external" :size="16" /></a>
       </div>
@@ -690,7 +704,8 @@ onBeforeUnmount(() => { disposed = true; linkedOrderVersion++; resources.forEach
           <span class="checkout-icon"><AppIcon :name="checkout.purchase.kind === 'points' ? 'credit' : 'sparkles'" :size="22" /></span>
           <div>
             <strong>{{ checkout.order?.productName || checkout.purchase.name }}</strong>
-            <p>{{ checkout.purchase.description }}</p>
+            <p v-if="orderMembership">{{ membershipDescription(orderMembership.period, orderMembership.monthlyPoints) }}</p>
+            <p v-else>{{ checkout.purchase.description }}</p>
           </div>
           <b v-if="checkout.order || checkout.purchase.amountCents > 0">{{ formatMoney(checkout.order?.amountCents ?? checkout.purchase.amountCents) }}</b>
         </div>
@@ -699,6 +714,9 @@ onBeforeUnmount(() => { disposed = true; linkedOrderVersion++; resources.forEach
         <div v-if="checkout.order" class="billing-receipt">
           <div><span>订单编号</span><code>{{ checkout.order.id }}</code></div>
           <div><span>订单状态</span><strong>{{ orderStatusLabel(checkout.order.status) }}</strong></div>
+          <div v-if="orderMembership?.startsAt && orderMembership.expiresAt">
+            <span>有效期</span><strong>{{ formatDate(orderMembership.startsAt) }} 至 {{ formatDate(orderMembership.expiresAt) }}</strong>
+          </div>
           <div><span>原价</span><strong>{{ formatMoney(checkout.order.originalAmountCents ?? checkout.order.amountCents) }}</strong></div>
           <div><span>优惠</span><strong>−{{ formatMoney(checkout.order.discountCents ?? 0) }}</strong></div>
           <div class="receipt-total"><span>实付金额</span><strong>{{ formatMoney(checkout.order.amountCents) }}</strong></div>
@@ -707,6 +725,9 @@ onBeforeUnmount(() => { disposed = true; linkedOrderVersion++; resources.forEach
           <span>优惠券 / 兑换码（选填）</span>
           <input v-model="checkout.coupon" :disabled="checkout.locked" maxlength="24" placeholder="输入兑换码，生成订单时核验" />
         </label>
+        <p v-if="checkout.purchase?.kind === 'plan' && (!checkout.order || checkout.order.status === 'pending')" class="billing-help">
+          积分按生效周期发放。同档续费顺延，降档在当前套餐到期后生效。
+        </p>
         <div class="checkout-detail">
           <span>支付方式</span><strong>{{ checkout.order?.amountCents === 0 ? '零元订单，确认后领取权益' : paymentLabel }}</strong>
         </div>

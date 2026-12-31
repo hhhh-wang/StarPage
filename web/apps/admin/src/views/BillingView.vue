@@ -188,7 +188,7 @@ const details: Record<string, string> = {
   voidReason: '作废原因', voidedAt: '作废时间', recipient: '收件人', phone: '联系电话', addressText: '收件地址',
   copies: '份数', pageCount: '页数', productionAt: '生产时间', shippedAt: '发货时间', completedAt: '完成时间',
   priceCents: '售价', originalPriceCents: '划线价', name: '名称', tagline: '说明', period: '周期说明', level: '等级',
-  benefits: '权益说明', badge: '标签', highlight: '突出展示', enabled: '启用状态', code: '兑换码 / 渠道码',
+  monthlyPoints: '每月积分', benefits: '权益说明', badge: '标签', highlight: '突出展示', enabled: '启用状态', code: '兑换码 / 渠道码',
   value: '优惠值', minAmountCents: '最低金额', maxDiscountCents: '最高减免', startsAt: '开始时间', endsAt: '结束时间',
   usedCount: '使用及预留', totalQuota: '总额度', perUserLimit: '每用户次数', commissionPercent: '佣金比例（%）',
   salesCents: '销售额', commissionCents: '佣金', contact: '联系人', capability: '能力', version: '版本',
@@ -311,8 +311,18 @@ function refresh() {
   void load();
 }
 
+const editableMonthlyPoints = computed(() => {
+  const id = target.value?.id;
+  return source.value === 'plans' && !!id && id !== 'free' && id !== 'education';
+});
+const benefitLimit = computed(() => editableMonthlyPoints.value && Number(form.monthlyPoints) > 0 ? 29 : 30);
+const monthlyBenefit = /^每月\s*[0-9]+\s*积分$/;
+
 const fields = computed<Field[]>(() => {
-  if (['edit', 'create', 'restore'].includes(mode.value)) return editFields[source.value] || [];
+  if (['edit', 'create', 'restore'].includes(mode.value)) {
+    const config = editFields[source.value] || [];
+    return config.filter(field => field.key !== 'monthlyPoints' || editableMonthlyPoints.value);
+  }
   if (mode.value === 'refund-review') {
     return [
       {
@@ -346,12 +356,66 @@ const fields = computed<Field[]>(() => {
   return [];
 });
 
-function fillForm(row?:Row){for(const key of Object.keys(form))delete form[key];const data=row?.data||{};for(const field of fields.value)form[field.key]=String(data[field.key]??'');if(source.value==='plans'&&['edit','create'].includes(mode.value)){Object.assign(form,{price:yuan(data.priceCents),originalPrice:yuan(data.originalPriceCents),benefits:(data.benefits as string[]||[]).join('\n'),enabled:String(data.enabled),highlight:String(!!data.highlight)});}if(source.value==='pricing'){Object.assign(form,{points:String(data.points||0),memberPoints:String(data.memberPoints||0),modelPrices:variantLines(data.modelPrices),resolutionPrices:variantLines(data.resolutionPrices),note:''});}if(source.value==='coupons'){Object.assign(form,{kind:String(data.kind||'percent'),value:data.kind==='fixed'?yuan(data.value):String(data.value||20),minAmount:yuan(data.minAmountCents),maxDiscount:yuan(data.maxDiscountCents),startsAt:localDate(data.startsAt),endsAt:localDate(data.endsAt),totalQuota:String(data.totalQuota||0),perUserLimit:String(data.perUserLimit||1),enabled:String(data.enabled??true)});}if(source.value==='channels'){Object.assign(form,{commissionPercent:String(data.commissionPercent??10),enabled:String(data.enabled??true)});}if(!['edit','create','restore','detail'].includes(mode.value)){for(const key of ['reason','note','trackingCompany','trackingNo','channelTradeNo'])form[key]='';form.action='';form.deliveryType='email';}original.value=JSON.stringify(form);}
+function fillForm(row?: Row) {
+  for (const key of Object.keys(form)) delete form[key];
+  const data = row?.data || {};
+  for (const field of fields.value) form[field.key] = String(data[field.key] ?? '');
+  if (source.value === 'plans' && mode.value === 'edit') {
+    const benefits = (data.benefits as string[] | null) || [];
+    if (editableMonthlyPoints.value) {
+      const fallback = row?.id === 'enjoy' ? 1200 : row?.id === 'omni' ? 3600 : 0;
+      form.monthlyPoints = String(data.monthlyPoints ?? fallback);
+    }
+    // 服务端把每月积分放在首行，旧响应的文案也只用于展示。
+    const descriptions = editableMonthlyPoints.value
+      ? benefits.filter(line => !monthlyBenefit.test(line.trim()))
+      : benefits;
+    Object.assign(form, {
+      price: yuan(data.priceCents),
+      originalPrice: yuan(data.originalPriceCents),
+      benefits: descriptions.join('\n'),
+      enabled: String(data.enabled),
+      highlight: String(!!data.highlight),
+    });
+  }
+  if(source.value==='pricing'){Object.assign(form,{points:String(data.points||0),memberPoints:String(data.memberPoints||0),modelPrices:variantLines(data.modelPrices),resolutionPrices:variantLines(data.resolutionPrices),note:''});}if(source.value==='coupons'){Object.assign(form,{kind:String(data.kind||'percent'),value:data.kind==='fixed'?yuan(data.value):String(data.value||20),minAmount:yuan(data.minAmountCents),maxDiscount:yuan(data.maxDiscountCents),startsAt:localDate(data.startsAt),endsAt:localDate(data.endsAt),totalQuota:String(data.totalQuota||0),perUserLimit:String(data.perUserLimit||1),enabled:String(data.enabled??true)});}if(source.value==='channels'){Object.assign(form,{commissionPercent:String(data.commissionPercent??10),enabled:String(data.enabled??true)});}if(!['edit','create','restore','detail'].includes(mode.value)){for(const key of ['reason','note','trackingCompany','trackingNo','channelTradeNo'])form[key]='';form.action='';form.deliveryType='email';}
+  original.value = JSON.stringify(form);
+}
 function open(nextMode:string,row?:Row){if(saving.value||checking.value)return;if(nextMode==='ledger'&&row){void openLedger(row.id);return;}if(needsCheck.value){modalOpen.value=true;return;}source.value=active.value;mode.value=nextMode;target.value=row?{...row,data:{...row.data}}:null;if(nextMode!=='detail'&&!session.can(operationPermission()))return;fillForm(row);confirmed.value=false;actionError.value='';checked.value=false;inspected.value=[];modalOpen.value=true;}
 function close(){if(saving.value||checking.value)return;if(dirty.value&&!needsCheck.value){discardOpen.value=true;return;}modalOpen.value=false;}
 function discard(){discardOpen.value=false;modalOpen.value=false;original.value=JSON.stringify(form);}
-function prepareBody():Data{for(const field of fields.value){const value=(form[field.key]||'').trim();if(field.required&&!value||field.max&&field.type!=='integer'&&[...value].length>field.max)throw new Error(`${field.label}为空或超过允许长度。`);if(field.type==='integer')integer(value,field.min??0,field.max);if(field.type==='money')cents(value);}const body:Data={};for(const [key,value]of Object.entries(form))body[key]=value.trim();const tab=source.value;
- if(['edit','create','restore'].includes(mode.value)){if(tab==='plans'){body.id=target.value!.id;body.priceCents=cents(form.price);body.originalPriceCents=cents(form.originalPrice);body.level=integer(form.level,0,100);body.benefits=form.benefits.split('\n').map(v=>v.trim()).filter(Boolean);if((body.benefits as string[]).length>30||(body.benefits as string[]).some(v=>[...v].length>200))throw new Error('最多 30 条权益，每条不超过 200 字。');body.highlight=form.highlight==='true';body.enabled=form.enabled==='true';delete body.price;delete body.originalPrice;}
+function prepareBody(): Data {
+  for (const field of fields.value) {
+    const value = (form[field.key] || '').trim();
+    if ((field.required && !value) || (field.max && field.type !== 'integer' && [...value].length > field.max)) {
+      throw new Error(`${field.label}为空或超过允许长度。`);
+    }
+    if (field.type === 'integer') integer(value, field.min ?? 0, field.max);
+    if (field.type === 'money') cents(value);
+  }
+  const body: Data = {};
+  for (const [key, value] of Object.entries(form)) body[key] = value.trim();
+  const tab = source.value;
+  if (['edit', 'create', 'restore'].includes(mode.value)) {
+    if (tab === 'plans') {
+      const benefits = form.benefits.split('\n').map(line => line.trim()).filter(Boolean);
+      if (editableMonthlyPoints.value && benefits.some(line => monthlyBenefit.test(line))) {
+        throw new Error('请在每月积分栏设置额度，权益说明会自动添加这一行。');
+      }
+      if (benefits.length > benefitLimit.value || benefits.some(line => [...line].length > 200)) {
+        throw new Error(`最多填写 ${benefitLimit.value} 条权益，每条不超过 200 字。`);
+      }
+      body.id = target.value!.id;
+      body.priceCents = cents(form.price);
+      body.originalPriceCents = cents(form.originalPrice);
+      body.level = integer(form.level, 0, 100);
+      if (editableMonthlyPoints.value) body.monthlyPoints = integer(form.monthlyPoints);
+      body.benefits = benefits;
+      body.highlight = form.highlight === 'true';
+      body.enabled = form.enabled === 'true';
+      delete body.price;
+      delete body.originalPrice;
+    }
  if(tab==='pricing'){Object.assign(body,{points:integer(form.points),memberPoints:integer(form.memberPoints),modelPrices:parseVariants(form.modelPrices),resolutionPrices:parseVariants(form.resolutionPrices),expectedVersion:Number(target.value?.data.version)});}
  if(tab==='coupons'){if(!/^[A-Za-z0-9-]{3,24}$/.test(form.code.trim()))throw new Error('兑换码需为 3–24 位字母、数字或连字符。');Object.assign(body,{code:form.code.trim().toUpperCase(),value:form.kind==='fixed'?cents(form.value):integer(form.value,1,100),minAmountCents:cents(form.minAmount),maxDiscountCents:cents(form.maxDiscount),totalQuota:integer(form.totalQuota),perUserLimit:integer(form.perUserLimit,1,20),startsAt:isoDate(form.startsAt),endsAt:isoDate(form.endsAt),enabled:form.enabled==='true'});if(!Number(body.value))throw new Error('优惠值必须大于零。');if(body.startsAt&&body.endsAt&&String(body.endsAt)<=String(body.startsAt))throw new Error('结束时间必须晚于开始时间。');delete body.minAmount;delete body.maxDiscount;}
  if(tab==='channels'){if(!/^[A-Za-z0-9-]{2,24}$/.test(form.code.trim()))throw new Error('渠道码需为 2–24 位字母、数字或连字符。');body.code=form.code.trim().toUpperCase();body.commissionPercent=integer(form.commissionPercent,0,50);body.enabled=form.enabled==='true';}
@@ -370,7 +434,53 @@ function successText(data: Data) {
   return '操作已保存。';
 }
 
-async function submit(){if(saving.value||checking.value||needsCheck.value||mode.value==='detail'||!session.can(operationPermission()))return;if(!confirmed.value){actionError.value='请核对目标记录、金额和影响，并勾选确认。';return;}let body:Data;try{body=prepareBody();}catch(failure){actionError.value=formatApiError(failure);return;}const tab=source.value,id=encodeURIComponent(target.value?.id||''),operation=mode.value;saving.value=true;actionError.value='';versions[tab]=(versions[tab]||0)+1;loading[tab]=false;remember();try{let response:Data;if(['edit','create','restore'].includes(operation)){const base='/api/admin/v1'+tabs.find(t=>t.key===tab)!.path;response=operation==='create'?await api.post<Data>(base,body):await api.patch<Data>(base+'/'+id,body);}else{const base='/api/admin/v1'+tabs.find(t=>t.key===tab)!.path;response=await api.post<Data>(base+'/'+id+'/'+(tab==='invites'?'review':operation),tab==='invites'?{action:operation,reason:form.reason.trim()}:body);}if(disposed)return;forget();message.value=successText(response);modalOpen.value=false;original.value=JSON.stringify(form);historyOpen.value=false;}catch(failure){if(disposed)return;needsCheck.value=!(failure instanceof ApiError)||failure.commitUnconfirmed||failure.status>=500||failure.status===409;actionError.value=needsCheck.value?'结果未确认或记录状态已变化，请先查询核对，当前请求不会自动重放。':formatApiError(failure);if(!needsCheck.value)forget();}finally{saving.value=false;}if(!disposed&&!needsCheck.value&&!actionError.value)await load(tab);}
+async function submit() {
+  if (saving.value || checking.value || needsCheck.value || mode.value === 'detail' || !session.can(operationPermission())) return;
+  if (!confirmed.value) {
+    actionError.value = '请核对目标记录、金额和影响，并勾选确认。';
+    return;
+  }
+  let body: Data;
+  try {
+    body = prepareBody();
+  } catch (failure) {
+    actionError.value = formatApiError(failure);
+    return;
+  }
+  const tab = source.value, id = encodeURIComponent(target.value?.id || ''), operation = mode.value;
+  const base = '/api/admin/v1' + tabs.find(item => item.key === tab)!.path;
+  saving.value = true;
+  actionError.value = '';
+  versions[tab] = (versions[tab] || 0) + 1;
+  loading[tab] = false;
+  remember();
+  try {
+    let response: Data;
+    if (operation === 'create') {
+      response = await api.post<Data>(base, body);
+    } else if (operation === 'edit' || operation === 'restore') {
+      response = await api.patch<Data>(base + '/' + id, body);
+    } else {
+      const action = tab === 'invites' ? 'review' : operation;
+      const input = tab === 'invites' ? { action: operation, reason: form.reason.trim() } : body;
+      response = await api.post<Data>(base + '/' + id + '/' + action, input);
+    }
+    if (disposed) return;
+    forget();
+    message.value = successText(response);
+    modalOpen.value = false;
+    original.value = JSON.stringify(form);
+    historyOpen.value = false;
+  } catch (failure) {
+    if (disposed) return;
+    needsCheck.value = !(failure instanceof ApiError) || failure.commitUnconfirmed || failure.status >= 500 || failure.status === 409;
+    actionError.value = needsCheck.value ? '结果未确认或记录状态已变化，请先查询核对，当前请求不会自动重放。' : formatApiError(failure);
+    if (!needsCheck.value) forget();
+  } finally {
+    saving.value = false;
+  }
+  if (!disposed && !needsCheck.value && !actionError.value) await load(tab);
+}
 async function inspect() {
   if (saving.value || checking.value) return;
   const tab = source.value;
@@ -680,7 +790,12 @@ onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value&
               v-for="field in fields" :key="field.key" class="admin-field"
               :class="{ 'billing-wide': field.type === 'textarea' || field.key === 'channelTradeNo' || field.key === 'action' }"
             >
-              <span>{{ field.label }}</span>
+              <span>
+                {{ field.label }}<template v-if="field.key === 'benefits'">（最多 {{ benefitLimit }} 条）</template>
+                <small v-if="field.key === 'period'" id="plan-period-hint">
+                  {{ target?.id === 'free' ? '免费版填“永久”' : '如 7 天、2 周、月、按月、3个月、季度、半年、年、2年' }}
+                </small>
+              </span>
               <select v-if="field.type === 'select'" v-model="form[field.key]" :aria-required="field.key === 'action' || field.required">
                 <option v-for="option in field.options" :key="option.value" :value="option.value">{{ option.label }}</option>
               </select>
@@ -689,9 +804,16 @@ onBeforeRouteLeave(()=>session.signedIn===false||!saving.value&&!checking.value&
                 :maxlength="field.max" :aria-required="field.required" rows="4"
               />
               <input
+                v-else-if="field.key === 'monthlyPoints'" type="number" inputmode="numeric" step="1"
+                :min="field.min" :max="field.max" :aria-required="field.required" :value="form.monthlyPoints"
+                @input="form.monthlyPoints = ($event.target as HTMLInputElement).value"
+              />
+              <input
                 v-else v-model="form[field.key]" :type="field.type === 'datetime-local' ? 'datetime-local' : 'text'"
                 :inputmode="field.type === 'money' ? 'decimal' : field.type === 'integer' ? 'numeric' : undefined"
                 :maxlength="field.type !== 'integer' ? field.max : undefined"
+                :aria-label="field.key === 'period' ? field.label : undefined"
+                :aria-describedby="field.key === 'period' ? 'plan-period-hint' : undefined"
                 :aria-required="field.required || (form.deliveryType === 'express' && field.key === 'trackingNo')"
               />
             </label>

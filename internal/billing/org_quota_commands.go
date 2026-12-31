@@ -156,7 +156,7 @@ func PrepareOrgAllocation(state OrgAllocationState, input OrgAllocatePointsInput
 		}
 		before := teacher.Balance
 		change.TeacherBalanceBefore = &before
-		change.ExpiredTeacherPoints = expireAvailableLots(&teacher, now)
+		change.ExpiredTeacherPoints = teacher.ExpireAvailableLots(now)
 		if change.ExpiredTeacherPoints > 0 {
 			if runtime.TeacherExpireLedgerID == "" || runtime.TeacherExpireLedgerID == runtime.GrantLedgerID || runtime.TeacherExpireLedgerID == runtime.DebitLedgerID {
 				return nil, errors.New("teacher expired point ledger identity is invalid")
@@ -167,9 +167,9 @@ func PrepareOrgAllocation(state OrgAllocationState, input OrgAllocatePointsInput
 			return nil, apperr.InsufficientPoints("个人积分不足，请先核对当前余额")
 		}
 		teacher.Balance -= input.Points
-		consumeLots(&teacher, input.Points)
+		teacher.ConsumeLots(input.Points)
 		teacher.UpdatedAt = now
-		refreshExpiry(&teacher, now)
+		teacher.RefreshExpiry(now)
 		change.Teacher = &teacher
 		change.Ledger = append(change.Ledger, LedgerEntry{ID: runtime.DebitLedgerID, UserID: teacher.UserID, Type: LedgerAdjust, Amount: -input.Points, BalanceAfter: teacher.Balance, HeldAfter: teacher.Held, Scene: "教师向学生分配积分", RefID: input.UserID, Note: input.Reason, CreatedAt: now})
 		scene, refID = "教师课堂积分", teacher.UserID
@@ -188,45 +188,7 @@ func PrepareOrgAllocation(state OrgAllocationState, input OrgAllocatePointsInput
 		lot.ExpiresAt = &expires
 	}
 	change.Member.Lots = append(change.Member.Lots, lot)
-	refreshExpiry(&change.Member, now)
+	change.Member.RefreshExpiry(now)
 	change.Ledger = append(change.Ledger, LedgerEntry{ID: runtime.GrantLedgerID, UserID: input.UserID, Type: LedgerGrant, Amount: input.Points, BalanceAfter: change.Member.Balance, HeldAfter: change.Member.Held, Scene: scene, RefID: refID, Note: input.Reason, ExpiresAt: lot.ExpiresAt, CreatedAt: now})
 	return change, nil
-}
-
-func expireAvailableLots(account *Account, now time.Time) int64 {
-	expired := int64(0)
-	for _, lot := range account.Lots {
-		if lot.Remaining <= 0 || lot.ExpiresAt == nil || lot.ExpiresAt.After(now) {
-			continue
-		}
-		if lot.Remaining >= account.Balance-expired {
-			expired = account.Balance
-			break
-		}
-		expired += lot.Remaining
-	}
-	if expired == 0 {
-		refreshExpiry(account, now)
-		return 0
-	}
-	remaining := expired
-	for index := range account.Lots {
-		lot := &account.Lots[index]
-		if remaining == 0 {
-			break
-		}
-		if lot.Remaining <= 0 || lot.ExpiresAt == nil || lot.ExpiresAt.After(now) {
-			continue
-		}
-		take := lot.Remaining
-		if take > remaining {
-			take = remaining
-		}
-		lot.Remaining -= take
-		remaining -= take
-	}
-	account.Balance -= expired
-	account.UpdatedAt = now
-	refreshExpiry(account, now)
-	return expired
 }

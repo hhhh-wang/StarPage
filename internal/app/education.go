@@ -1128,8 +1128,9 @@ func (s *Service) orgAllocatePointsLegacyMemory(actor identity.Actor, input OrgA
 		}
 		teacherAccount := s.accountLocked(actor.UserID)
 		teacherAccount.Balance -= input.Points
-		s.consumePointLotsLocked(teacherAccount, input.Points)
+		teacherAccount.ConsumeLots(input.Points)
 		teacherAccount.UpdatedAt = time.Now().UTC()
+		teacherAccount.RefreshExpiry(teacherAccount.UpdatedAt)
 		s.appendLedgerLocked(billing.LedgerEntry{
 			UserID: actor.UserID, Type: billing.LedgerAdjust, Amount: -input.Points,
 			BalanceAfter: teacherAccount.Balance, HeldAfter: teacherAccount.Held,

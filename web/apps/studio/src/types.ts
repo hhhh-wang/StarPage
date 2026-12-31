@@ -40,6 +40,7 @@ export type Plan = {
   originalPriceCents: number;
   period: string;
   level: number;
+  monthlyPoints?: number;
   benefits: string[];
   highlight: boolean;
   enabled: boolean;
@@ -473,6 +474,24 @@ export type Order = {
   discountCents?: number;
   couponCode?: string;
   points?: number;
+  membership?: {
+    schemaVersion: 1;
+    monthlyPoints: number;
+    period: string;
+    level: number;
+    startsAt?: string;
+    expiresAt?: string;
+    grantedMonths?: number;
+    renewal?: boolean;
+    priorPeriods?: Array<{
+      planId: string;
+      planName: string;
+      level: number;
+      startsAt: string;
+      expiresAt: string;
+      period?: string;
+    }>;
+  };
   status: string;
   paymentMethod: string;
   channelTradeNo?: string;

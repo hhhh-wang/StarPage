@@ -12,7 +12,7 @@ import (
 
 func upsertDomainFields(ctx context.Context, tx pgx.Tx, table, key string, fields map[string]any) error {
 	switch table {
-	case "orders", "invoices", "subscriptions", "tool_pricing", "channels", "coupons", "coupon_redemptions", "invites",
+	case "plans", "orders", "invoices", "subscriptions", "tool_pricing", "channels", "coupons", "coupon_redemptions", "invites",
 		"articles", "banners", "activities", "activity_signups", "activity_submissions", "activity_judge_scores", "notices", "faqs", "feedback", "topics",
 		"courses", "lessons", "classes", "assignments", "submissions", "consultations", "org_templates", "org_exhibitions",
 		"site_settings", "feature_flags", "notification_templates", "notification_broadcasts", "user_notifications", "admin_export_jobs",
@@ -64,6 +64,10 @@ func projectionJSONColumn(table, column string) bool {
 		return true
 	}
 	switch table {
+	case "plans":
+		return column == "benefits"
+	case "orders":
+		return column == "membership"
 	case "notary_records":
 		return column == "source_snapshot"
 	case "tool_pricing":

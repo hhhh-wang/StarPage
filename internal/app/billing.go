@@ -42,7 +42,7 @@ func (s *Service) BillingOverview(userID string) (*billing.BillingOverview, erro
 	}
 	account := s.accountViewLocked(userID)
 	if committedAccount != nil {
-		account = *committedAccount
+		account = billing.AccountView(*committedAccount, time.Now().UTC())
 	}
 	subscription, plan := s.activeSubscriptionLocked(userID)
 	ledger := make([]billing.LedgerEntry, 0)
@@ -178,8 +178,12 @@ func (s *Service) CreateOrder(userID string, input CreateOrderInput) (*billing.O
 		if plan == nil || !plan.Enabled || plan.PriceCents <= 0 || plan.ID == billing.PlanFree || plan.ID == billing.PlanEducation {
 			return nil, apperr.BadRequest("会员套餐不存在或已下架")
 		}
+		if !billing.ValidPlanPeriod(plan.Period) {
+			return nil, apperr.Conflict("套餐周期需要核对，请稍后重新选择")
+		}
 		order.ProductName = plan.Name
 		order.AmountCents = plan.PriceCents
+		order.Membership = plan.NewTerm()
 	case "points":
 		points, amountCents, name, ok := pointsProduct(productID)
 		if !ok {
@@ -503,6 +507,26 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 			return apperr.Conflict("该渠道交易号已绑定其他订单")
 		}
 	}
+	if order.Kind == "plan" {
+		term := order.Membership
+		if term == nil {
+			term = s.legacyMembershipTermLocked(order)
+			if term == nil {
+				return apperr.Conflict("无法确认历史套餐权益，请在付款前重新下单。已付款请联系平台核对原订单")
+			}
+		}
+		if user := s.users[order.UserID]; user == nil || user.DeletedAt != nil || user.Status == "deleted" {
+			return apperr.Conflict("会员账号已失效，请核对原订单")
+		}
+		if term.SchemaVersion != 1 || !billing.ValidPlanPeriod(term.Period) || term.Level < 0 || term.Level > 100 ||
+			term.StartsAt != nil || term.ExpiresAt != nil || term.GrantedMonths != 0 ||
+			term.MonthlyPoints > billing.MaxAdminAmount || !s.canCreditLocked(order.UserID, term.MonthlyPoints) {
+			return apperr.Conflict("会员订单权益或积分额度异常，请核对原订单")
+		}
+		order.Membership = term
+	} else if order.Kind == "points" && !s.canCreditLocked(order.UserID, order.Points) {
+		return apperr.Conflict("积分额度超出范围，请核对原订单")
+	}
 	order.Status = billing.OrderPaid
 	order.PaidAt = &paidAt
 	order.ChannelTradeNo = channelTradeNo
@@ -526,24 +550,7 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 	}
 	switch order.Kind {
 	case "plan":
-		plan := s.plans[order.ProductID]
-		subscription := s.subscriptions[userID]
-		if subscription == nil {
-			subscription = &billing.Subscription{
-				ID:       idgen.New("sub"),
-				UserID:   userID,
-				Status:   "active",
-				StartsAt: now,
-			}
-			s.subscriptions[userID] = subscription
-		}
-		applyPlanPurchase(subscription, plan, now)
-		subscription.AutoRenew = false
-		if user := s.users[userID]; user != nil && user.Role == "user" {
-			user.Role = "member"
-			user.UpdatedAt = now
-		}
-		s.addNotificationLocked(userID, "billing", "会员已开通", plan.Name+" 已生效，创作权益已同步更新。", "/membership")
+		s.activatePurchaseLocked(order, now)
 	case "points":
 		account := s.accountLocked(userID)
 		account.Balance += order.Points
@@ -555,7 +562,7 @@ func (s *Service) markOrderPaidLocked(order *billing.Order, paidAt time.Time, ch
 			Amount:       order.Points,
 			BalanceAfter: account.Balance,
 			HeldAfter:    account.Held,
-			Scene:        "积分充值",
+			Scene:        billing.RechargeGrant,
 			RefID:        order.ID,
 			Note:         order.ProductName,
 		})
@@ -572,28 +579,45 @@ func (s *Service) markOrderRefundedLocked(order *billing.Order, reason string) e
 	if order.Status != billing.OrderPaid && order.Status != billing.OrderRefundRequested && order.Status != billing.OrderRefundFirstApproved {
 		return apperr.Conflict("订单状态不允许退款")
 	}
+	now := time.Now().UTC()
+	refundPoints := int64(0)
 	if order.Kind == "points" {
-		account := s.accounts[order.UserID]
-		if order.Points <= 0 || account == nil || account.Balance < order.Points {
+		expired, ok := s.accounts[order.UserID].RefundRecharge(order.ID, order.Points, now)
+		if !ok {
 			return apperr.Conflict("用户积分已消耗，需人工回收后再退款")
 		}
+		if expired > 0 {
+			s.appendLedgerLocked(billing.LedgerEntry{
+				UserID: order.UserID, Type: billing.LedgerExpire, Amount: -expired,
+				BalanceAfter: s.accounts[order.UserID].Balance, HeldAfter: s.accounts[order.UserID].Held,
+				Scene: "积分到期", Note: fmt.Sprintf("%d 积分超过有效期已回收", expired),
+				CreatedAt: now,
+			})
+			s.addNotificationLocked(order.UserID, "billing", "积分已到期", fmt.Sprintf("%d 积分已超过有效期并回收。", expired), "/billing")
+		}
+		refundPoints = -order.Points
 	}
-	now := time.Now().UTC()
+	if order.Kind == "plan" {
+		recovered, err := s.refundMembershipLocked(order, now)
+		if err != nil {
+			return err
+		}
+		refundPoints = -recovered
+	}
 	order.Status = billing.OrderRefunded
 	order.RefundedAt = &now
 	order.RefundReason = reason
 	s.rollbackChannelOrderLocked(order, now)
 	userID := order.UserID
-	refundPoints := int64(0)
-	if order.Kind == "points" {
-		account := s.accountLocked(userID)
-		s.consumePointLotsLocked(account, order.Points)
-		account.Balance -= order.Points
-		account.UpdatedAt = now
-		refundPoints = -order.Points
-	}
 	account := s.accountLocked(userID)
 	s.appendLedgerLocked(billing.LedgerEntry{UserID: userID, Type: billing.LedgerRefund, Amount: refundPoints, BalanceAfter: account.Balance, HeldAfter: account.Held, Scene: "订单退款", RefID: order.ID, Note: reason})
+	if order.Kind == "plan" {
+		for _, other := range s.orders {
+			if other.UserID == userID && other.PaidMembership() {
+				s.grantMembershipLocked(other, now)
+			}
+		}
+	}
 	if order.Kind == "physical_book" {
 		for _, printOrder := range s.printOrders {
 			if printOrder.BillingOrderID == order.ID {
@@ -629,72 +653,8 @@ func (s *Service) rollbackChannelOrderLocked(order *billing.Order, now time.Time
 	channel.UpdatedAt = now
 }
 
-func applyPlanPurchase(subscription *billing.Subscription, plan *billing.Plan, now time.Time) {
-	active := subscription.Status == "active" && subscription.ExpiresAt.After(now)
-	currentLevel := 0
-	if active {
-		if current := planLevel(subscription.PlanID); current > 0 {
-			currentLevel = current
-		}
-	}
-	switch {
-	case !active:
-		subscription.PlanID = plan.ID
-		subscription.PlanName = plan.Name
-		subscription.StartsAt = now
-		subscription.ExpiresAt = planExpiry(plan, now)
-		subscription.Status = "active"
-	case subscription.PlanID == plan.ID:
-		subscription.ExpiresAt = planExpiry(plan, subscription.ExpiresAt)
-	case plan.Level > currentLevel:
-		remaining := subscription.ExpiresAt
-		upgradedExpiry := planExpiry(plan, now)
-		if upgradedExpiry.Before(remaining) {
-			upgradedExpiry = remaining
-		}
-		subscription.PlanID = plan.ID
-		subscription.PlanName = plan.Name
-		subscription.StartsAt = now
-		subscription.ExpiresAt = upgradedExpiry
-		subscription.Status = "active"
-	default:
-		startAt := subscription.ExpiresAt
-		subscription.PendingPlanID = plan.ID
-		subscription.PendingPlanName = plan.Name
-		subscription.PendingStartsAt = &startAt
-	}
-}
-
 func planExpiry(plan *billing.Plan, from time.Time) time.Time {
-	switch {
-	case strings.Contains(plan.Period, "年"):
-		return from.AddDate(1, 0, 0)
-	case strings.Contains(plan.Period, "季"):
-		return from.AddDate(0, 3, 0)
-	case strings.Contains(plan.Period, "天"):
-		days := 7
-		if _, err := fmt.Sscanf(plan.Period, "%d", &days); err != nil || days <= 0 {
-			days = 7
-		}
-		return from.AddDate(0, 0, days)
-	default:
-		return from.AddDate(0, 1, 0)
-	}
-}
-
-func planLevel(planID string) int {
-	switch planID {
-	case "experience":
-		return 1
-	case "enjoy":
-		return 2
-	case "omni":
-		return 3
-	case "education":
-		return 4
-	default:
-		return 0
-	}
+	return billing.PlanExpiry(plan.Period, from)
 }
 
 func (s *Service) Orders(userID string) []billing.Order {
@@ -1180,13 +1140,14 @@ func (s *Service) AdjustPoints(actor identity.Actor, userID string, amount int64
 	account := s.accountLocked(userID)
 	before := map[string]any{"balance": account.Balance, "held": account.Held}
 	if amount < 0 {
-		s.consumePointLotsLocked(account, -amount)
+		account.ConsumeLots(-amount)
 	}
 	account.Balance += amount
 	if amount > 0 {
 		account.LifetimeEarned += amount
 	}
 	account.UpdatedAt = time.Now().UTC()
+	account.RefreshExpiry(account.UpdatedAt)
 	s.appendLedgerLocked(billing.LedgerEntry{
 		UserID:       userID,
 		Type:         billing.LedgerAdjust,

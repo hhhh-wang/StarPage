@@ -678,14 +678,13 @@ func (s *Service) accountLocked(userID string) *billing.Account {
 		account = &billing.Account{UserID: userID, UpdatedAt: time.Now().UTC()}
 		s.accounts[userID] = account
 	}
-	s.refreshAccountExpiryLocked(account)
+	account.RefreshExpiry(time.Now().UTC())
 	return account
 }
 
 func (s *Service) accountViewLocked(userID string) billing.Account {
 	if account := s.accounts[userID]; account != nil {
-		s.refreshAccountExpiryLocked(account)
-		return copyValue(*account)
+		return billing.AccountView(*account, time.Now().UTC())
 	}
 	return billing.Account{UserID: userID}
 }
