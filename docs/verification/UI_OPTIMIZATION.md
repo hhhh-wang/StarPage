@@ -2,7 +2,7 @@
 
 目标：根据功能清单逐页优化所有应用的可读性、信息层级、真实数据状态、操作反馈、键盘交互和响应式布局。保留 Vue/Nuxt/Vite 与各应用独立权限边界，界面使用微软雅黑和“星页”名称。
 
-> 第五十组将 Go、Web 与渲染器的测试文件移至仓库外。此前各组列出的测试路径、命令与结果是当时的验收记录。当前复核入口见[开发文档](../README.md)。
+> 第五十组将 Go、Web 与渲染器的验收材料移至仓库外。此前各组列出的测试路径、命令与结果是当时的验收记录。当前复核入口见[开发文档](../README.md)。
 
 ## 验收口径
 
@@ -51,12 +51,12 @@
 
 | 入口 | 界面与操作 | 仓库内的复核入口 |
 |---|---|---|
-| 公共站 · 19 个主路由 | 首页入口、广场、系列与专题、阅读、儿童、教育、博客、活动、会员、登录、协议、关于与存证。系列或专题封面失败后顺序尝试可读作品，最后使用书架插图。另测注册、找回密码、登录态导航和失效地址的 HTTP 404 与返回操作 | `web/apps/site/tests/public.browser.cjs`、`public.test.cjs`、`reader-tests.cjs` |
-| 创作台 · 34 个页面场景 | 32 个已登录入口及登录、注册。新建与继续创作分别检查，覆盖 13 种工具、编辑器、视频、卡牌、资料、学习、素材、余额与任务。灵感示例填入后焦点回到输入框，生成请求次数为零。语音克隆页提供历史核对和语音合成入口。卡牌纹样标记待创作状态 | `web/apps/studio/tests/studio.browser.cjs`、`pages.test.cjs`、`document-fonts.test.cjs` 和内容操作用例 |
-| 平台后台 · 14 个页面 | 登录、权限、账号安全、运营、用户、管理员、作品、审核、计费、模型、任务、内容、课程和系统。作品表在窄屏保留选择、封面、作者、更新时间和操作，审核媒体与音频可分别重试 | `web/apps/admin/tests/browser.test.cjs` 及同目录的 `*.browser.test.cjs` |
-| 机构后台 · 9 个页面 | 登录、会话恢复、权限、概览、成员、课程、作品、配额与设置。班级筛选、作业点评、作品预览、媒体权限和退出恢复使用机构身份 | `web/apps/org-admin/tests/*.browser.cjs` |
-| 示例内容与媒体 | 36 幅界面插图、90 幅内置内容插图，另有 9 份缩小版本。按引用和归属读取，延迟媒体靠近视口时解析。验证并发复用、取消、账号变化、解码失败、富文本单张补载及历史画稿保留 | `internal/app/seed_artwork_test.go`、`web/packages/api-client/tests/request-trace.test.cjs`、四端媒体浏览器用例 |
-| 作品与导出 | 阅读、编辑、审核和校内预览使用同一坐标与文字样式。窄屏横向预览把工具和旁白移到画布侧面。多页导出时每次将下一页排在视口顶部，普通 PDF 恢复全书，骑马钉按页图拼版 | `internal/platform/renderer/document_test.go`、`renderer/tests/render-document.test.mjs` |
+| 公共站 · 19 个主路由 | 首页入口、广场、系列与专题、阅读、儿童、教育、博客、活动、会员、登录、协议、关于与存证。系列或专题封面失败后顺序尝试可读作品，最后使用书架插图。另测注册、找回密码、登录态导航和失效地址的 HTTP 404 与返回操作 | 仓外验收材料 |
+| 创作台 · 34 个页面场景 | 32 个已登录入口及登录、注册。新建与继续创作分别检查，覆盖 13 种工具、编辑器、视频、卡牌、资料、学习、素材、余额与任务。灵感示例填入后焦点回到输入框，生成请求次数为零。语音克隆页提供历史核对和语音合成入口。卡牌纹样标记待创作状态 | 仓外验收材料 |
+| 平台后台 · 14 个页面 | 登录、权限、账号安全、运营、用户、管理员、作品、审核、计费、模型、任务、内容、课程和系统。作品表在窄屏保留选择、封面、作者、更新时间和操作，审核媒体与音频可分别重试 | 仓外验收材料 |
+| 机构后台 · 9 个页面 | 登录、会话恢复、权限、概览、成员、课程、作品、配额与设置。班级筛选、作业点评、作品预览、媒体权限和退出恢复使用机构身份 | 仓外验收材料 |
+| 示例内容与媒体 | 36 幅界面插图、90 幅内置内容插图，另有 9 份缩小版本。按引用和归属读取，延迟媒体靠近视口时解析。验证并发复用、取消、账号变化、解码失败、富文本单张补载及历史画稿保留 | 仓外验收材料 |
+| 作品与导出 | 阅读、编辑、审核和校内预览使用同一坐标与文字样式。窄屏横向预览把工具和旁白移到画布侧面。多页导出时每次将下一页排在视口顶部，普通 PDF 恢复全书，骑马钉按页图拼版 | 仓外验收材料 |
 
 ### 本轮实测
 
@@ -76,8 +76,8 @@
 |---|---|
 | `pnpm -r --if-present run test:pages` | 公共站 56、创作台 175、平台 122、机构 76，共 429 项通过 |
 | `node --test --test-concurrency=1` 加四端 20 个浏览器用例文件 | 含路由子测试共 130 项通过 |
-| `node --test web/packages/api-client/tests/request-trace.test.cjs` | 12 项通过 |
-| 设置 `CHROME_PATH` 后运行 `node --test renderer/tests/render-document.test.mjs` | 2 项通过 |
+| 仓外验收材料 | 12 项通过 |
+| 设置 `CHROME_PATH` 后运行 仓外验收材料 | 2 项通过 |
 | 隔离 PostgreSQL 16、Chrome、FFmpeg 下运行 `go test -json -count=1 -p=1 -timeout 65m ./...` | 1,065 项通过。Windows 跳过的父目录符号链接用例 `TestLocalFilesRejectParentSymlinkEscape` 在 Linux 隔离环境单独通过 |
 
 演示内容适用于新初始化和缺少创作目录的存档。已有作品和发布快照沿用原媒体。浏览器用例的业务数据来自隔离接口或 Go 示例响应，数据库权限、真实 HTTP 及事务由 Go 集成测试覆盖。生产供应商、短信、支付、真实租户流量、其他浏览器与实体移动设备仍待联调。功能待办见[功能清单第 23.1 节](../product/FEATURE_CATALOG.md)。
@@ -86,13 +86,13 @@
 
 | 入口 | 核对内容 | 测试入口 |
 |---|---|---|
-| 机构后台课程与作业 | 创建班级、发布作业时丢失响应，先核对原操作。仅在回执明确缺失时允许人工确认结束恢复。业务列表读取失败继续保留标识。点评按当前租户和 `assignment.review` 校验 | `org-admin/tests/curriculum.test.cjs`、`curriculum.browser.cjs` |
-| 公共站、阅读与工作台收藏 | 读者可对其他作者作品点赞、收藏或留言。历史回执保留当前计数。点赞和收藏交替操作沿用各自标识，切换账号清除旧预览和等待状态。素材列表失败时仍可核对作品收藏。正文变化和作品下架均复核 | `community_interactions_test.go`、`community_interactions_postgres_test.go`、`public.browser.cjs`、`studio.browser.cjs` |
-| 平台发票 | 交付登记回滚时外发 0 次。成功登记后才发送，页面区分待处理、成功、失败及跳过 | `TestPostgresInvoiceDispatchAfterRollback`、`admin/tests/browser.test.cjs` |
-| 平台 CSV 导出 | 归档使用冻结文件和稳定请求标识。模拟外部回执已保存、业务终态回滚，重启后恢复，同一归档端点共接收 1 次 | `TestPostgresExportDispatchRestoresReceiptAfterRollback`、`system-console.browser.test.cjs` |
-| 生成任务与费用 | 对比本地、估算、明确回传零费用、上游失败降级、取消和租约接管。接管后保留两次执行，只结算有效回执。平台详情展示每次执行及费用来源 | `cost_test.go`、`generation_plan_postgres_test.go`、`admin/tests/browser.test.cjs` |
-| 视频创作与任务中心 | 提交断网后刷新找回原任务，明确查空可复用原版本重试。领票、等待画面和等待编码都可停止，编码器异常会释放轨道。确认断网、超时、限流或回执不完整时，保留当前页面的成片，用原票据重试。首选编码为空时复用票据更换编码，Chrome 下载后解码得到 640 × 360 画面 | `video-content-operations.test.cjs`、`pages.test.cjs`、`video-content-operations.browser.cjs` |
-| 工作台订单恢复 | 分别在查询中、明确查空和重新打开购买进度时核对请求次数。手动重试保持原标识和商品，显示实付 ¥19.00，付款请求为 0 次 | `studio/tests/studio.browser.cjs` |
+| 机构后台课程与作业 | 创建班级、发布作业时丢失响应，先核对原操作。仅在回执明确缺失时允许人工确认结束恢复。业务列表读取失败继续保留标识。点评按当前租户和 `assignment.review` 校验 | 仓外验收材料 |
+| 公共站、阅读与工作台收藏 | 读者可对其他作者作品点赞、收藏或留言。历史回执保留当前计数。点赞和收藏交替操作沿用各自标识，切换账号清除旧预览和等待状态。素材列表失败时仍可核对作品收藏。正文变化和作品下架均复核 | 仓外验收材料 |
+| 平台发票 | 交付登记回滚时外发 0 次。成功登记后才发送，页面区分待处理、成功、失败及跳过 | `TestPostgresInvoiceDispatchAfterRollback`、仓外验收材料 |
+| 平台 CSV 导出 | 归档使用冻结文件和稳定请求标识。模拟外部回执已保存、业务终态回滚，重启后恢复，同一归档端点共接收 1 次 | `TestPostgresExportDispatchRestoresReceiptAfterRollback`、仓外验收材料 |
+| 生成任务与费用 | 对比本地、估算、明确回传零费用、上游失败降级、取消和租约接管。接管后保留两次执行，只结算有效回执。平台详情展示每次执行及费用来源 | 仓外验收材料 |
+| 视频创作与任务中心 | 提交断网后刷新找回原任务，明确查空可复用原版本重试。领票、等待画面和等待编码都可停止，编码器异常会释放轨道。确认断网、超时、限流或回执不完整时，保留当前页面的成片，用原票据重试。首选编码为空时复用票据更换编码，Chrome 下载后解码得到 640 × 360 画面 | 仓外验收材料 |
+| 工作台订单恢复 | 分别在查询中、明确查空和重新打开购买进度时核对请求次数。手动重试保持原标识和商品，显示实付 ¥19.00，付款请求为 0 次 | 仓外验收材料 |
 
 ### 数据库与渲染
 
@@ -127,32 +127,28 @@
 | `docs` | `README.md` | — |
 | `docs/verification` | `UI_OPTIMIZATION.md`、`UI_TYPOGRAPHY.md` | — |
 | `internal/admin` | `model.go` | `dispatch.go` |
-| `internal/ai` | `execution.go`、`model.go`、`speech.go` | `cost_test.go`、`cost.go` |
-| `internal/app` | `admin_export_jobs.go`、`billing.go`、`community.go`、`document_export_postgres_test.go`、`document_export.go`、`editor_repository.go`、`editor.go`、`export_archive.go`、`external_notifications.go`、`generated_file_cleanup_test.go`、`generation_plan_postgres_test.go`、`generation_plan.go`、`jobs.go`、`media_access.go`、`persistence.go`、`seed.go`、`service.go`、`video.go` | `community_interactions.go`、`dispatch_postgres_test.go`、`dispatch.go`、`invoice_delivery.go`、`video_export_postgres_test.go`、`video_export_quota.go`、`video_export.go` |
+| `internal/ai` | `execution.go`、`model.go`、`speech.go` | `cost.go` |
+| `internal/app` | `admin_export_jobs.go`、`billing.go`、`community.go`、`document_export.go`、`editor_repository.go`、`editor.go`、`export_archive.go`、`external_notifications.go`、`generation_plan.go`、`jobs.go`、`media_access.go`、`persistence.go`、`seed.go`、`service.go`、`video.go` | `community_interactions.go`、`dispatch.go`、`invoice_delivery.go`、`video_export_quota.go`、`video_export.go` |
 | `internal/billing` | `model.go` | `invoice_delivery.go` |
 | `internal/community` | — | `interaction.go` |
 | `internal/media` | `snapshot_references.go` | — |
 | `internal/platform/config` | `config.go` | — |
-| `internal/platform/database` | `admin_jobs.go`、`billing_projection.go`、`domain_command.go`、`export_projection.go`、`generated_files.go`、`generation_projection.go`、`generation.go`、`operations_projection.go`、`operations_test.go`、`publication_commands.go`、`publication_events.go`、`state.go` | `business_dispatch.go`、`business_migrations_test.go`、`community_interactions_test.go`、`community_interactions.go`、`generation_attempts.go` |
-| `internal/platform/httpserver` | `handlers_jobs.go`、`handlers_public.go`、`handlers_video.go`、`middleware.go`、`router.go`、`worker_postgres_test.go` | `community_interactions_postgres_test.go`、`video_export_postgres_test.go` |
-| `internal/platform/renderer` | — | `video_test.go`、`video.go` |
+| `internal/platform/database` | `admin_jobs.go`、`billing_projection.go`、`domain_command.go`、`export_projection.go`、`generated_files.go`、`generation_projection.go`、`generation.go`、`operations_projection.go`、`publication_commands.go`、`publication_events.go`、`state.go` | `business_dispatch.go`、`community_interactions.go`、`generation_attempts.go` |
+| `internal/platform/httpserver` | `handlers_jobs.go`、`handlers_public.go`、`handlers_video.go`、`middleware.go`、`router.go` | — |
+| `internal/platform/renderer` | — | `video.go` |
 | `internal/platform/worker` | `worker.go` | — |
-| `internal/video` | `model.go` | `render_test.go`、`render.go` |
+| `internal/video` | `model.go` | `render.go` |
 | `renderer` | `README.md` | — |
 | `web/apps/admin/src` | `types.ts` | — |
 | `web/apps/admin/src/views/billing` | `schema.ts`、`values.ts` | — |
 | `web/apps/admin/src/views` | `BillingView.vue`、`JobsView.vue` | — |
-| `web/apps/admin/tests` | `browser.test.cjs` | — |
 | `web/apps/org-admin` | `README.md` | — |
 | `web/apps/org-admin/src/views` | `CoursesView.vue` | — |
-| `web/apps/org-admin/tests` | `curriculum.browser.cjs`、`curriculum.test.cjs` | — |
 | `web/apps/site/app/composables` | `usePublicationActions.ts`、`useSiteApi.ts` | — |
 | `web/apps/site/app/pages/read` | `[id].vue` | — |
-| `web/apps/site/tests` | `public.browser.cjs`、`public.test.cjs` | — |
 | `web/apps/studio/src` | `types.ts` | — |
 | `web/apps/studio/src/views` | `FavoritesView.vue`、`JobsView.vue`、`VideoCreateView.vue` | — |
 | `web/apps/studio/src/views/video` | `workspace.css` | `exports.ts`、`recording.ts` |
-| `web/apps/studio/tests` | `pages.test.cjs`、`studio-fixtures.cjs`、`studio.browser.cjs`、`video-content-operations.browser.cjs`、`video-content-operations.test.cjs` | — |
 
 </details>
 
@@ -206,7 +202,7 @@
 
 真实PostgreSQL、HTTP和竞态专项覆盖当前SQL来源、跨实例、当前角色/班级/会话、100行导入、24个成员写步骤回滚、真实非超级用户RLS、冻结结果、准确旧时间、初次回填、升降级及实际TCP丢失COMMIT回复。内容专项覆盖真实封面文件/下载/哈希、旧空归属严格补齐、重放不重复准备文件、复制引用独立、真实业务引用阻止彻底删除和管理员原稿过滤；最终整仓检查包含当前HTTP完整包。
 
-验收中修复了两处业务问题：直接命令准备原结果前先标记直接提交，防止重放再次保存整站快照；素材批准/驳回自行标记脏数据，避免下一次SQL刷新丢失尚未提交的批准。失败响应仅保存已有脏数据，无效请求不产生空快照提交，失败登录计数仍持久化。测试夹具改用真实登记会话；竞态夹具停止其隔离实例的后台循环后才替换计数仓储，生产锁和权限未放宽。
+验收中修复了两处业务问题：直接命令准备原结果前先标记直接提交，防止重放再次保存整站快照；素材批准/驳回自行标记脏数据，避免下一次SQL刷新丢失尚未提交的批准。失败响应仅保存已有脏数据，无效请求不产生空快照提交，失败登录计数仍持久化。验收材料改用真实登记会话；竞态夹具停止其隔离实例的后台循环后才替换计数仓储，生产锁和权限未放宽。
 
 实际查看 `studio-works-explicit-retry-mobile.png`、`studio-book-original-retry-mobile.png` 和 `studio-book-reentered-character-mobile.png`：390px恢复提示、普通输入和页脚操作可读，角色弹窗内部滚动及固定页脚完整；四档宽度无整页横向溢出。截图和网络夹具不含凭据，API请求全部在测试内存路由完成；真实事务和权限另由隔离数据库验证。
 
@@ -224,7 +220,7 @@
 
 验证通过：独立PostgreSQL16的`go test ./... -p=2 -count=1 -timeout=600s`、`go vet ./...`；`go test -race ./internal/identity ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestAdminMFA|^TestPostgresAdminMFA|^TestPostgresHTTPAdminMFA|^TestAdminAuth' -count=1 -timeout=300s`。四端`pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages`共363项（54/129/116/64），共享Client另12项通过。13个当前构建浏览器入口共89项验证通过，0取消/0跳过。OpenAPI唯一键及1794个本地引用、`docker compose config --quiet`、gofmt与`git diff --check`通过。
 
-真实数据库与HTTP覆盖同码并发仅一次成功、跨账号/实例、受限token拒绝后台/刷新、轮换和关闭、5次失败及共享重新验证锁定、会话成对撤销、原结果、逐步骤回滚、COMMIT回复丢失、当前权限、真实非超级用户RLS、原时间精度、回填冲突、安全降级、令牌到期和原凭据哈希损坏。旧测试夹具先随机化初始密码并完成真实绑定，再执行原管理业务断言；普通会话初始数量与LastLoginAt不改变。最后内存摘要与SQL操作格式已统一，相关内存专项通过。
+真实数据库与HTTP覆盖同码并发仅一次成功、跨账号/实例、受限token拒绝后台/刷新、轮换和关闭、5次失败及共享重新验证锁定、会话成对撤销、原结果、逐步骤回滚、COMMIT回复丢失、当前权限、真实非超级用户RLS、原时间精度、回填冲突、安全降级、令牌到期和原凭据哈希损坏。旧验收材料先随机化初始密码并完成真实绑定，再执行原管理业务断言；普通会话初始数量与LastLoginAt不改变。最后内存摘要与SQL操作格式已统一，相关内存专项通过。
 
 实际浏览器覆盖登录受限绑定、原结果核对、账号切换与刷新清理、设备轮换/关闭、required边界及三类401失败恢复。截图`admin-mfa-binding-mobile.png`、`admin-mfa-security-desktop.png`、`admin-mfa-status-mobile.png`已核对，密钥以等长占位符遮盖，密码/验证码清空，390px布局与主要操作可读。两个首次浏览器失败来自URL等待通配符无法匹配查询中的`/security`；改用精确pathname/notice/redirect判断并保留原10秒超时，复验对应两项全部通过，业务断言未削弱。
 
@@ -292,7 +288,7 @@
 - 请求把已持有的可取消入口传给直接命令，独立调用等待进行中的写入；命令后HTTP中间件在无额外待提交内容时跳过持久化，不在成功/失败/未知结果后重放整站快照。提交后刷新失败保留恢复状态，后续读取实际提交而不再次执行命令。
 - `000066` 增加窄作品查找与素材/引用RLS，禁止修改/删除原历史和保存回执；合法作品彻底删除通过明确作品上下文清理。真实非超级用户连接与策略升降级覆盖保存和越权拒绝，没有新业务列或正文回填。
 
-文件：`editor/repository.go`、`billing/free_quota.go`、`app/{editor,editor_command,state_mutation,service}.go`、`database/{domain_command,editor_document_command,editor_document_media,editor}.go`；HTTP保存处理器/中间件，三个专用测试文件、导出相邻回归、迁移`000066`，同步OpenAPI/校验、数据库、功能清单、重构文档和代码地图。
+文件：`editor/repository.go`、`billing/free_quota.go`、`app/{editor,editor_command,state_mutation,service}.go`、`database/{domain_command,editor_document_command,editor_document_media,editor}.go`；HTTP保存处理器/中间件，三个专用验收材料、导出相邻回归、迁移`000066`，同步OpenAPI/校验、数据库、功能清单、重构文档和代码地图。
 
 验证通过：独立PostgreSQL16的 `go test ./... -p=2 -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver -p=1 -run '^TestEditorCommand|^TestEditorDocumentCommand|^TestPostgresHTTPEditorCommand|^TestPostgresHTTPDocumentSave' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64），当前构建浏览器78项，0失败/0取消/0跳过；`python api/openapi/verify_contracts.py` 唯一键/1582个本地引用及文档命令契约、`docker compose config --quiet`、gofmt与 `git diff --check` 通过。
 
@@ -307,7 +303,7 @@
 - `000065` 同步每日领取、当前注销标记和监护历史，原时间/政策/范围保留；本人状态只读RLS和公开赛事作品只读范围各自验证，初次冲突拒绝覆盖，有损降级拒绝。
 - 活动报名仅读本人，赛事匿名只返回榜单摘要，本人投稿及逐评委点评保持私有；榜单须审核通过、有评分、同作者快照仍公开且作品未删除。零分有效，下架后本人仍可核对原提交，公开榜单即时排除。
 
-文件：`billing/{free_quota,reconciliation,reconciliation_test,commerce_repository}.go`、`identity/repository.go`、`cms/{repository,competition}.go`；`database/{account_reads,account_read_projection,account_reads_test,activity_participation,state,projection_versions,projection_fields,source_timestamps}.go`；`app/{quotas,commerce_repository,identity_repository,cms_repository,activity_competition}.go`；HTTP `handlers_quotas.go`、`handlers_privacy.go`、`handlers_guardian.go`、`handlers_public.go`、`account_reads_postgres_test.go`；迁移 `000065`、OpenAPI/校验、数据库、功能清单和架构文档。
+文件：`billing/{free_quota,reconciliation,commerce_repository}.go`、`identity/repository.go`、`cms/{repository,competition}.go`；`database/{account_reads,account_read_projection,activity_participation,state,projection_versions,projection_fields,source_timestamps}.go`；`app/{quotas,commerce_repository,identity_repository,cms_repository,activity_competition}.go`；HTTP `handlers_quotas.go`、`handlers_privacy.go`、`handlers_guardian.go`、`handlers_public.go`；迁移 `000065`、OpenAPI/校验、数据库、功能清单和架构文档。
 
 验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/billing ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestReconciliation|^TestFreeQuota|^TestAccountRead|^TestActivityRead|^TestPostgresHTTPAccountRead|^TestPostgresHTTPActivityRead' -count=1 -timeout=300s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）及当前构建浏览器78项，0失败/0取消/0跳过。`python api/openapi/verify_contracts.py` 唯一键/1578个本地引用及新增账户/活动读取契约、`docker compose config --quiet`、gofmt和 `git diff --check` 通过。
 
@@ -322,7 +318,7 @@
 - 素材审核核对当前素材归属，删除素材退出待审队列，已确认历史保留。标签目录统计实际未删除作品，推荐要求实际可读的同作者发布快照并读取当前公开互动量；撤回/删除即时排除，查询不修改引用计数。
 - `000061`–`000064` 提供强制 RLS、回填标记、原时间和创作目录/预设关系表。管理员邀请读取与写策略分离，价格历史仅允许原内容不变的首次时间补齐；已有 SQL 差异或额外记录拒绝回填，有损降级拒绝。预设创建/最近使用自行标记待提交，候选失败一起回滚。
 
-本组文件：`ai/{catalog,configuration_repository}.go`、`billing/{account_activity,commerce_repository}.go`、`admin/operations_repository.go`；`database/{ai_configuration,ai_configuration_projection,ai_configuration_test,ai_catalog_test,account_activity,account_activity_projection,account_activity_test,catalog_moderation,catalog_moderation_projection,catalog_moderation_test,commerce,domain_read,projection_versions,projection_fields,source_timestamps,state}.go`；`app/{ai_configuration_repository,catalog,commerce_repository,admin_billing,billing,identity_repository,auth,operations_repository,tag_catalog}.go`；HTTP `handlers_admin.go`、`handlers_jobs.go`、`handlers_billing.go` 和三个对应的 `*_postgres_test.go`；迁移 `000061`–`000064`；OpenAPI及校验、功能清单、代码地图、数据库及重构文档。
+本组文件：`ai/{catalog,configuration_repository}.go`、`billing/{account_activity,commerce_repository}.go`、`admin/operations_repository.go`；`database/{ai_configuration,ai_configuration_projection,account_activity,account_activity_projection,catalog_moderation,catalog_moderation_projection,commerce,domain_read,projection_versions,projection_fields,source_timestamps,state}.go`；`app/{ai_configuration_repository,catalog,commerce_repository,admin_billing,billing,identity_repository,auth,operations_repository,tag_catalog}.go`；HTTP `handlers_admin.go`、`handlers_jobs.go`、`handlers_billing.go` 和仓外验收材料；迁移 `000061`–`000064`；OpenAPI及校验、功能清单、代码地图、数据库及重构文档。
 
 验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`，以及 `go test -race ./internal/ai ./internal/billing ./internal/admin ./internal/identity ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestAIConfiguration|^TestConfigurationProviderCatalog|^TestAccountActivity|^TestCatalogModeration|^TestPostgresHTTPConfiguration|^TestPostgresHTTPAccountActivity|^TestPostgresHTTPCatalogModeration|^TestRegister|^TestInvite|^TestModeration' -count=1 -timeout=300s`。四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）；当前构建浏览器78项全部通过，0失败/0取消/0跳过，1440/1024/768/390四档布局、实际微软雅黑、等高等宽数字、账本与配置失败恢复保留。`python api/openapi/verify_contracts.py` 的唯一键、1565个本地引用及新增读取/邀请契约，`docker compose config --quiet` 和 `git diff --check` 均通过。
 
@@ -337,7 +333,7 @@
 - 平台任务计完整未删除总数，保留当前筛选、准确详情和旧200条数组上限。同SQL微秒的任务按可追溯原纳秒排序，不以标识替换时间顺序。原重试键按当前操作员隔离，复用时继续检查原用户/任务；`000060` 将索引改为操作员+请求键，不改原数据，跨操作者同键存在时拒绝退回全局索引。
 - 真实非超级用户 RLS 验证机构原稿/配额和平台任务，只读事务不能删除业务数据。真实 HTTP 覆盖 TeacherID 任课、学生移班后目录/预览/配额撤权、已提交任务读取、注销/退出及关系表故障。207条任务验证完整分页，原纳秒倒序、跨操作员请求键和降级拒绝均有独立数据库回归。
 
-本组文件：`orgadmin/library_repository.go`、`ai/administration_repository.go`；`database/{school_scope,school_library,school_library_test,school_jobs_rls_test,admin_jobs,admin_jobs_test,content_directory,statistics,education,identity,media_access,media_access_test,domain_read}.go`、`000060_school_library_jobs.sql`；`app/{org_library_repository,org_work_preview,admin_generation_repository,admin_generation_repository_test,admin_jobs,education,service,persistence}.go`；HTTP任务/机构处理器与`school_jobs_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
+本组文件：`orgadmin/library_repository.go`、`ai/administration_repository.go`；`database/{school_scope,school_library,admin_jobs,content_directory,statistics,education,identity,media_access,domain_read}.go`、`000060_school_library_jobs.sql`；`app/{org_library_repository,org_work_preview,admin_generation_repository,admin_jobs,education,service,persistence}.go`；HTTP任务/机构处理器与仓外验收材料；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
 
 验证通过：独立PostgreSQL 16的`go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestSchoolLibrary|^TestAdminJobRepository|^TestPostgresHTTPSchoolLibrary|^TestAdminJobRequests|^TestPostgresHTTPMedia|^TestStatisticsInstitution' -count=1 -timeout=300s`；四端`pnpm typecheck`、`pnpm build:web`和333项`test:pages`（54/120/95/64）；Compose、OpenAPI唯一键/1521个本地引用及新增机构/任务契约、gofmt与diff检查。最新四端构建浏览器78项全部通过，0失败/0取消/0跳过，机构预览/配额和平台任务页面的四档布局、实际微软雅黑、等高数字及失败恢复沿用当前构建验收。
 
@@ -352,7 +348,7 @@
 - 既有 HTTP 已裁剪无预览权限的正文，本组将限制下沉到仓储读取。没有当前 `works.preview` 时不查询星页设定、编辑器、视频或卡牌正文，保留兼容发布元信息（空 summary/null pages）；有权限的回收站预览继续保留原结构、顺序、精确视频时长与作者字体。公开及可恢复快照分别使用实际可读状态和原撤回记录。
 - `000059` 只增加平台身份/内容目录和独立预览的只读 RLS，无业务字段回填或原数据重写。真实非超级用户/无 RLS 绕过权限的连接验证目录和预览，读取策略不允许删除业务数据。目录、原稿、回收站、系列与用户关系读表故障返回既有 503/code 1507，不泄露内部存储，也不返回旧成功结果。
 
-本组文件：`admin/directory_repository.go`；`content/administration_repository.go`；`billing/{account_view,account_view_test}.go`；`database/{directory,directory_test,content_directory,creative,domain_read}.go`、`000059_platform_directory.sql`；`app/{directory_repository,directory_repository_test,directory_postgres_test,admin,service,persistence,generation_plan_postgres_test}.go`；HTTP 管理目录/账号处理器与 `directory_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
+本组文件：`admin/directory_repository.go`；`content/administration_repository.go`；`billing/{account_view,account_view_test}.go`；`database/{directory,content_directory,creative,domain_read}.go`、`000059_platform_directory.sql`；`app/{directory_repository,directory_repository_test,directory_postgres_test,admin,service,persistence,generation_plan_postgres_test}.go`；HTTP 管理目录/账号处理器与 ；OpenAPI、契约校验、功能清单、代码地图、数据库和重构文档。
 
 验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/billing ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestDirectory|^TestPostgresDirectory|^TestPostgresHTTPDirectory|^TestAdminUserViews' -count=1 -timeout=240s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（54/120/95/64）；`docker compose config --quiet`；OpenAPI唯一键/1503个本地引用及目录鉴权/错误/响应契约；`git diff --check`。最新四端构建浏览器78项通过，0失败/0取消/0跳过，原字体、等高数字、四档宽度、目录失败恢复与只读预览路径均保留。
 
@@ -368,7 +364,7 @@
 - 平台和机构学情复用相同有效师生、实际分配课时和可读发布快照口径；CSV 按实际身份写入审计并等待提交成功才返回，读取和提交故障保留不同机器码，失败不暴露部分下载。教师不能导出全机构学情。真实 PostgreSQL 夹具发现业务 `reviewed` 点评状态被旧数据库约束拒绝，迁移补齐此状态并保留旧状态。
 - 真实非超级用户、无 RLS 绕过权限的连接验证平台统计、持久队列、机构余额和教师范围；统计只读策略不能删除业务或追加历史。运行指标保持受限标签，相同规范标签合并，避免重复 Prometheus 序列。
 
-本组文件：`admin/{model,statistics_repository,statistics,statistics_test,learning,runtime_metrics,runtime_metrics_test,dashboard_test}.go`；`billing/{ledger_totals,ledger_totals_test}.go`；`orgadmin/{statistics_repository,overview}.go`；`database/{statistics,statistics_timestamps,statistics_test,runtime_metrics,generation,generation_test,education,projection_versions,state,source_timestamps}.go`、迁移 `000058_statistics_repository.sql`；`app/{statistics,statistics_postgres_test,runtime_metrics,admin,admin_learning,org_overview,service,persistence}.go` 和旧概览回归；删除旧 `app/metrics.go`；HTTP 概览/学情/指标入口与 `statistics_postgres_test.go`；Admin `DashboardView.vue`、类型、`styles/console.css`、页面和浏览器回归；OpenAPI、校验脚本、功能清单、代码地图、数据库及重构文档。
+本组文件：`admin/{model,statistics_repository,statistics,learning,runtime_metrics,runtime_metrics_test}.go`；`billing/{ledger_totals,ledger_totals_test}.go`；`orgadmin/{statistics_repository,overview}.go`；`database/{statistics,statistics_timestamps,runtime_metrics,generation,education,projection_versions,state,source_timestamps}.go`、迁移 `000058_statistics_repository.sql`；`app/{statistics,statistics_postgres_test,runtime_metrics,admin,admin_learning,org_overview,service,persistence}.go` 和旧概览回归；删除旧 `app/metrics.go`；HTTP 概览/学情/指标入口与 ；Admin `DashboardView.vue`、类型、`styles/console.css`、页面和浏览器回归；OpenAPI、校验脚本、功能清单、代码地图、数据库及重构文档。
 
 验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`；`go test -race ./internal/admin ./internal/billing ./internal/orgadmin ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestStatistics|^TestSettledTotals|^TestOverview|^TestPostgresStatistics|^TestPostgresHTTPStatistics|^TestGenerationAccountLedgerAndQueueRollbackTogether' -count=1 -timeout=300s`；四端 `pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages` 共333项（Site 54 / Studio 120 / Admin 95 / Org Admin 64）；共享 Client 10项；`docker compose config --quiet`；OpenAPI 唯一键/1453个本地引用及统计鉴权/观察期/样本/错误契约；`git diff --check`。
 
@@ -387,13 +383,13 @@
 - Studio 先创建实体订单、核对实际金额和原收货信息，再到订单中心选择实际可用付款方式；不在浏览器合成已支付状态。未确认和刷新只查询原键，地址未知保存也先重新查询。账号切换、迟到退出/资料/刷新和旧 401 不回填或重放到新账号，登录失败不刷新或退出当前会话；独立 resetSession 同时释放媒体，单独清理媒体缓存不改请求身份。
 - 存证显示实际验真结果，查询失败不会冒充无记录。截图复核发现原印刷/存证信息仍为 5–8px，现统一为 12–14px，哈希完整换行，窄屏操作区覆盖整行；弹窗高度、原生下载、实际微软雅黑和等高等宽数字另作浏览器验收。
 
-本组文件：`internal/notary/{repository,snapshot,snapshot_test}.go`；`internal/print/{repository,order,address,lifecycle,model,order_test}.go`；`editor/publication_order.go` 与回归；`database/{delivery,delivery_projection,delivery_test,projection_versions,projection_fields,source_timestamps,state,domain_read,content,editor}.go`、`000057_delivery_repository.sql`；`app/{delivery_repository,delivery_postgres_test,notary,print,service,persistence}.go` 及媒体订单封面引用；HTTP 存证/印刷入口、路由和真实 PostgreSQL 回归；Studio `WorksView.vue`、`works/print-order.ts`、`BillingView.vue`、`billing/checkout.ts`、类型、会话和样式，四端会话及共享 Client，Studio 页面/会话/构建浏览器与 Site 验收工具；OpenAPI、契约校验、功能清单、代码地图、数据库/重构文档与本记录。
+本组文件：`internal/notary/{repository,snapshot}.go`；`internal/print/{repository,order,address,lifecycle,model}.go`；`editor/publication_order.go` 与回归；`database/{delivery,delivery_projection,projection_versions,projection_fields,source_timestamps,state,domain_read,content,editor}.go`、`000057_delivery_repository.sql`；`app/{delivery_repository,delivery_postgres_test,notary,print,service,persistence}.go` 及媒体订单封面引用；HTTP 存证/印刷入口、路由和真实 PostgreSQL 回归；Studio `WorksView.vue`、`works/print-order.ts`、`BillingView.vue`、`billing/checkout.ts`、类型、会话和样式，四端会话及共享 Client，Studio 页面/会话/构建浏览器与 Site 验收工具；OpenAPI、契约校验、功能清单、代码地图、数据库/重构文档与本记录。
 
 验证通过：最新代码的 `go test ./... -count=1 -timeout=480s`（独立 PostgreSQL 16）、`go vet ./...`；印刷、存证、媒体、应用、数据库及 HTTP 的相关完整 race 回归；`pnpm typecheck`、`pnpm build:web`、四端 `pnpm -r --if-present test:pages` 共331项（54/120/93/64）；共享 Client 10项及独立创作会话2项；`docker compose config --quiet`、OpenAPI 唯一键/1431个本地引用/交付鉴权、请求和错误契约、`git diff --check`。同版本发布选择另完成领域、数据库、应用与 HTTP 针对性回归，随后重新通过 Go 全量和 vet。
 
 最新四端浏览器整组77项通过，Site 19路由验收因旧90秒总时限取消；没有页面失败，其他7项 Site 回归完成。耗时诊断显示每页加载约0.6–1秒、四档排版/字体检查约8.4秒，全部19个真实SSR路由及注册/找回入口在独立复验通过。总时限改为240秒并保留逐页耗时诊断，每个浏览器动作仍有自己的超时；78个现有浏览器场景均已有通过证据。最新印刷/存证弹窗另验证四档宽度与完整可见高度、12px最低字号、实际微软雅黑、原键恢复、未确认拦截、真实验真和附件下载。当前视口截图为 `studio-print-original-order-{desktop,mobile}.png`、`studio-notary-verification-{desktop,mobile}.png`，复核未发现裁切。
 
-真实 PostgreSQL 和 HTTP 覆盖原证书/原订单往返、旧实例读取、签名和出版时间、草稿/地址变更、原请求重放/参数冲突、当前平台权限及登记会话、注销主体拒绝、产物提交失败、支付与印刷一起回滚、未付款生产拒绝、重复生产/发货/完成、撤回后仍可验真及读取故障。初轮发现社区正文拆出发布时间引起旧哈希差异、SQL空会话变量漏掉原时间保护和测试夹具把JSON附件误当业务响应，均已分别修复并复验。
+真实 PostgreSQL 和 HTTP 覆盖原证书/原订单往返、旧实例读取、签名和出版时间、草稿/地址变更、原请求重放/参数冲突、当前平台权限及登记会话、注销主体拒绝、产物提交失败、支付与印刷一起回滚、未付款生产拒绝、重复生产/发货/完成、撤回后仍可验真及读取故障。初轮发现社区正文拆出发布时间引起旧哈希差异、SQL空会话变量漏掉原时间保护和验收材料把JSON附件误当业务响应，均已分别修复并复验。
 
 继续范围：全部直接领域命令、剩余平台/机构统计、正式视频和音轨、其余外部副作用及真实成本/尝试历史。隔离验证不证明真实供应链、公证服务、模型、资金、短信、税务或生产迁移已联调；浏览器使用隔离 API，真实业务由 PostgreSQL/HTTP 回归单独证明。没有启动开发服务器、修改运行业务表、发送真实消息或创建Git提交。
 
@@ -405,11 +401,11 @@
 - 四端共享 Client 将原资源地址解析为各自鉴权入口，复用并发读取并释放 Blob URL；超时、取消、离开页面和账号切换均有清理，令牌不进入 URL 或外部地址。图片、背景、音频、视频、富文本、沙箱预览与原文件链接接入统一指令；阅读音轨和录制预载也使用同一资源租约。
 - CMS 可编辑富文本预览私有图片时保留原地址，保存/源码切换恢复规范正文，临时 Blob 和 DOM 属性不会写入内容。失败显示重试，不通过重画整段正文破坏当前选区。
 
-本组文件：`internal/media/{access,access_test}.go`；`database/{media_access,media_access_projection,media_access_test,state,projection_versions}.go`、迁移 `000056_media_access.sql`；`app/{media_access,media,artwork,service,persistence,editor,admin,works,jobs,cards,video}.go` 与媒体/HTTP PostgreSQL回归；HTTP 媒体/机构处理器和路由；`web/packages/api-client/src/index.ts` 与媒体回归、`web/packages/ui/src/media.ts`、四端注册及媒体绑定、阅读音轨/视频预载、后台 `CmsRichEditor.vue`；Studio 私有画布及 Admin 私有富文本浏览器回归；OpenAPI、校验、功能清单、代码地图、数据库/重构文档与本记录。
+本组文件：`internal/media/{access}.go`；`database/{media_access,media_access_projection,media_access_test,state,projection_versions}.go`、迁移 `000056_media_access.sql`；`app/{media_access,media,artwork,service,persistence,editor,admin,works,jobs,cards,video}.go` 与媒体/HTTP PostgreSQL回归；HTTP 媒体/机构处理器和路由；`web/packages/api-client/src/index.ts` 与媒体回归、`web/packages/ui/src/media.ts`、四端注册及媒体绑定、阅读音轨/视频预载、后台 `CmsRichEditor.vue`；Studio 私有画布及 Admin 私有富文本浏览器回归；OpenAPI、校验、功能清单、代码地图、数据库/重构文档与本记录。
 
 验证通过：独立 PostgreSQL 16 的 `go test ./... -count=1 -timeout=480s`、`go vet ./...`、媒体/应用/数据库/HTTP相关 race 回归、`pnpm typecheck`、`pnpm build:web`、四端 `test:pages` 共323项、共享 Client 媒体回归7项、`docker compose config --quiet`、OpenAPI 唯一键/1366个本地引用/媒体鉴权及错误契约、`git diff --check`。最新四端浏览器整组77项通过，0失败/0跳过；最后三处原文件链接改动另完成 Studio/Admin 构建和3项实际路由复验。四档宽度及实际微软雅黑/数字排版沿用当前构建验收，新增私有画布和富文本原地址/账号切换已检查。视觉核对产物为 `studio-editor-private-media-mobile.png`、`admin-cms-private-rich-editor.png` 和现有媒体预览截图。
 
-真实 PostgreSQL 与 HTTP 覆盖上传、待审核作者读取、素材/作品审批、匿名读取、撤回拒绝、退出拒绝、管理员当前角色、成员停用/班级移出、外来媒体自授权拒绝和事务故障。首次隔离连接使用超级用户，暴露仅靠 RLS 的不足，已将同一可见性规则加入显式查询，并重新通过针对性、完整与 race 回归；未放宽生产边界。前端测试夹具补齐取消和媒体观察能力后，页面回归全部通过。
+真实 PostgreSQL 与 HTTP 覆盖上传、待审核作者读取、素材/作品审批、匿名读取、撤回拒绝、退出拒绝、管理员当前角色、成员停用/班级移出、外来媒体自授权拒绝和事务故障。首次隔离连接使用超级用户，暴露仅靠 RLS 的不足，已将同一可见性规则加入显式查询，并重新通过针对性、完整与 race 回归；未放宽生产边界。前端验收材料补齐取消和媒体观察能力后，页面回归全部通过。
 
 继续未完成：聚合 Service 的全部直接领域命令、其余统计、存证/实体书、正式视频音轨/产物和剩余外部副作用。真实对象存储、模型、资金、短信、税务联调与用户业务库迁移未覆盖；浏览器使用隔离 API，真实业务失败由 PostgreSQL/HTTP回归单独证明。本组未启动开发服务器、修改运行业务表、发送真实消息或创建Git提交。
 
@@ -420,7 +416,7 @@
 - 主题目录按当前启停读取，停用主题仍可供已有套组查看；平台读取核对当前 SQL 角色，伪造或旧权限不能读取主题历史。SQL 历史图片在缓存裁剪后仍保护素材和生成文件，文件进程只取得读取权限；未公开发布历史也补齐文件进程只读检查。
 - 新卡牌发布快照和阅读器缺省字体统一为 Microsoft YaHei，已有作者快照的自选字体保留。真实应用回归覆盖卡牌发布/审批后原快照读取及默认字体。
 
-本组文件：`video/repository.go`、`cards/repository.go`、`content/repository.go`；`database/{creative,creative_projection,creative_test,content,projection_versions,projection_fields,source_timestamps,media_projection,generated_files}.go`、`000055_creative_repository.sql` 及 `000054` 文件只读策略；`app/{creative_repository,creative_postgres_test,works,video,cards,service,persistence}.go`；作品/视频/卡牌 HTTP 入口与真实路由回归；Site `BookCanvas.vue` 缺省字体；OpenAPI、校验和产品/架构/数据库文档。
+本组文件：`video/repository.go`、`cards/repository.go`、`content/repository.go`；`database/{creative,creative_projection,content,projection_versions,projection_fields,source_timestamps,media_projection,generated_files}.go`、`000055_creative_repository.sql` 及 `000054` 文件只读策略；`app/{creative_repository,creative_postgres_test,works,video,cards,service,persistence}.go`；作品/视频/卡牌 HTTP 入口与真实路由回归；Site `BookCanvas.vue` 缺省字体；OpenAPI、校验和产品/架构/数据库文档。
 
 验证通过：`go test ./... -count=1 -timeout=480s`（独立 PostgreSQL 16 测试连接）、`go vet ./...`、`go test -race ./internal/content ./internal/video ./internal/cards ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestCreative|^TestPostgresCreative|^TestPostgresHTTPCreative|^TestCommunityRLS|^TestCommunityMigrationEmpty|^TestPostgresFileCleanup' -count=1 -timeout=240s`、`pnpm typecheck`、`pnpm build:web`、四端 `test:pages` 共323项、`docker compose config --quiet`、OpenAPI唯一键/1296个本地引用/创作读取鉴权与错误契约、`git diff --check`。四应用当前构建浏览器共76项通过，0失败/0跳过，覆盖四档布局与实际微软雅黑/数字排版。
 
@@ -435,11 +431,11 @@
 - 旧点赞/收藏的未知时间保存为原零值，避免把已有互动静默丢弃；后续保存与移除可以区分未知时间和不存在记录。作品/发布/页面/互动删除同事务，独立举报与阅读历史保留；已有新数据禁止有损降级，空数据 Up/Down 可往返。
 - HTTP 夹具最初让运营员执行审批，服务正确拒绝为 403；回归保留此拒绝，并新增审核员完成审批。公开 SQL 读取故障返回 503，不用旧缓存、空列表或内部存储错误正文冒充结果。
 
-本组文件：`community/{catalog,repository,search}.go` 与领域回归；`database/{community,community_projection,community_test,domain_read,projection_versions,state,source_timestamps}.go`、迁移 `000054`；`app/{community,community_repository,cms_repository,editor,admin,persistence}.go` 和 `community_postgres_test.go`；公共/平台 HTTP 处理器与 `httpserver/community_postgres_test.go`；OpenAPI、契约校验、功能清单、代码地图和数据库/重构文档。
+本组文件：`community/{catalog,repository,search}.go` 与领域回归；`database/{community,community_projection,domain_read,projection_versions,state,source_timestamps}.go`、迁移 `000054`；`app/{community,community_repository,cms_repository,editor,admin,persistence}.go` 和 ；公共/平台 HTTP 处理器与 ；OpenAPI、契约校验、功能清单、代码地图和数据库/重构文档。
 
 验证通过：`go test ./... -count=1 -timeout=420s`（独立 PostgreSQL 16 测试连接）、`go vet ./...`、`go test -race ./internal/community ./internal/app ./internal/platform/database ./internal/platform/httpserver -run '^TestSearchTokens|^TestCommunity|^TestPostgresCommunity|^TestPostgresHTTPCommunity' -count=1 -timeout=240s`、`pnpm typecheck`、`pnpm build:web`、`pnpm -r --if-present test:pages`（54/112/93/64，共323项）、`docker compose config --quiet`、`git diff --check`。`python api/openapi/verify_contracts.py` 通过唯一键、1256 个本地引用及新增社区读取错误/鉴权契约。
 
-四应用当前构建的全部浏览器入口共76项（含路由子测试）通过，0跳过；核对1440/1024/768/390四档宽度、实际 Microsoft YaHei、等高等宽数字、旧名称清理、作者原字体和失败恢复。阅读器移动端及审核队列桌面截图另作视觉核对，未发现裁切；截图为 `site-read-fixture-publication-390.png`、`admin-reviews-desktop.png` 及各应用现有验收产物。
+四应用当前构建的全部浏览器入口共76项（含路由子测试）通过，0跳过；核对1440/1024/768/390四档宽度、实际 Microsoft YaHei、等高等宽数字、旧名称清理、作者原字体和失败恢复。阅读器移动端及审核队列桌面截图另作视觉核对，未发现裁切；截图为 仓外验收材料、`admin-reviews-desktop.png` 及各应用现有验收产物。
 
 边界：浏览器使用隔离 API，真实发布/审核/阅读和失败路径由 PostgreSQL 应用/HTTP 回归单独证明；不把模拟网络的页面验收写成真实业务全链路。后端仍需全部直接领域命令、视频/卡牌/存证/实体书仓储及完整私有媒体访问。测试只运行随机 schema 和临时资源，没有修改用户业务表、发送真实消息、启动开发服务器或创建 Git 提交。
 
@@ -472,7 +468,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 验证通过：`go test ./...`（设置隔离 PostgreSQL 测试连接）、`go vet ./...`、`go test -race ./internal/app ./internal/platform/database ./internal/platform/httpserver ./internal/cms ./internal/education ./internal/identity ./internal/billing ./internal/platform/upstream`、`pnpm typecheck`、`pnpm build:web`、`pnpm --filter @starpage/admin test:pages`（93 项）、`docker compose config --quiet`、`git diff --check`。OpenAPI 唯一 YAML 键和 1232 个本地引用及现有机构/创作契约通过。后台系统实际构建浏览器回归通过 44 个页面/弹窗宽度组合、实际 Microsoft YaHei、投递计数刷新、权限/未知结果和导出，运行错误为零。
 
-全量首次回归发现旧测试夹具缺少本机通道白名单，以及通过删除模拟旧库会碰到追加历史保护。夹具显式设置隔离端点白名单，在核对随机测试 schema 后重新初始化全部投影，针对性和末次全量回归通过。订单首次真实冒烟发现下单用例未标记待提交，修复后增加优惠/渠道及退款一起验证。上述失败没有通过放宽生产权限或删除业务历史来处理。
+全量首次回归发现旧验收材料缺少本机通道白名单，以及通过删除模拟旧库会碰到追加历史保护。夹具显式设置隔离端点白名单，在核对随机测试 schema 后重新初始化全部投影，针对性和末次全量回归通过。订单首次真实冒烟发现下单用例未标记待提交，修复后增加优惠/渠道及退款一起验证。上述失败没有通过放宽生产权限或删除业务历史来处理。
 
 未完成/未覆盖：全部直接领域 SQL 命令与剩余统计/发布/社区/视频/卡牌/存证/实体书仓储，正式导出、私有媒体完整访问、生成文件的提交后清理、发票/归档的外部副作用、真实供应商成本/完整尝试历史及真实资金/短信/税务文件联调。通知 Outbox 不等同跨系统恰好一次。所有数据库测试使用随机 schema 和独立测试实例，没有运行已有业务 schema 的迁移、发送真实消息、启动开发服务器或创建 Git 提交。
 
@@ -482,7 +478,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - 共享 API Client 的写请求固定原请求 ID 和正文，认证刷新不能重放请求期间的后续编辑；传输中断、响应结构缺失或不完整的服务错误明确表示未确认，编码失败在发送前拒绝。原请求 ID 随后台任务、队列和供应商传递，其他生成入口按请求和目标派生去重键。
 - 后端任务/账户/账本已接入关系表，预扣、队列、结果和释放同事务；同租约重复开始、迟到旧尝试和目标已修改的结果拒绝。供应商等待不挡住保存和取消，不同页面可以独立提交；输出失败有限重试，最终释放原预扣。数据库模式的本地与独立 Worker 统一持久队列，重启恢复及失败确认不先结束账务。
 
-本组文件：Studio `ToolView.vue`、任务类型与页面/构建测试；共享 API Client 和 `tests/request-trace.test.cjs`；`ai/{request,execution,gateway,speech,repository}.go`、`billing/{reservation,repository}.go`、数据库生成/队列/租约实现、`app/generation_plan.go`、`local_worker.go` 与相邻入口；HTTP 原请求与 Worker 接口、迁移 `000045`、OpenAPI、架构与数据库文档。
+本组文件：Studio `ToolView.vue`、任务类型与页面/构建测试；共享 API Client 和 ；`ai/{request,execution,gateway,speech,repository}.go`、`billing/{reservation,repository}.go`、数据库生成/队列/租约实现、`app/generation_plan.go`、`local_worker.go` 与相邻入口；HTTP 原请求与 Worker 接口、迁移 `000045`、OpenAPI、架构与数据库文档。
 
 验证通过：`go test ./...`、`go vet ./...`、四端 `pnpm typecheck` / `pnpm build:web`、`docker compose config --quiet`、OpenAPI 1223 个本地引用及唯一键/机构/创作版本契约、`git diff --check`。Site 54 / Studio 110 / Admin 93 / Org Admin 64，共321项页面回归，以及共享 Client 四项请求追踪回归通过。最新四端构建的浏览器复验为 Site 8 / Studio 46 / Admin 9 / Org Admin 12，共75项含路由子测试全部通过；四档排版、实际 Microsoft YaHei、等高等宽数字和未确认恢复已检查。
 
@@ -530,7 +526,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - 系列管理改为读取本作者完整系列，不能仅用当前作品页/类型/分页中的作品顺序。资料与顺序一次 PATCH，初次读取失败不提交空顺序，提交锁定输入及关闭；409/1504 后先查询，查询保留本页编辑并可选择已保存资料或显式保存当前输入。创作向导传原更新时间，逐次保存和新增角色推进条件版本；冲突停止重放，查询不替换本地故事。
 - 新增五项 Studio 交互回归，覆盖创建角色版本衔接、创作冲突核对、完整系列/单请求保存、查询失败锁定与迟到详情隔离。新增系列浏览器回归覆盖超过一页的完整作品、合并保存、四档弹窗/实际字体、字段与关闭锁、冲突后的查询和保留输入。Studio 107 项页面测试与45项浏览器含路由子测试通过。
 
-本组文件：`WorksView.vue`、`BookCreateView.vue`、Studio `pages.test.cjs`、`studio.browser.cjs`、`studio-fixtures.cjs`；`content/work.go`、`book.go`、`repository.go`、作者系列 GET、作品删除/复制和相邻 API/Schema；数据库文档/内容/素材仓储、迁移 `000040`–`000044` 与真实领域/应用/HTTP 回归；OpenAPI、功能清单、代码地图和数据库/后端重构记录。
+本组文件：`WorksView.vue`、`BookCreateView.vue`、Studio ；`content/work.go`、`book.go`、`repository.go`、作者系列 GET、作品删除/复制和相邻 API/Schema；数据库文档/内容/素材仓储、迁移 `000040`–`000044` 与真实领域/应用/HTTP 回归；OpenAPI、功能清单、代码地图和数据库/后端重构记录。
 
 未覆盖或仍在推进：外部供应商/支付资金/短信、正式视频成片与音轨、专有涂抹/录音控件、媒体私有访问和全领域直接 SQL 命令仓储。UI 构建回归使用隔离 API，真实业务数据库/HTTP 验证单独执行；没有启动开发服务器、发送真实消息、提交 Git 或修改用户运行业务表。
 
@@ -543,7 +539,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - 公共站使用真实 Nuxt `localFetch` SSR 渲染并将资源交给 Chrome，工作台及机构端使用真实 Vite 构建；全部使用隔离 API，不监听开发端口。Site 完整八组回归包含 19 主路由及注册/找回入口、34 次 SSR、148 个页面/弹窗宽度组合及 26 项实际字体验收。Studio 完整 44 项浏览器回归包含 32 已登录路由子测试、匿名入口与 184 个宽度组合，验证 HTTP 请求键、画布、错误恢复与提交锁。
 - 浏览器发现并修正三处真实问题：Site 咨询/会员及 Studio 下单/新增分镜的 `randomUUID` 在 HTTP 环境不可用，改用共享随机源回退；Studio 手机作品工具栏整页溢出，改为完整窄屏重排；编辑器远程字体错误会阻断路由且放大后画布底部不可达，改为挂载后非阻塞字体加载及明确 `minmax(0,1fr)` 画布网格高度。
 
-本组文件：机构五个剩余 `views/*.vue` 及 `views/members`、`courses`、`works`、`quota`、`settings` 页面私有目录；机构 `tests/members.*`、`curriculum.*`、`works.*`、`account-operations.*` 与浏览器 helper；`identity/org_member.go`、`org_settings.go`，`education/institution.go`、`template.go`、`exhibition.go`，`app/org_class_members.go`、`org_curriculum.go`、`org_operations.go`、`org_work_preview.go` 和相邻教育/媒体/快照/审计实现；OpenAPI、`000038`、`000039`、数据库与重构文档。公共站及工作台新增浏览器 helper/test/fixtures，共享 `api-client.createRequestKey`、`ui/document-fonts.ts`、四端画布字体入口和 Studio 作品/编辑器 CSS；各应用测试脚本及现有 Playwright 依赖。
+本组文件：机构五个剩余 `views/*.vue` 及 `views/members`、`courses`、`works`、`quota`、`settings` 页面私有目录；机构浏览器辅助脚本与页面流程；`identity/org_member.go`、`org_settings.go`，`education/institution.go`、`template.go`、`exhibition.go`，`app/org_class_members.go`、`org_curriculum.go`、`org_operations.go`、`org_work_preview.go` 和相邻教育/媒体/快照/审计实现；OpenAPI、`000038`、`000039`、数据库与重构文档。公共站及工作台新增浏览器辅助脚本，共享 `api-client.createRequestKey`、`ui/document-fonts.ts`、四端画布字体入口和 Studio 作品/编辑器 CSS。
 
 验证通过：`go test ./...`、`go vet ./...`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1198 个本地引用/唯一键/机构操作契约。机构 64 项 Vue 回归与 12 项浏览器回归全部通过，累计 136 个页面/弹窗四档宽度组合，真实标题和统计数值使用 Microsoft YaHei；`go test -race ./internal/identity ./internal/education ./internal/orgadmin ./internal/app ./internal/platform/httpserver` 通过。公共站 54 项 Vue 回归、八项浏览器回归及 Studio 请求标识/字体加载失败单测通过；Studio 现有状态测试与全部实际路由浏览器回归通过。
 
@@ -555,9 +551,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - 概览与学情 CSV 共用 `orgadmin.BuildOverview`。仅统计身份、角色和机构一致的有效成员并按用户去重；教师限制在负责班级，学生课程按实际分配及当前有效课时去重。公开作品读取可见快照；过去活动才参与活跃统计，旧课时与跨租户引用排除。内部成员资料不进入概览 JSON。
 - 页面显示当前范围及统计时间，零配额不显示虚构百分比；读取失败保留旧统计并说明状态，筛选重置分页。CSV 使用独立导出权限，失败可重试，卸载后迟到响应不触发下载，文本按字面值防止公式执行。
 
-本组文件：机构 `src/stores/session.ts`、`lib/api.ts`、`lib/navigation.ts`、`router/index.ts`、`layouts/OrgLayout.vue`、`components/OrgModal.vue`、`views/LoginView.vue`、`SessionView.vue`、`AccessView.vue`、`DashboardView.vue`、`views/dashboard/overview.css`、全局样式、类型及测试；`internal/orgadmin/overview.go`、`overview_test.go`、`app/org_access.go`、`org_overview.go`、`org_overview_test.go`、机构鉴权相邻实现、HTTP `org_entry_test.go`、OpenAPI、功能清单和代码地图。
+本组文件：机构 `src/stores/session.ts`、`lib/api.ts`、`lib/navigation.ts`、`router/index.ts`、`layouts/OrgLayout.vue`、`components/OrgModal.vue`、`views/LoginView.vue`、`SessionView.vue`、`AccessView.vue`、`DashboardView.vue`、`views/dashboard/overview.css`、全局样式、类型及测试；`internal/orgadmin/overview.go`、`app/org_access.go`、`org_overview.go`、机构鉴权相邻实现、HTTP、OpenAPI、功能清单和代码地图。
 
-接续复验通过：`node --test web/apps/org-admin/tests/entry.test.cjs`（14 项）、`go test ./internal/orgadmin ./internal/app ./internal/platform/httpserver`、相关文件 `gofmt -l`、`pnpm --filter @starpage/org-admin build`、两组 `entry.browser.cjs` 浏览器回归、OpenAPI 1153 个本地引用与唯一键检查、`docker compose config --quiet`。浏览器覆盖概览、登录、资料恢复、无权限页和移动导航共 20 个四档宽度组合，实际标题与统计数字均为 Microsoft YaHei；导航最后改动已重新构建复验。前一聊天最后一次 `go test ./...`、`go vet ./...`、`pnpm typecheck` 均已退出成功，后续新增改动仍须阶段全量检查。
+接续复验通过：仓外验收材料（14 项）、`go test ./internal/orgadmin ./internal/app ./internal/platform/httpserver`、相关文件 `gofmt -l`、`pnpm --filter @starpage/org-admin build`、两组浏览器回归、OpenAPI 1153 个本地引用与唯一键检查、`docker compose config --quiet`。浏览器覆盖概览、登录、资料恢复、无权限页和移动导航共 20 个四档宽度组合，实际标题与统计数字均为 Microsoft YaHei；导航最后改动已重新构建复验。前一聊天最后一次 `go test ./...`、`go vet ./...`、`pnpm typecheck` 均已退出成功，后续新增改动仍须阶段全量检查。
 
 未覆盖：真实机构账号登录、完整学生学习与 CSV 业务链路、跨进程会话撤销、真实数据库提交故障和领域 PostgreSQL 仓储。浏览器使用真实构建及隔离 API，HTTP 使用真实路由及隔离内存状态，不修改运行中的机构数据。机构成员、课程、作品、配额与设置，以及 Site/Studio 完整浏览器验收和全后端仓储继续按原目标推进。
 
@@ -575,13 +571,13 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/admin/src/views/SystemView.vue`、`views/system/schema.ts`、`csv.ts`、`console.css`
 - `web/apps/admin/src/lib/download.ts`、`src/types.ts`、`package.json`
-- `web/apps/admin/tests/system-console.test.cjs`、`system-console.browser.test.cjs`；CMS 页面与浏览器回归中的数字名额校验
+- ；CMS 页面与浏览器回归中的数字名额校验
 - `internal/admin/settings.go`、`request.go`、`model.go`，`internal/identity/organization.go`、`model.go`，`internal/cms/notifications.go`
-- `internal/app/settings.go`、`feature_flags.go`、`admin.go`、`admin_organizations.go`、`admin_export_jobs.go`、`notifications_admin.go`、`system_console_test.go`
-- `internal/platform/httpserver/handlers_admin.go`、`system_console_test.go`
+- `internal/app/settings.go`、`feature_flags.go`、`admin.go`、`admin_organizations.go`、`admin_export_jobs.go`、`notifications_admin.go`
+- `internal/platform/httpserver/handlers_admin.go`
 - `db/migrations/000036_admin_export_request.sql`、`000037_notification_operations.sql`、数据库说明、OpenAPI、功能清单、代码地图和后端重构记录
 
-验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/admin ./internal/identity ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web`、`pnpm --filter @starpage/admin test:pages` 累计 93 项；构建后的五个后台浏览器测试文件共九组通过，累计 152 个页面/分区宽度组合。本组七分区 × 四档宽度共 28 个组合，连同编辑/详情弹窗执行 44 项宽度检查，覆盖编辑数字、实际版本、模板及定向排期、批量失败保留、只读权限、导出下载、未知结果刷新恢复。标题及统计实际字体为 Microsoft YaHei，桌面配置与手机导出截图已检查。OpenAPI 1135 个引用、唯一键及系统版本/请求契约、`docker compose config --quiet`、`git diff --check` 通过。
+验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/admin ./internal/identity ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web`、`pnpm --filter @starpage/admin test:pages` 累计 93 项；构建后的五个后台浏览器验收材料共九组通过，累计 152 个页面/分区宽度组合。本组七分区 × 四档宽度共 28 个组合，连同编辑/详情弹窗执行 44 项宽度检查，覆盖编辑数字、实际版本、模板及定向排期、批量失败保留、只读权限、导出下载、未知结果刷新恢复。标题及统计实际字体为 Microsoft YaHei，桌面配置与手机导出截图已检查。OpenAPI 1135 个引用、唯一键及系统版本/请求契约、`docker compose config --quiet`、`git diff --check` 通过。
 
 迁移在 PostgreSQL 16 临时表事务中验证 Up/Down、旧数据空默认值、按操作者隔离的请求唯一性和通知状态约束，随后回滚；业务表没有执行迁移。浏览器使用真实构建与隔离 API，HTTP 测试使用真实路由与隔离内存状态，不发送真实消息、不操作运行机构或真实导出文件。
 
@@ -600,13 +596,12 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/admin/src/views/CmsView.vue`、`views/cms/schema.ts`、`console.css`、`rich-text.ts`、`ActivityRoster.vue`、`components/CmsRichEditor.vue`
 - `web/apps/admin/src/types.ts`、`web/apps/site/app/types.ts`、`web/apps/admin/package.json`
-- `web/apps/admin/tests/cms-console.test.cjs`、`cms-roster.test.cjs`、`cms-console.browser.test.cjs`、`cms-rich.browser.test.cjs`、`cms-roster.browser.test.cjs`
-- `internal/cms/editorial.go`、`editorial_test.go`、`model.go`
-- `internal/app/cms.go`、`activities.go`、`activity_competition.go`、`tag_catalog.go`、`admin.go`、`feedback_archive.go`、`editorial_test.go`
-- `internal/platform/httpserver/handlers_admin.go`、`cms_console_test.go`
+- `internal/cms/editorial.go`、`model.go`
+- `internal/app/cms.go`、`activities.go`、`activity_competition.go`、`tag_catalog.go`、`admin.go`、`feedback_archive.go`
+- `internal/platform/httpserver/handlers_admin.go`
 - `db/migrations/000035_signup_review_note.sql`、`db/README.md`、OpenAPI、功能清单、代码地图和重构记录
 
-验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web` 和最终后台构建；`pnpm --filter @starpage/admin test:pages` 累计 79 项。构建后执行四个后台浏览器测试文件，八组回归全部通过，累计 124 个页面/分区宽度组合；本组九分区 × 四档宽度共 36 个组合，列表及编辑/详情弹窗执行 72 项宽度检查，另验收名单窄屏、精确快照、零分、未知结果刷新恢复与只读权限。Chrome 实际字体报告确认标题和统计数值为 Microsoft YaHei；桌面、手机、富文本与快照预览截图已检查。OpenAPI 1091 个引用、唯一键与 CMS 条件版本/标签契约、`docker compose config --quiet`、`git diff --check` 通过。
+验证通过：`go test ./...`、`go vet ./...`、`go test -race ./internal/cms ./internal/app ./internal/platform/httpserver`；`pnpm typecheck`、`pnpm build:web` 和最终后台构建；`pnpm --filter @starpage/admin test:pages` 累计 79 项。构建后执行四个后台浏览器验收材料，八组回归全部通过，累计 124 个页面/分区宽度组合；本组九分区 × 四档宽度共 36 个组合，列表及编辑/详情弹窗执行 72 项宽度检查，另验收名单窄屏、精确快照、零分、未知结果刷新恢复与只读权限。Chrome 实际字体报告确认标题和统计数值为 Microsoft YaHei；桌面、手机、富文本与快照预览截图已检查。OpenAPI 1091 个引用、唯一键与 CMS 条件版本/标签契约、`docker compose config --quiet`、`git diff --check` 通过。
 
 迁移在 PostgreSQL 16 临时表事务验证 Up/Down、空默认值、非空约束及作者说明不变，随后回滚。业务表没有执行迁移。浏览器使用真实构建和隔离 API，HTTP 测试使用真实路由及隔离内存服务，均不能代替真实服务端到端验收。
 
@@ -623,14 +618,13 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `web/apps/admin/src/views/CoursesView.vue`、`views/courses/catalog.css`、`lib/download.ts`
-- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
-- `internal/education/course.go`、`course_test.go`
-- `internal/app/admin_courses.go`、`admin_courses_test.go`、`admin_learning.go`
+- `internal/education/course.go`
+- `internal/app/admin_courses.go`、`admin_learning.go`
 - `internal/identity/permission.go`
-- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`
 - `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
 
-验证通过：`pnpm --filter @starpage/admin test:pages` 累计 49 项；新增 Chrome 浏览器回归检查课程页 1440/1024/768/390px、标题与数字实际微软雅黑、公开/校内预览、媒体失败和关闭、空课时拒绝、重排 ID 保留、视频字段提交、冲突查询、状态独立请求、删除标题确认和鉴权 CSV 下载。截图已检查桌面列表、手机列表和课时编辑。`go test ./...`、`go vet ./...`、`go test -race ./internal/education ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1056 个引用与课程契约、`git diff --check` 通过。最终构建 `node --test web/apps/admin/tests/browser.test.cjs` 的 5 组回归全部通过，累计覆盖 88 个页面或分区宽度组合。
+验证通过：`pnpm --filter @starpage/admin test:pages` 累计 49 项；新增 Chrome 浏览器回归检查课程页 1440/1024/768/390px、标题与数字实际微软雅黑、公开/校内预览、媒体失败和关闭、空课时拒绝、重排 ID 保留、视频字段提交、冲突查询、状态独立请求、删除标题确认和鉴权 CSV 下载。截图已检查桌面列表、手机列表和课时编辑。`go test ./...`、`go vet ./...`、`go test -race ./internal/education ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1056 个引用与课程契约、`git diff --check` 通过。最终构建后的浏览器回归 5 组回归全部通过，累计覆盖 88 个页面或分区宽度组合。
 
 未覆盖：真实服务连机构账号的创建→分配→学习→学情链路、真实课程媒体跨域与私有权限、跨进程版本冲突及课程学习历史归档。没有改动业务数据库或启动开发服务；本组不新增迁移。CMS 富文本、活动报名/赛事、其余运营内容与系统页继续留在全站清单中，下一阶段继续处理。
 
@@ -648,15 +642,14 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `web/apps/admin/src/views/BillingView.vue`、`views/billing/schema.ts`、`values.ts`、`console.css`、`types.ts`
-- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
-- `internal/billing/administration.go`、`administration_test.go`
-- `internal/app/admin_billing.go`、`admin_billing_test.go`、`admin.go`、`billing.go`、`quotas.go`、`print.go`、`invites.go`、`service.go`、`billing_checkout_test.go`
-- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `internal/billing/administration.go`
+- `internal/app/admin_billing.go`、`admin.go`、`billing.go`、`quotas.go`、`print.go`、`invites.go`、`service.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`
 - `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
 
 验证通过：`pnpm --filter @starpage/admin test:pages` 累计 44 项；实际 Chrome 构建页面的九分区在 1440/1024/768/390px 共 36 个组合通过，标题使用 Microsoft YaHei。新增浏览器验证金额多余小数拒绝、东八区优惠券回填与提交、完整历史价格恢复、同人退款复核拦截、退款未知结果刷新恢复、套餐完整权益保存、发货及发票交付登记、用户账本、只读权限与分区失败恢复。测试使用隔离 API，不访问业务数据。
 
-阶段命令：`go test ./...`、`go vet ./...`、`go test -race ./internal/billing ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过。OpenAPI 1044 个引用及账本/审批/价格/日期约束校验、`git diff --check` 通过。最终构建的 `node --test web/apps/admin/tests/browser.test.cjs` 累计 4 组全部通过，共覆盖 84 个页面或分区宽度组合。
+阶段命令：`go test ./...`、`go vet ./...`、`go test -race ./internal/billing ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过。OpenAPI 1044 个引用及账本/审批/价格/日期约束校验、`git diff --check` 通过。最终构建后的浏览器回归累计 4 组全部通过，共覆盖 84 个页面或分区宽度组合。
 
 未覆盖：真实支付收退款、税务开票与文件下载、真实邮件/快递最终送达、跨进程幂等和数据库事务、会员退款权益回收。管理员发起退款的发票/生产前置检查与渠道已退款后的记账分离，保留回调既有行为并增加回归。浏览器与本地 HTTP 测试只证明页面及当前用例行为。运行数据库未修改，无新迁移，未启动开发服务；后台 CMS、课程、系统和机构端继续待办。
 
@@ -672,15 +665,14 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `web/apps/admin/src/views/AiView.vue`、`JobsView.vue`、`views/ai/operations.css`、`types.ts`
-- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
-- `internal/ai/configuration.go`、`configuration_test.go`、`model.go`
+- `internal/ai/configuration.go`、`model.go`
 - `internal/identity/permission.go`
-- `internal/app/admin.go`、`admin_jobs.go`、`admin_ai_jobs_test.go`、`jobs.go`、`catalog.go`、`catalog_validation.go`、`cards.go`
-- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `internal/app/admin.go`、`admin_jobs.go`、`jobs.go`、`catalog.go`、`catalog_validation.go`、`cards.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`
 - `db/migrations/000034_admin_job_retry.sql`、`api/openapi/openapi.yaml`
 - 功能清单、代码地图、数据库字段说明、后端重构记录、本记录
 
-验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 37 项；构建后 `node --test web/apps/admin/tests/browser.test.cjs` 累计 3 组，新增五个 AI 分区及任务的 24 个宽度组合，连同已有页面共 48 个页面/分区宽度组合。实际浏览器覆盖成本精度、音乐版权、配置失败恢复、放弃草稿、任务分页/费用确认、未知重试刷新恢复、取消和只读权限。`go test ./...`、`go vet ./...`、`go test -race ./internal/ai ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1023 个引用及任务/模型契约检查、`git diff --check` 通过。并发重试/单次预扣、持久化失败重放、取消单次释放、账号/模型不可用拒绝均有应用测试。迁移在 PostgreSQL 16 临时表事务验证 Up/Down、旧记录默认值和非空请求唯一约束后回滚。
+验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 37 项；构建后浏览器回归累计 3 组，新增五个 AI 分区及任务的 24 个宽度组合，连同已有页面共 48 个页面/分区宽度组合。实际浏览器覆盖成本精度、音乐版权、配置失败恢复、放弃草稿、任务分页/费用确认、未知重试刷新恢复、取消和只读权限。`go test ./...`、`go vet ./...`、`go test -race ./internal/ai ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`、OpenAPI 1023 个引用及任务/模型契约检查、`git diff --check` 通过。并发重试/单次预扣、持久化失败重放、取消单次释放、账号/模型不可用拒绝均有应用测试。迁移在 PostgreSQL 16 临时表事务验证 Up/Down、旧记录默认值和非空请求唯一约束后回滚。
 
 未覆盖：真实供应商、实际跨进程任务队列及账单联调，任务入队与持久化事务、全局容量治理、多实例幂等。AI 配置创建与修改仍缺少完整请求回放/乐观版本；模板/主题的真实媒体生成和供应商音色资源需进一步验收。数据库业务表未执行迁移，未启动开发服务器或提交代码。剩余后台计费、CMS、课程、系统以及机构端继续按原目标推进。
 
@@ -696,13 +688,13 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `web/apps/admin/src/views/WorksView.vue`、`ReviewsView.vue`、`views/content/operations.css`、`components/ContentPreview.vue`、`types.ts`
-- `web/apps/admin/package.json`、`pnpm-lock.yaml`（复用已有 document-schema 工作区包）、`tests/console.test.cjs`、`tests/browser.test.cjs`
-- `internal/content/curation.go`、`curation_test.go`
-- `internal/app/admin.go`、`admin_publications.go`、`admin_publications_test.go`、`editor.go`、`works.go`
-- `internal/platform/httpserver/router.go`、`handlers_admin.go`、`admin_console_test.go`
+- `web/apps/admin/package.json`、`pnpm-lock.yaml`（复用已有 document-schema 工作区包）
+- `internal/content/curation.go`
+- `internal/app/admin.go`、`admin_publications.go`、`editor.go`、`works.go`
+- `internal/platform/httpserver/router.go`、`handlers_admin.go`
 - `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
 
-验证通过：`pnpm --filter @starpage/admin test:pages` 累计 29 项；四端构建后 `node --test web/apps/admin/tests/browser.test.cjs` 累计 2 组、6 个路由 × 4 档宽度（24 组合）。新增作品/审核页桌面与手机截图、快照翻页、精确阅读链接、同作者系列、永久删除确认、素材及举报证据、未知结果不重放、只读权限均已检查。浏览器直接加载实际构建文件并使用隔离 API，阻断远程字体请求也不影响页面使用。`go test ./...`、`go vet ./...`、`go test -race ./internal/content ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过；OpenAPI 1005 个引用及内容操作约束、`git diff --check` 通过。
+验证通过：`pnpm --filter @starpage/admin test:pages` 累计 29 项；四端构建后浏览器回归累计 2 组、6 个路由 × 4 档宽度（24 组合）。新增作品/审核页桌面与手机截图、快照翻页、精确阅读链接、同作者系列、永久删除确认、素材及举报证据、未知结果不重放、只读权限均已检查。浏览器直接加载实际构建文件并使用隔离 API，阻断远程字体请求也不影响页面使用。`go test ./...`、`go vet ./...`、`go test -race ./internal/content ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet` 通过；OpenAPI 1005 个引用及内容操作约束、`git diff --check` 通过。
 
 未覆盖：连接真实服务的完整登录→创作→发布→审核→公开阅读链路、真实媒体播放/失效权限、所有作品字体及复杂卡牌/视频排版。素材索引、外部审核与发布版本绑定、数据库事务和多进程幂等继续待办；本轮不改变数据库表结构或运行数据，不启动开发服务。
 
@@ -717,14 +709,12 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `web/apps/admin/src/views/AdminsView.vue`、`views/admins/accounts.css`、`stores/session.ts`、`types.ts`
-- `web/apps/admin/tests/console.test.cjs`、`tests/browser.test.cjs`
-- `internal/identity/admin_account.go`、`admin_account_test.go`、`model.go`、`token.go`
-- `internal/app/admin_accounts.go`、`admin_accounts_test.go`、`admin.go`、`service.go`
-- `internal/platform/httpserver/admin_console_test.go`
+- `internal/identity/admin_account.go`、`model.go`、`token.go`
+- `internal/app/admin_accounts.go`、`admin.go`、`service.go`
 - `db/migrations/000033_admin_session_version.sql`、`api/openapi/openapi.yaml`
 - 功能清单、代码地图、数据库字段说明 `PROJECT_STRUCTURE.md`、后端重构记录、本记录
 
-验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 21 项；`pnpm build:web` 后执行 `node --test web/apps/admin/tests/browser.test.cjs`，累计 4 路由 × 4 档宽度共 16 个组合通过。新增浏览器流程覆盖账号创建、超管保护入口、本人角色/状态禁用、放弃草稿、密码冲突查询、列表失败重试和只读状态；新增弹窗桌面/手机截图已检查，标题与统计数值的实际字体为 Microsoft YaHei。全量 `go test ./...`、`go vet ./...`、`go test -race ./internal/identity ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、四端构建、`docker compose config --quiet` 通过；OpenAPI 968 个引用与账号约束、`git diff --check` 通过。迁移在 PostgreSQL 16 临时表事务中验证默认 0、负值拒绝、Up/Down 并回滚。
+验证通过：后台 `pnpm --filter @starpage/admin test:pages` 累计 21 项；`pnpm build:web` 后执行浏览器回归，累计 4 路由 × 4 档宽度共 16 个组合通过。新增浏览器流程覆盖账号创建、超管保护入口、本人角色/状态禁用、放弃草稿、密码冲突查询、列表失败重试和只读状态；新增弹窗桌面/手机截图已检查，标题与统计数值的实际字体为 Microsoft YaHei。全量 `go test ./...`、`go vet ./...`、`go test -race ./internal/identity ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、四端构建、`docker compose config --quiet` 通过；OpenAPI 968 个引用与账号约束、`git diff --check` 通过。迁移在 PostgreSQL 16 临时表事务中验证默认 0、负值拒绝、Up/Down 并回滚。
 
 仍待完成：浏览器当前使用隔离 API，实际登录/跨设备改密/服务重启/持久化故障的完整业务服务联调未验证；未直接执行业务库迁移。多进程会话版本同步、强制全客户端条件更新、创建幂等回放、领域仓储事务和完整 TOTP/挑战认证继续待办。其余 Admin、Org 页面及全站剩余浏览器验收继续推进，未启动开发服务或创建提交。
 
@@ -741,11 +731,11 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/admin/src/layouts/AdminLayout.vue`、`components/AdminModal.vue`、`views/LoginView.vue`、`DashboardView.vue`、`UsersView.vue`、`AccessView.vue`
 - `web/apps/admin/src/lib/navigation.ts`、`lib/api.ts`、`stores/session.ts`、`router/index.ts`、`styles/console.css`、`main.ts`、`types.ts`
-- `web/apps/admin/package.json`、`tests/console.test.cjs`、`tests/browser.test.cjs`、`pnpm-lock.yaml`（新增浏览器回归所需的 `playwright-core`）
-- `internal/admin/model.go`、`dashboard.go`、`dashboard_test.go`
-- `internal/identity/administration.go`、`administration_test.go`
-- `internal/app/admin.go`、`billing.go`、`admin_console_test.go`
-- `internal/platform/httpserver/handlers_admin.go`、`admin_console_test.go`
+- `web/apps/admin/package.json`、`pnpm-lock.yaml`（新增浏览器回归所需的 `playwright-core`）
+- `internal/admin/model.go`、`dashboard.go`
+- `internal/identity/administration.go`
+- `internal/app/admin.go`、`billing.go`
+- `internal/platform/httpserver/handlers_admin.go`
 - `api/openapi/openapi.yaml`、功能清单、代码地图、后端重构记录、本记录
 
 验证范围：后台 14 项 Vue 状态回归；浏览器回归加载实际构建的 `/dashboard`、`/users`、`/login`，检查 1440/1024/768/390px 共 12 个路由宽度组合、移动导航、只读权限、无权限落点、错误重试、会话读取失败、嵌套弹窗、忙碌关闭拦截、未知积分结果只查询一次。Chrome 的实际字体报告确认概览标题与数字均为 Microsoft YaHei，数字样式为等高等宽；页面无运行时异常。浏览器使用测试 API，不能据此声明真实登录、数据持久化或业务全链路完成。
@@ -766,10 +756,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/site/app/pages/login.vue`、`kids/index.vue`、`about.vue`、`terms.vue`、`privacy.vue`、`notary/[certificateNo].vue`
 - `web/apps/site/app/assets/css/information-refresh.css`、`utils/public-navigation.ts`、`types.ts`、`nuxt.config.ts`
-- `web/apps/site/tests/public.test.cjs`、`remaining-public-tests.cjs`
-- `internal/notary/verification.go`、`verification_test.go`、`model.go`
-- `internal/app/notary.go`、`cms.go`、`auth.go`、`public_remaining_test.go`
-- `internal/platform/httpserver/handlers_auth.go`、`auth_sms_test.go`
+- `internal/notary/verification.go`、`model.go`
+- `internal/app/notary.go`、`cms.go`、`auth.go`
+- `internal/platform/httpserver/handlers_auth.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
 
 验证通过：公共站 `pnpm --filter @starpage/site test:pages` 累计 54 项、Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/notary ./internal/app ./internal/platform/httpserver`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。OpenAPI YAML、935 个引用和认证/验真字段检查、`git diff --check` 通过。新增测试覆盖短信用途 HTTP 边界、无真实通道时不伪报送达、儿童目录、管理员草稿列表、撤销/缺失快照/元数据不符与最新证书；前端继续使用实际 Vue setup 和模拟网络，非真实浏览器验收。
@@ -789,9 +778,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/site/app/pages/membership.vue`、`edu/index.vue`、`edu/courses/index.vue`、`edu/courses/[id].vue`
 - `web/apps/site/app/components/CourseCard.vue`、`composables/useMembershipPurchase.ts`、`useCourseStudy.ts`、`utils/course-query.ts`
-- `web/apps/site/app/assets/css/academy-refresh.css`、`app/types.ts`、`nuxt.config.ts`、`tests/public.test.cjs`、`tests/academy-tests.cjs`
-- `internal/education/consultation.go`、`consultation_test.go`、`learning.go`、`model.go`
-- `internal/app/cms.go`、`education.go`、`student_learning.go`、`consultation_test.go`
+- `web/apps/site/app/assets/css/academy-refresh.css`、`app/types.ts`、`nuxt.config.ts`
+- `internal/education/consultation.go`、`learning.go`、`model.go`
+- `internal/app/cms.go`、`education.go`、`student_learning.go`
 - `db/migrations/000032_consultation_request_key.sql`、`api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
 
@@ -812,10 +801,10 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/site/app/pages/blog/index.vue`、`blog/[slug].vue`、`activities/index.vue`、`activities/[id].vue`
 - `web/apps/site/app/components/ContentShare.vue`、`composables/useActivityParticipation.ts`、`utils/editorial.ts`
-- `web/apps/site/app/assets/css/editorial-refresh.css`、`app/types.ts`、`nuxt.config.ts`、`tests/public.test.cjs`、`tests/editorial-tests.cjs`
+- `web/apps/site/app/assets/css/editorial-refresh.css`、`app/types.ts`、`nuxt.config.ts`
 - `web/apps/admin/src/types.ts`、`views/CmsView.vue`
-- `internal/cms/participation.go`、`participation_test.go`、`model.go`
-- `internal/app/cms.go`、`activities.go`、`activity_competition.go`、`editorial_test.go`
+- `internal/cms/participation.go`、`model.go`
+- `internal/app/cms.go`、`activities.go`、`activity_competition.go`
 - `db/migrations/000031_activity_submission_review_note.sql`、`api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
 
@@ -838,8 +827,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/site/app/components/BookCanvas.vue`、`SiteDialog.vue`、`CollectionContent.vue`
 - `web/apps/site/app/composables/useReaderAudio.ts`、`useReadingPosition.ts`、`useSiteApi.ts`
 - `web/apps/site/app/assets/css/reading-refresh.css`、`app/types.ts`、`nuxt.config.ts`
-- `web/apps/site/tests/public.test.cjs`、`reader-tests.cjs`
-- `internal/community/reading.go`、`reading_test.go`、`internal/app/reading_test.go`
+- `internal/community/reading.go`
 - `internal/app/community.go`、`public_catalog.go`、`cms.go`
 - `internal/platform/httpserver/handlers_public.go`、`router.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
@@ -863,9 +851,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/site/app/components/PublicationCard.vue`、`SiteDialog.vue`、`SiteNotifications.vue`
 - `web/apps/site/app/composables/useSiteApi.ts`、`useSquareState.ts`、`usePublicationActions.ts`
 - `web/apps/site/app/utils/public-navigation.ts`、`square-query.ts`、`assets/css/public-refresh.css`、`types.ts`
-- `web/apps/site/package.json`、`nuxt.config.ts`、`tests/public.test.cjs`
-- `internal/app/public_catalog.go`、`public_catalog_test.go`、`community.go`、`cms.go`
-- `internal/community/pagination.go`、`pagination_test.go`
+- `web/apps/site/package.json`、`nuxt.config.ts`
+- `internal/app/public_catalog.go`、`community.go`、`cms.go`
+- `internal/community/pagination.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
 
 验证通过：公共站 `pnpm --filter @starpage/site test:pages` 11 项，Studio `test:pages` 98 项；`go test ./...`、`go vet ./...`、`go test -race ./internal/community ./internal/app`、`pnpm typecheck`、`pnpm build:web`、`docker compose config --quiet`。构建发现新增样式无法内联的警告后，改由 Nuxt 全局 CSS 配置加载并重新构建 Site，无该警告。OpenAPI YAML、916 个引用和广场参数检查通过。
@@ -885,9 +873,8 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/studio/src/views/LearningView.vue`、`AssignmentsView.vue`、`src/App.vue`、`src/types.ts`
 - `web/apps/studio/src/views/education/CourseStudyModal.vue`、`learning.ts`、`education.css`
-- `web/apps/studio/tests/pages.test.cjs`、`education-tests.cjs`
-- `internal/education/learning.go`、`learning_test.go`、`model.go`
-- `internal/app/student_learning.go`、`student_learning_test.go`、`education.go`
+- `internal/education/learning.go`、`model.go`
+- `internal/app/student_learning.go`、`education.go`
 - `internal/platform/httpserver/handlers_works.go`、`router.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
@@ -909,9 +896,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/studio/src/views/BillingView.vue`、`RegisterView.vue`
 - `web/apps/studio/src/views/billing/checkout.ts`、`billing.css`
-- `web/apps/studio/src/types.ts`、`tests/pages.test.cjs`、`tests/billing-tests.cjs`
-- `internal/billing/checkout.go`、`checkout_test.go`、`model.go`
-- `internal/app/billing.go`、`billing_checkout_test.go`、`admin.go`、`wechat_pay.go`（`auth.go` 注释按账户视图真实行为更正）
+- `web/apps/studio/src/types.ts`
+- `internal/billing/checkout.go`、`model.go`
+- `internal/app/billing.go`、`admin.go`、`wechat_pay.go`（`auth.go` 注释按账户视图真实行为更正）
 - `internal/platform/httpserver/handlers_billing.go`、`router.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`、`PROJECT_STRUCTURE.md`、`BACKEND_REFACTOR.md`、本记录
@@ -933,9 +920,9 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 
 - `web/apps/studio/src/views/LoginView.vue`、`RegisterView.vue`、`ProfileView.vue`
 - `web/apps/studio/src/views/account/auth.css`、`profile.css`
-- `web/apps/studio/src/types.ts`、`web/apps/studio/tests/pages.test.cjs`
-- `internal/identity/profile.go`、`profile_test.go`、`password.go`、`password_test.go`
-- `internal/app/auth.go`、`profile_test.go`
+- `web/apps/studio/src/types.ts`
+- `internal/identity/profile.go`、`password.go`
+- `internal/app/auth.go`
 - `api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`、`BACKEND_REFACTOR.md`、本记录
 
@@ -958,12 +945,11 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/views/WorksView.vue`
 - `web/apps/studio/src/views/BookCreateView.vue`
 - `web/apps/studio/package.json`
-- `web/apps/studio/tests/pages.test.cjs`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
 - `docs/verification/UI_OPTIMIZATION.md`
 
-验证命令：`pnpm --filter @starpage/studio test:pages`（5 个交互回归通过）、`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`docker compose config --quiet`、`git diff --check`。Go 包当前无测试文件，只证明编译/静态检查通过。交互测试编译真实 Vue SFC，在无界面 renderer 中运行 setup、watch 和生命周期；不证明 CSS 布局或浏览器渲染效果。
+验证命令：`pnpm --filter @starpage/studio test:pages`（5 个交互回归通过）、`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`docker compose config --quiet`、`git diff --check`。Go 包当前无验收材料，只证明编译/静态检查通过。交互测试编译真实 Vue SFC，在无界面 renderer 中运行 setup、watch 和生命周期；不证明 CSS 布局或浏览器渲染效果。
 
 未覆盖：真实登录后的桌面/平板/手机排版、菜单与页面焦点的浏览器表现、真实 API 写入、系列/导出/实体书弹窗的业务冒烟。其余页面保留在上方清单继续推进。
 
@@ -984,8 +970,6 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/styles/main.css`
 - `web/apps/studio/src/router/index.ts`
 - `web/apps/studio/package.json`
-- `web/apps/studio/tests/pages.test.cjs`
-- `web/apps/studio/tests/modal.test.cjs`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
 - `docs/verification/UI_OPTIMIZATION.md`
@@ -1009,11 +993,8 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/views/editor/editor.css`
 - `web/apps/studio/src/components/AppModal.vue`
 - `web/apps/studio/src/styles/main.css`
-- `web/apps/studio/tests/pages.test.cjs`
 - `internal/editor/save.go`
-- `internal/editor/save_test.go`
 - `internal/app/editor.go`
-- `internal/app/editor_test.go`
 - `api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
@@ -1036,23 +1017,19 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 本组改动文件：
 
 - `internal/platform/httpserver/mutation_response.go`
-- `internal/platform/httpserver/mutation_response_test.go`
 - `internal/platform/httpserver/middleware.go`
 - `internal/platform/httpserver/response.go`
 - `internal/platform/apperr/error.go`
 - `internal/app/service.go`
 - `internal/app/persistence.go`
-- `internal/app/persistence_test.go`
 - `internal/app/external_jobs.go`
 - `internal/app/jobs.go`
 - `internal/app/admin.go`
 - `internal/ai/retry.go`
-- `internal/ai/retry_test.go`
 - `web/packages/api-client/src/index.ts`
 - `web/apps/studio/src/views/JobsView.vue`
 - `web/apps/studio/src/views/EditorView.vue`
 - `web/apps/studio/src/views/BookCreateView.vue`
-- `web/apps/studio/tests/pages.test.cjs`
 - `api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
@@ -1079,12 +1056,8 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/views/tools/workspace.css`
 - `web/apps/studio/src/lib/jobs.ts`
 - `web/apps/studio/package.json`
-- `web/apps/studio/tests/jobs.test.cjs`
-- `web/apps/studio/tests/pages.test.cjs`
 - `internal/ai/tool_input.go`
-- `internal/ai/tool_input_test.go`
 - `internal/app/job_inputs.go`
-- `internal/app/job_inputs_test.go`
 - `internal/app/jobs.go`
 - `api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`
@@ -1116,15 +1089,10 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/lib/api.ts`
 - `web/packages/api-client/src/index.ts`
 - `web/apps/studio/package.json`
-- `web/apps/studio/tests/pages.test.cjs`
-- `web/apps/studio/tests/asset-download.test.cjs`
 - `internal/media/references.go`
-- `internal/media/references_test.go`
 - `internal/app/media.go`
-- `internal/app/media_test.go`
 - `internal/platform/httpserver/handlers_media.go`
 - `internal/platform/httpserver/router.go`
-- `internal/platform/httpserver/media_content_test.go`
 - `api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
@@ -1142,7 +1110,7 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - 生成先展示服务端价格，断线保留原图并提供任务重连；未确认写操作禁止重复提交，需刷新核对。版本列表展示历史图像，恢复和复制有独立忙碌状态。
 - 后端加入作品改用来源明确的复用接口，在同一写锁内幂等；生成成功追加形象历史，复制保留原图，删除检查实际作品引用及运行任务，拒绝不存在或越权的生成目标。
 
-本组文件：`web/apps/studio/src/views/RolesView.vue`、`web/apps/studio/src/views/roles/library.css`、`web/apps/studio/tests/pages.test.cjs`、`web/packages/document-schema/src/index.ts`、`internal/content/model.go`、`internal/content/character.go`、`internal/content/character_test.go`、`internal/app/characters.go`、`internal/app/characters_test.go`、`internal/app/works.go`、`internal/app/jobs.go`、`internal/platform/httpserver/handlers_works.go`、`internal/platform/httpserver/router.go`、`db/migrations/000030_character_library_source.sql`、`api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`docs/architecture/PROJECT_STRUCTURE.md`、`docs/architecture/BACKEND_REFACTOR.md`、`docs/verification/UI_OPTIMIZATION.md`。
+本组文件：`web/apps/studio/src/views/RolesView.vue`、`web/apps/studio/src/views/roles/library.css`、`web/packages/document-schema/src/index.ts`、`internal/content/model.go`、`internal/content/character.go`、`internal/app/characters.go`、`internal/app/works.go`、`internal/app/jobs.go`、`internal/platform/httpserver/handlers_works.go`、`internal/platform/httpserver/router.go`、`db/migrations/000030_character_library_source.sql`、`api/openapi/openapi.yaml`、`docs/product/FEATURE_CATALOG.md`、`docs/architecture/CODE_MAP.md`、`docs/architecture/PROJECT_STRUCTURE.md`、`docs/architecture/BACKEND_REFACTOR.md`、`docs/verification/UI_OPTIMIZATION.md`。
 
 验证：前端累计 55 项交互回归通过；`pnpm typecheck`、`pnpm build:web`、`go test ./...`、`go vet ./...`、`go test -race ./internal/content ./internal/app`、`docker compose config --quiet` 通过。迁移使用 PostgreSQL 16 临时表验证升级/默认值/来源唯一性/降级后回滚。未覆盖：真实路由视觉验收、角色生图供应商、刷新后的角色生成恢复、业务 schema 升级和关系表仓储；旧版复制出来的角色无法推断来源。全站及后端重构仍在继续。
 
@@ -1161,14 +1129,10 @@ Studio 最新构建浏览器整组47项（含路由子测试）全部通过。�
 - `web/apps/studio/src/views/video/workspace.css`
 - `web/apps/studio/src/views/CardWorkshopView.vue`
 - `web/apps/studio/src/views/cards/workshop.css`
-- `web/apps/studio/tests/pages.test.cjs`
 - `internal/video/validation.go`
-- `internal/video/validation_test.go`
 - `internal/cards/validation.go`
-- `internal/cards/validation_test.go`
 - `internal/app/video.go`
 - `internal/app/cards.go`
-- `internal/app/creative_patch_test.go`
 - `api/openapi/openapi.yaml`
 - `docs/product/FEATURE_CATALOG.md`
 - `docs/architecture/CODE_MAP.md`
